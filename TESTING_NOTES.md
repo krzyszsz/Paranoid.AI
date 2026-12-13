@@ -1,8 +1,8 @@
 # July 2026 Harness Validation
 
 This record covers the generic harness changes validated before the July 29
-publication reruns. It supplements the normalized tables in `README.md`; raw
-run directories are intentionally ignored by git and remain local.
+publication reruns. See the [validation history](docs/README.md) for later
+experiments. Raw run directories remain local.
 
 ## Changes Exercised
 

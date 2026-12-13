@@ -229,6 +229,12 @@ if [ "$docker_enabled" = "1" ] && [ "${AGENT_IN_CONTAINER:-0}" != "1" ]; then
       ;;
   esac
   container_identity_args=()
+  if [ -n "${BENCHMARK_PRIVATE_NETWORK:-}" ]; then
+    container_identity_args+=(--memory=5g --pids-limit=512 --security-opt=no-new-privileges --cap-drop=ALL)
+    if [[ "$docker_user" == root ]]; then
+      container_identity_args+=(--cap-add=CHOWN --cap-add=SETUID --cap-add=SETGID --cap-add=DAC_OVERRIDE --cap-add=FOWNER)
+    fi
+  fi
   if [ -n "${AGENT_CONTAINER_NAME:-}" ]; then
     container_identity_args+=(--name "$AGENT_CONTAINER_NAME")
   fi

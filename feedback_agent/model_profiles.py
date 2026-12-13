@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, replace
 import argparse
 import json
 from pathlib import Path
@@ -54,6 +54,22 @@ class ModelProfile:
 
 
 MODEL_PROFILES: dict[str, ModelProfile] = {
+    "qwen4-heretic-v3": ModelProfile(
+        name="qwen4-heretic-v3",
+        role="moe",
+        repo_id="OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF",
+        local_dir=str(Path.home() / "models/qwen4-heretic-v3"),
+        model_file="Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00001-of-00002.gguf",
+        draft_file=None, mmproj_file=None,
+        container_name="agentic-qwen4-heretic-server",
+        port=8189, context_window=65536,
+        memory_limit="46g", memory_reservation="36g",
+        temperature=1.0, top_p=0.95, top_k=20,
+        reasoning_mode="on", reasoning_format="deepseek",
+        reasoning_budget_tokens=4096,
+        spec_type="", spec_draft_n_max=0,
+        notes="UD-Q4_K_XL with matching n-gram shard. Use the isolated Qwen4 launcher.",
+    ),
     "gemma4-26b-a4b-qat-mtp": ModelProfile(
         name="gemma4-26b-a4b-qat-mtp",
         role="weak_fast",
@@ -583,6 +599,18 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
         repeat_penalty=1.0,
     ),
 }
+
+for name, repo, filename, port in (
+    ("qwen4-swift", "OS-Software/Swift-Qwen4-35B-A3B-Uncensored-Heretic-GGUF",
+     "Swift-Qwen4-35B-A3B-Uncensored-Heretic-UD-Q4_K_XL-00001-of-00002.gguf", 8190),
+    ("qwen4-original", "unsloth/Qwen4-35B-A3B-GGUF",
+     "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", 8191),
+):
+    MODEL_PROFILES[name] = replace(
+        MODEL_PROFILES["qwen4-heretic-v3"], name=name, repo_id=repo,
+        local_dir=str(Path.home() / "models" / name), model_file=filename,
+        container_name=f"agentic-{name}-server", port=port,
+    )
 
 ALIASES = {
     "fast": "gemma4-26b-a4b-qat-mtp",

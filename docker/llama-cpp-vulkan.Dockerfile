@@ -1,7 +1,7 @@
-FROM ubuntu:24.04 AS build
+FROM ubuntu:26.04 AS build
 
-# Pin the server runtime so published benchmark runs remain reproducible.
-ARG LLAMA_CPP_REF=dd1ea524333b1e697489067d7a4c39c60d32beee
+# Pin the tested upstream b11176 runtime so benchmark runs remain reproducible.
+ARG LLAMA_CPP_REF=f805c57a2d0b7cc171e599303ce2040f6e1bfe15
 ARG LLAMA_CPP_CACHEBUST=0
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -42,7 +42,7 @@ RUN cmake -S . -B build -G Ninja \
     -DCMAKE_BUILD_TYPE=Release
 RUN cmake --build build --target llama-server llama-cli
 
-FROM ubuntu:24.04
+FROM ubuntu:26.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 

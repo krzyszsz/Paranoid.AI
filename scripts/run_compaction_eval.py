@@ -19,9 +19,11 @@ from feedback_agent.compaction_eval import (
     run_corpus,
     summarize_results,
 )
+from feedback_agent.benchmark_lock import BenchmarkAlreadyRunningError, exclusive_benchmark_run
+from feedback_agent.model_server_guard import assert_benchmark_server_matches
 
 
-def main() -> int:
+def _main() -> int:
     parser = argparse.ArgumentParser(
         description="Extract and evaluate local-model context compaction in isolation.",
     )
@@ -82,6 +84,11 @@ def main() -> int:
     report.add_argument("--results", type=Path, required=True)
 
     args = parser.parse_args()
+    if args.command in {"run", "judge"}:
+        try:
+            assert_benchmark_server_matches(args.profile)
+        except RuntimeError as exc:
+            parser.error(str(exc))
     if args.command == "extract":
         excluded_ids = {
             item["id"]
@@ -141,6 +148,17 @@ def main() -> int:
         )
     print(json.dumps(result, indent=2))
     return 0
+
+
+def main() -> int:
+    if len(sys.argv) < 2 or sys.argv[1] not in {"run", "judge"}:
+        return _main()
+    try:
+        with exclusive_benchmark_run():
+            return _main()
+    except BenchmarkAlreadyRunningError as exc:
+        print(f"[compaction-eval] {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

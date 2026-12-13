@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict
 from datetime import datetime, timezone
 import json
 import os
@@ -24,8 +25,10 @@ from feedback_agent.config import (
     derive_critical_reasoning_budget,
 )
 from feedback_agent.bounds import clamp_text, run_bounded_process
+from feedback_agent.benchmark_lock import BenchmarkAlreadyRunningError, exclusive_benchmark_run
 from feedback_agent.llm import OpenAICompatClient
 from feedback_agent.model_profiles import ModelProfile, resolve_profile
+from feedback_agent.model_server_guard import assert_benchmark_server_matches
 from feedback_agent.workspace import (
     _command_parts_and_timeout,
     collect_workspace_files,
@@ -360,6 +363,30 @@ def single_shot_prompt(task: dict[str, Any], workspace: Path) -> str:
     )
 
 
+def isolated_chat(config: ModelConfig, messages: list[dict], *, workspace: Path | None = None,
+                  **options: Any) -> tuple[str, list[str]]:
+    """Keep inference clients and file writes inside the private Docker network."""
+    profile = resolve_profile(config.name)
+    command = [
+        "docker", "run", "--rm", "-i", "--init", "--security-opt", "label=disable",
+        "--security-opt", "no-new-privileges", "--cap-drop=ALL", "--memory=2g",
+        "--pids-limit=128", "--user", f"{os.getuid()}:{os.getgid()}",
+        "--network", os.environ["BENCHMARK_PRIVATE_NETWORK"],
+        "--entrypoint", "python", "-v", f"{REPO_ROOT}/scripts/docker_chat.py:/app/docker_chat.py:ro",
+    ]
+    if workspace is not None:
+        command.extend(["-v", f"{workspace}:/workspace/project"])
+    command.extend([os.environ["AGENT_IMAGE"], "/app/docker_chat.py"])
+    request = dict(config={**asdict(config), "base_url": _docker_model_url(profile)},
+                   messages=messages, options=options, write=workspace is not None)
+    response = subprocess.run(command, input=json.dumps(request), text=True,
+                              stdout=subprocess.PIPE, check=True)
+    result = json.loads(response.stdout)
+    if result.get("error"):
+        raise ValueError(result["error"] + " response tail: " + result["raw"][-4000:])
+    return result["raw"], result["written"]
+
+
 def run_single_shot(
     workspace: Path,
     task: dict[str, Any],
@@ -379,21 +406,23 @@ def run_single_shot(
     )
     raw = ""
     try:
-        raw = client.chat(
-            [
+        messages = [
                 {
                     "role": "system",
                     "content": "You produce one strict JSON object for a coding benchmark. No tools and no follow-up.",
                 },
                 {"role": "user", "content": prompt},
-            ],
-            max_tokens=max_tokens,
-        )
+            ]
+        if os.getenv("BENCHMARK_PRIVATE_NETWORK"):
+            raw, written = isolated_chat(client.cfg, messages, workspace=workspace, max_tokens=max_tokens)
+        else:
+            raw = client.chat(messages, max_tokens=max_tokens)
         payload = extract_json_object(raw)
         files = payload.get("files", [])
         if not isinstance(files, list):
             raise ValueError("single-shot response field 'files' is not a list")
-        written = write_files(workspace, files)
+        if not os.getenv("BENCHMARK_PRIVATE_NETWORK"):
+            written = write_files(workspace, files)
         elapsed = time.monotonic() - start
         metadata = {
             "files_written": written,
@@ -515,7 +544,10 @@ def manual_grade_task(
     last_error = ""
     for attempt in range(2):
         try:
-            raw = client.chat(messages, max_tokens=max_tokens, temperature=0.0)
+            if os.getenv("BENCHMARK_PRIVATE_NETWORK"):
+                raw, _ = isolated_chat(client.cfg, messages, max_tokens=max_tokens, temperature=0.0)
+            else:
+                raw = client.chat(messages, max_tokens=max_tokens, temperature=0.0)
             payload = _extract_manual_grade_payload(raw)
             grade = _normalize_manual_grade(payload.get("grade"))
             if grade is not None:
@@ -753,9 +785,63 @@ def run_harness(
             log_stream.write(timeout_marker)
             log_stream.flush()
         return 124, time.monotonic() - start, output
+    except BaseException:
+        if proc is not None:
+            _cleanup_interrupted_harness(repo_root, proc, container_name)
+        raise
     finally:
         if log_stream is not None:
             log_stream.close()
+
+
+def _cleanup_interrupted_harness(repo_root: Path, proc: subprocess.Popen[str], container_name: str) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+    try:
+        subprocess.run(
+            ["docker", "rm", "-f", container_name],
+            cwd=repo_root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    try:
+        proc.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            subprocess.run(
+                ["docker", "rm", "-f", container_name],
+                cwd=repo_root,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        try:
+            proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
 
 
 def build_benchmark_agent_image(repo_root: Path, image: str) -> None:
@@ -808,6 +894,10 @@ def run_docker_post_validation_commands(
             container_name,
             "--label",
             "agentic-feedback-benchmark-post=1",
+            *(["--network=bridge", "--memory=5g", "--pids-limit=512", "--cap-drop=ALL",
+               "--security-opt=no-new-privileges"] if os.getenv("BENCHMARK_PRIVATE_NETWORK") else []),
+            *(["-e", "TAR_OPTIONS=--no-same-owner"]
+              if docker_user == "root" and os.getenv("BENCHMARK_PRIVATE_NETWORK") else []),
             "--security-opt",
             "label=disable",
             "--user",
@@ -831,12 +921,26 @@ def run_docker_post_validation_commands(
             image,
             *parts,
         ]
-        result = run_bounded_process(
-            docker_command,
-            cwd=repo_root,
-            timeout_seconds=command_timeout,
-            output_limit_chars=output_limit_chars,
-        )
+        try:
+            result = run_bounded_process(
+                docker_command,
+                cwd=repo_root,
+                timeout_seconds=command_timeout,
+                output_limit_chars=output_limit_chars,
+            )
+        except BaseException:
+            try:
+                subprocess.run(
+                    ["docker", "rm", "-f", container_name],
+                    cwd=repo_root,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    timeout=30,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            raise
         if result.get("timed_out") or result.get("stopped_by_progress_review"):
             subprocess.run(
                 ["docker", "rm", "-f", container_name],
@@ -914,7 +1018,7 @@ def grade_task(
 
 def summarize_result(result: dict[str, Any]) -> dict[str, Any]:
     summary_path = Path(result["workspace"]) / ".agent_state" / "summary.json"
-    if not summary_path.exists():
+    if not summary_path.is_file() or summary_path.is_symlink() or summary_path.parent.is_symlink():
         return {}
     try:
         summary = json.loads(summary_path.read_text(encoding="utf-8"))
@@ -1071,7 +1175,7 @@ def summary_table(results: list[dict[str, Any]]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def main() -> int:
+def _main() -> int:
     parser = argparse.ArgumentParser(description="Run the agenticFeedbackCoding benchmark corpus.")
     parser.add_argument("--tasks", default="benchmarks/tasks.json")
     parser.add_argument("--suites", default="benchmarks/suites.json")
@@ -1132,6 +1236,27 @@ def main() -> int:
         for task in tasks:
             print(f"{task['id']}\t{task['category']}\t{task.get('grading', 'manual')}\t{task['title']}")
         return 0
+
+    if os.getenv("BENCHMARK_PRIVATE_NETWORK"):
+        if not args.docker_isolation or args.rebuild_agent_image or not os.getenv("AGENT_IMAGE"):
+            parser.error("Private runs require Docker isolation and a prebuilt AGENT_IMAGE (--no-rebuild-agent-image).")
+        os.environ["AGENT_DOCKER_NETWORK"] = os.environ["BENCHMARK_PRIVATE_NETWORK"]
+
+    requested_profiles = {
+        resolve_profile(name).name
+        for name in (args.implementation_profile, args.feedback_profile, args.manual_grader_profile)
+        if name
+    }
+    if len(requested_profiles) > 1:
+        parser.error(
+            "This machine is configured for one loaded model server. "
+            "Implementation, feedback, and manual-grader profiles must match; "
+            "run different profiles sequentially."
+        )
+    try:
+        assert_benchmark_server_matches(args.implementation_profile)
+    except RuntimeError as exc:
+        parser.error(str(exc))
 
     prepared_images: set[str] = set()
     for task in tasks:
@@ -1198,6 +1323,8 @@ def main() -> int:
             )
             write_config(config_path, cfg)
             docker_image = str(cfg["runtime"]["docker_image"])
+        if os.getenv("BENCHMARK_PRIVATE_NETWORK"):
+            docker_image = os.environ["AGENT_IMAGE"]
         if args.docker_isolation and args.rebuild_agent_image and docker_image not in prepared_images:
             build_benchmark_agent_image(repo_root, docker_image)
             prepared_images.add(docker_image)
@@ -1279,6 +1406,25 @@ def main() -> int:
 
     print(f"Results: {output_dir / 'results.md'}")
     return 0
+
+
+def main() -> int:
+    if "--dry-run" in sys.argv:
+        return _main()
+    inherited_lock_fd = os.environ.get("AGENTIC_BENCHMARK_LOCK_FD", "")
+    if inherited_lock_fd:
+        try:
+            os.fstat(int(inherited_lock_fd))
+        except (OSError, ValueError):
+            print("[benchmark-runner] inherited benchmark lock descriptor is invalid.", file=sys.stderr)
+            return 2
+        return _main()
+    try:
+        with exclusive_benchmark_run():
+            return _main()
+    except BenchmarkAlreadyRunningError as exc:
+        print(f"[benchmark-runner] {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

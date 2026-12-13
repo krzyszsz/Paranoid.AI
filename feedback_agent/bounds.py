@@ -300,49 +300,64 @@ def run_bounded_process(
         time.sleep(0.05)
         kill_process_group(signal.SIGKILL)
 
-    while selector.get_map() or proc.poll() is None:
-        now = time.monotonic()
-        if deadline is not None and not killed_process_group and now >= deadline:
-            timed_out = True
-            killed_process_group = True
-            force_close_deadline = now + 1.0
-            kill_process_group(signal.SIGKILL)
-        maybe_run_progress_review(now)
-        if proc.poll() is not None and parent_exit_seen_at is None:
-            parent_exit_seen_at = now
-        if (
-            parent_exit_seen_at is not None
-            and selector.get_map()
-            and force_close_deadline is None
-            and now - parent_exit_seen_at >= 0.1
-        ):
-            # The direct command has finished, but a background descendant is
-            # still holding a pipe open. Validation calls are self-contained;
-            # terminate the leftover process group after a short final drain.
-            force_close_deadline = now + 1.0
-            kill_process_group(signal.SIGTERM)
-        if force_close_deadline is not None and now >= force_close_deadline:
-            for key in list(selector.get_map().values()):
-                stream = key.fileobj
-                selector.unregister(stream)
-                stream.close()
-            break
-        if selector.get_map():
-            events = selector.select(timeout=0.05)
-        else:
-            time.sleep(0.05)
-            events = []
-        if not events and proc.poll() is not None:
-            # Give EOF notifications a chance to drain both pipes.
-            events = selector.select(timeout=0)
-        for key, _ in events:
-            stream = key.fileobj
-            data = os.read(stream.fileno(), 8192)
-            if data:
-                absorb(str(key.data), data)
+    try:
+        while selector.get_map() or proc.poll() is None:
+            now = time.monotonic()
+            if deadline is not None and not killed_process_group and now >= deadline:
+                timed_out = True
+                killed_process_group = True
+                force_close_deadline = now + 1.0
+                kill_process_group(signal.SIGKILL)
+            maybe_run_progress_review(now)
+            if proc.poll() is not None and parent_exit_seen_at is None:
+                parent_exit_seen_at = now
+            if (
+                parent_exit_seen_at is not None
+                and selector.get_map()
+                and force_close_deadline is None
+                and now - parent_exit_seen_at >= 0.1
+            ):
+                # The direct command has finished, but a background descendant is
+                # still holding a pipe open. Validation calls are self-contained;
+                # terminate the leftover process group after a short final drain.
+                force_close_deadline = now + 1.0
+                kill_process_group(signal.SIGTERM)
+            if force_close_deadline is not None and now >= force_close_deadline:
+                for key in list(selector.get_map().values()):
+                    stream = key.fileobj
+                    selector.unregister(stream)
+                    stream.close()
+                break
+            if selector.get_map():
+                events = selector.select(timeout=0.05)
             else:
-                selector.unregister(stream)
+                time.sleep(0.05)
+                events = []
+            if not events and proc.poll() is not None:
+                # Give EOF notifications a chance to drain both pipes.
+                events = selector.select(timeout=0)
+            for key, _ in events:
+                stream = key.fileobj
+                data = os.read(stream.fileno(), 8192)
+                if data:
+                    absorb(str(key.data), data)
+                else:
+                    selector.unregister(stream)
+                    stream.close()
+    except BaseException:
+        cleanup_process_group()
+        try:
+            proc.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            kill_process_group(signal.SIGKILL)
+            proc.wait(timeout=1)
+        selector.close()
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None and not stream.closed:
                 stream.close()
+        if progress_executor is not None:
+            progress_executor.shutdown(wait=False, cancel_futures=True)
+        raise
 
     try:
         returncode = proc.wait(timeout=1)

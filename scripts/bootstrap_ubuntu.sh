@@ -109,7 +109,7 @@ fi
 if [ "$BUILD_LLAMA_VULKAN" = "1" ]; then
   "${DOCKER[@]}" build \
     -f "$REPO_ROOT/docker/llama-cpp-vulkan.Dockerfile" \
-    --build-arg "LLAMA_CPP_REF=${LLAMA_CPP_REF:-master}" \
+    --build-arg "LLAMA_CPP_REF=${LLAMA_CPP_REF:-f805c57a2d0b7cc171e599303ce2040f6e1bfe15}" \
     -t agentic-feedback-llama-vulkan:local \
     "$REPO_ROOT"
 fi

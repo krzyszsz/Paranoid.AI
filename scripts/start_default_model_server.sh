@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-LLAMA_CPP_PIN="dd1ea524333b1e697489067d7a4c39c60d32beee"
+LLAMA_CPP_PIN="f805c57a2d0b7cc171e599303ce2040f6e1bfe15"
 source "$REPO_ROOT/scripts/env.sh"
 
 if [ -n "${MODEL_PROFILE:-}" ]; then
@@ -25,6 +25,12 @@ CTX_SIZE="${CTX_SIZE:-76800}"
 GPU_LAYERS="${GPU_LAYERS:-999}"
 THREADS="${THREADS:-8}"
 PARALLEL="${PARALLEL:-1}"
+BATCH_SIZE="${BATCH_SIZE:-2048}"
+UBATCH_SIZE="${UBATCH_SIZE:-512}"
+FLASH_ATTN="${FLASH_ATTN:-on}"
+CACHE_RAM_MIB="${CACHE_RAM_MIB:-8192}"
+CACHE_PROMPT="${CACHE_PROMPT:-1}"
+CACHE_IDLE_SLOTS="${CACHE_IDLE_SLOTS:-1}"
 MEM_LIMIT="${MEM_LIMIT:-75g}"
 MEMORY_SWAP="${MEMORY_SWAP:-75g}"
 MEM_RESERVATION="${MEM_RESERVATION:-67g}"
@@ -76,6 +82,23 @@ if ! docker info >/dev/null 2>&1; then
   DOCKER=(sudo docker)
 fi
 
+if ! command -v flock >/dev/null 2>&1; then
+  echo "flock is required to serialize model-server startup." >&2
+  exit 1
+fi
+SERVER_LOCK="${XDG_RUNTIME_DIR:-/tmp}/agentic-feedback-model-server-${UID}.lock"
+exec 9>"$SERVER_LOCK"
+if ! flock -n 9; then
+  echo "Another model server is currently starting. Refusing overlapping startup." >&2
+  exit 1
+fi
+
+GUARD_ARGS=()
+if [ "${DOCKER[0]}" = "sudo" ]; then
+  GUARD_ARGS+=(--docker-sudo)
+fi
+PYTHONPATH="$REPO_ROOT" python3 -m feedback_agent.model_server_guard check-exclusive "${GUARD_ARGS[@]}"
+
 if [ "${REBUILD_SERVER_IMAGE:-0}" = "1" ] || ! "${DOCKER[@]}" image inspect "$SERVER_IMAGE" >/dev/null 2>&1; then
   LLAMA_CPP_CACHEBUST_VALUE="${LLAMA_CPP_CACHEBUST:-0}"
   if [ "${REBUILD_SERVER_IMAGE:-0}" = "1" ] && [ -z "${LLAMA_CPP_CACHEBUST:-}" ]; then
@@ -117,7 +140,20 @@ else
   NETWORK_ARGS=(--network "$DOCKER_NETWORK" --network-alias "$CONTAINER" -p "$PUBLISH_HOST:$PUBLISH_PORT:$PORT")
 fi
 
+PYTHONPATH="$REPO_ROOT" python3 -m feedback_agent.model_server_guard check-exclusive "${GUARD_ARGS[@]}"
+SERVER_LAUNCHED=0
+cleanup_failed_start() {
+  status=$?
+  if [ "$status" -ne 0 ] && [ "$SERVER_LAUNCHED" = "1" ]; then
+    "${DOCKER[@]}" rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  fi
+  return "$status"
+}
+trap cleanup_failed_start EXIT
+SERVER_LAUNCHED=1
 "${DOCKER[@]}" run -d --name "$CONTAINER" \
+  --label agentic-feedback.model-server=1 \
+  --label "agentic-feedback.model-profile=${MODEL_PROFILE:-manual}" \
   --memory="$MEM_LIMIT" \
   --memory-swap="$MEMORY_SWAP" \
   --memory-reservation="$MEM_RESERVATION" \
@@ -133,6 +169,12 @@ fi
   -e GPU_LAYERS="$GPU_LAYERS" \
   -e THREADS="$THREADS" \
   -e PARALLEL="$PARALLEL" \
+  -e BATCH_SIZE="$BATCH_SIZE" \
+  -e UBATCH_SIZE="$UBATCH_SIZE" \
+  -e FLASH_ATTN="$FLASH_ATTN" \
+  -e CACHE_RAM_MIB="$CACHE_RAM_MIB" \
+  -e CACHE_PROMPT="$CACHE_PROMPT" \
+  -e CACHE_IDLE_SLOTS="$CACHE_IDLE_SLOTS" \
   -e EXTRA_ARGS="$EXTRA_ARGS" \
   "$SERVER_IMAGE" >/dev/null
 

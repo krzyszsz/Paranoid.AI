@@ -2,10 +2,10 @@
 
 Date: 2026-08-22
 
-This change set was prepared from the August publication logs. It is intentionally
-limited to generic control-flow and prompt defects with direct evidence. No local
-model task, calibration run, or publication benchmark has been executed for it.
-The worktree must remain uncommitted until the validation below is complete.
+This historical plan covered control-flow and prompt defects found in the August logs.
+The initial pass checked the build only. See the subsequent
+[compaction](context-compaction-validation-20260824.md) and
+[workflow](non-compaction-validation-20260825.md) reports for results.
 
 ## Changes To Validate
 

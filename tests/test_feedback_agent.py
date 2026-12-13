@@ -16,12 +16,15 @@ import threading
 import time
 import types
 import unittest
+from unittest.mock import patch
 import urllib.error
 from typing import Any
 
 import scripts.benchmark_matrix as benchmark_matrix
 import scripts.run_benchmarks as run_benchmarks
 import feedback_agent.web_research as web_research_module
+import feedback_agent.model_server_guard as model_server_guard
+from feedback_agent.benchmark_lock import BenchmarkAlreadyRunningError, exclusive_benchmark_run
 from feedback_agent.agent import (
     ANALYSIS_CONTRACT,
     ANALYSIS_REVIEW_CONTRACT,
@@ -1044,6 +1047,59 @@ class FeedbackLoopAgentTests(unittest.TestCase):
 
         self.assertIn("| `demo` | manual pass 2m | manual fail 1m |", md)
 
+    def test_model_server_guard_finds_managed_and_legacy_profile_servers(self) -> None:
+        output = (
+            "agentic-gemma4-31b-mtp-server\tagentic-feedback-llama-vulkan:local"
+            "\t1\tgemma4-31b-qat-mtp\n"
+            "agentic-qwen36-server\tllama.cpp:server-vulkan\t\t\n"
+            "agentic-bench-task-123\tagentic-feedback-coding:local\t\t\n"
+        )
+        with patch.object(
+            model_server_guard.subprocess,
+            "run",
+            return_value=types.SimpleNamespace(returncode=0, stdout=output, stderr=""),
+        ):
+            servers = model_server_guard.list_running_model_servers()
+
+        self.assertEqual([server.name for server in servers], [
+            "agentic-gemma4-31b-mtp-server",
+            "agentic-qwen36-server",
+        ])
+        self.assertEqual(servers[0].profile, "gemma4-31b-qat-mtp")
+
+    def test_model_server_guard_refuses_multiple_or_wrong_profile(self) -> None:
+        active = "agentic-gemma4-31b-mtp-server\tllama:local\t1\tgemma4-31b-qat-mtp\n"
+        with patch.object(
+            model_server_guard.subprocess,
+            "run",
+            return_value=types.SimpleNamespace(returncode=0, stdout=active, stderr=""),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "does not match"):
+                model_server_guard.assert_benchmark_server_matches("gemma4-26b-a4b-qat-mtp")
+
+        two_active = active + (
+            "agentic-qwen38-27b-server\tllama:local\t1\tqwen3.8-27b\n"
+        )
+        with patch.object(
+            model_server_guard.subprocess,
+            "run",
+            return_value=types.SimpleNamespace(returncode=0, stdout=two_active, stderr=""),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "multiple local model servers"):
+                model_server_guard.assert_benchmark_server_matches("gemma4-31b-qat-mtp")
+
+    def test_benchmark_lock_rejects_a_second_active_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            lock_path = Path(tmp) / "benchmark.lock"
+            first_run = exclusive_benchmark_run(lock_path)
+            first_run.__enter__()
+            try:
+                with self.assertRaises(BenchmarkAlreadyRunningError):
+                    with exclusive_benchmark_run(lock_path):
+                        pass
+            finally:
+                first_run.__exit__(None, None, None)
+
     def test_single_shot_benchmark_writes_model_files_without_harness(self) -> None:
         captured: dict[str, Any] = {}
 
@@ -1185,6 +1241,42 @@ class FeedbackLoopAgentTests(unittest.TestCase):
         container_name = captured["popen_kwargs"]["env"]["AGENT_CONTAINER_NAME"]
         docker_call = captured["run_calls"][0][0][0]
         self.assertEqual(docker_call, ["docker", "rm", "-f", container_name])
+
+    def test_benchmark_interrupt_removes_agent_container_and_stops_process_group(self) -> None:
+        captured: dict[str, Any] = {"docker_calls": []}
+
+        class FakePopen:
+            pid = 12345
+
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                captured["popen_kwargs"] = kwargs
+
+            def communicate(self, timeout: int | None = None) -> tuple[str, None]:
+                return "", None
+
+        def fake_run(*args: Any, **kwargs: Any) -> types.SimpleNamespace:
+            captured["docker_calls"].append(args[0])
+            return types.SimpleNamespace(returncode=0, stdout="removed")
+
+        with (
+            patch.object(run_benchmarks.subprocess, "Popen", FakePopen),
+            patch.object(run_benchmarks.subprocess, "run", fake_run),
+            patch.object(run_benchmarks.os, "killpg") as killpg,
+            patch.object(run_benchmarks, "_stream_process_output", side_effect=KeyboardInterrupt),
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                run_benchmarks.run_harness(
+                    Path.cwd(),
+                    Path("config.json"),
+                    implementation_profile="gemma4-26b-a4b-qat-mtp",
+                    feedback_profile=None,
+                    timeout_seconds=None,
+                    stream_output=False,
+                )
+
+        container_name = captured["popen_kwargs"]["env"]["AGENT_CONTAINER_NAME"]
+        self.assertEqual(captured["docker_calls"], [["docker", "rm", "-f", container_name]])
+        killpg.assert_called_once()
 
     def test_docker_runner_keeps_mounted_config_when_prompt_is_overridden(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
