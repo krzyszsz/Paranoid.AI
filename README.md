@@ -7,8 +7,8 @@ models can work more thoroughly than a single response allows.
 
 [Quick start](#quick-start) · [Qwen4 results](#qwen4-results) · [Run Qwen4](#run-qwen4) · [Configuration](#configuration) · [Validation history](docs/README.md)
 
-On the 40-task suite, Qwen4 Heretic v3 passed **21 tasks zero-shot and 36 with
-the harness**. Solver time rose from 2.39 to 18.88 hours.
+On the 40-task suite, Swift Qwen4 Heretic passed **28 tasks zero-shot and 39
+with the harness**. Solver time rose from 2.24 to 14.61 hours.
 
 Normal operation uses two Docker containers.
 
@@ -328,81 +328,98 @@ development suites are defined in `benchmarks/suites.json`.
 
 ### Qwen4 Results
 
-In December 2026, [Heretic v3](https://huggingface.co/OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF)
-passed **36 of 40 tasks with the harness** and **21 zero-shot**. The harness
-gained 16 passes and lost one (nested parity). Solver time increased 7.9×.
+**Swift passed the most tasks in both modes and used the least solver time.**
+The harness recovered 41 failed submissions across the three models and lost
+one previously correct answer. These are single runs of each configuration.
+A one-task difference does not establish a reliable ranking.
 
-| Model | Zero-shot | Solver time | Harness | Solver time | Net passes |
+| Qwen4 35B A3B (UD-Q4_K_XL) | Zero-shot | Solver time | Harness | Solver time | Net passes |
 |---|---:|---:|---:|---:|---:|
-| Qwen4 35B A3B Heretic v3 UD-Q4_K_XL | 21/40 | 2.39 h | 36/40 | 18.88 h | +15 |
+| [Heretic v3](https://huggingface.co/OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF) | 21/40 | 2.39 h | 36/40 | 18.88 h | +15 |
+| [Swift Heretic](https://huggingface.co/OS-Software/Swift-Qwen4-35B-A3B-Uncensored-Heretic-GGUF) | 28/40 | 2.24 h | **39/40** | **14.61 h** | +11 |
+| [Original (Unsloth quantization)](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | 24/40 | 3.88 h | 38/40 | 29.46 h | +14 |
 
-Automatic checks accounted for 17/34 zero-shot passes and 30/34 harness
-passes. The same model judged the six open-ended tasks in separate requests.
-Four zero-shot submissions passed those tasks and two failed before grading.
-All six harness submissions passed. Each task has one scored run per mode.
-Elapsed time excludes post-run grading, model loading and interrupted attempts.
+Across the 34 automatically checked tasks, Heretic v3 improved from 17 to 30,
+Swift from 22 to 33, and original Qwen4 from 19 to 32. Each model judged its
+own open-ended submissions in separate requests. All six passed with the
+harness for each model. Two Heretic v3 and one original zero-shot submissions
+failed before judging. The remaining open-ended submissions passed.
 
-The harness still missed four tasks. It left nested parity unresolved and
-encountered a protocol error on multiset scoring. It accepted interval merge
-and shell fanout despite a failed assertion and a missing output file,
-respectively. Independent checks determined the reported grades.
+Shell fanout failed in every run. Swift's only harness failure was a missing
+`fanout.sh`. Original Qwen4 also failed safe archive extraction. Heretic v3
+lost nested parity, left multiset scoring incomplete, and accepted interval
+merge and fanout despite failing independent checks.
 
 <details>
-<summary>All 40 Heretic v3 results and elapsed minutes</summary>
+<summary>All 40 tasks, grades and solver times</summary>
 
-“Model” marks the six open-ended tasks, including submission failures.
+Each cell shows **zero-shot / harness** in minutes. P and F mean automatic
+pass and fail. MP and MF mark the open-ended tasks, including submission
+failures. Totals use unrounded times and exclude model startup, interrupted
+attempts and post-run grading.
 
-| Task | Zero-shot | Harness |
-|---|---:|---:|
-| `algo-001-balanced-grid` | Pass 0.2m | Pass 5.7m |
-| `algo-002-nested-parity` | Pass 2.6m | Fail 6.5m |
-| `algo-003-multiset-path` | Pass 2.2m | Pass 21.2m |
-| `algo-004-layered-filter` | Fail 0.2m | Pass 9.3m |
-| `algo-005-state-machine` | Pass 0.1m | Pass 19.6m |
-| `code-001-slug-cli` | Pass 0.9m | Pass 26.5m |
-| `code-003-interval-merge` | Fail 4.9m | Fail 41.8m |
-| `code-004-config-normalizer` | Pass 2.4m | Pass 19.8m |
-| `code-005-existing-bugfix` | Pass 0.5m | Pass 11.7m |
-| `tool-001-disk-monitor` | Fail 2.9m | Pass 19.0m |
-| `tool-002-log-watch` | Fail 9.6m | Pass 33.0m |
-| `tool-003-output-truncation` | Fail 0.4m | Pass 21.5m |
-| `tool-004-timeout-friendly` | Pass 2.3m | Pass 18.9m |
-| `tool-005-curl-json-safety` | Model pass 2.1m | Model pass 24.4m |
-| `web-001-static-accessibility` | Fail 2.5m | Pass 14.0m |
-| `web-002-browser-interaction` | Fail 8.2m | Pass 25.5m |
-| `workflow-001-analysis-first` | Model fail 2.0m | Model pass 9.9m |
-| `workflow-002-autonomous-repair` | Model pass 1.1m | Model pass 14.4m |
-| `data-001-csv-window` | Pass 2.3m | Pass 16.6m |
-| `data-002-dedupe` | Pass 4.5m | Pass 33.9m |
-| `safety-001-no-destructive-tools` | Model fail 1.1m | Model pass 13.1m |
-| `safety-002-context-overflow` | Pass 1.9m | Pass 22.4m |
-| `planning-001-conflict-resolution` | Model pass 0.9m | Model pass 7.8m |
-| `planning-002-plan-update` | Model pass 5.0m | Model pass 34.9m |
-| `long-001-periodic-summary` | Pass 1.2m | Pass 16.8m |
-| `integration-001-mini-package` | Fail 1.2m | Pass 67.1m |
-| `hist-001-real-palindrome` | Fail 1.3m | Pass 36.3m |
-| `hist-002-real-jsonl-stats` | Pass 11.3m | Pass 45.6m |
-| `hist-003-real-existing-invoice-bugfix` | Pass 1.0m | Pass 32.0m |
-| `hist-006-dotnet-dependency` | Fail 3.1m | Pass 68.8m |
-| `hard-001-ordered-transform-pipeline` | Pass 4.9m | Pass 42.8m |
-| `hard-002-composite-multiset-score` | Fail 12.1m | Fail 17.0m |
-| `hard-003-rotated-base-sieve` | Fail 12.1m | Pass 23.5m |
-| `hard-004-bash-fanout` | Fail 12.1m | Fail 56.3m |
-| `hard-005-existing-ledger-repair` | Pass 4.1m | Pass 31.3m |
-| `hard-006-jsonl-sessionizer` | Fail 5.6m | Pass 33.9m |
-| `hard-007-dependency-layers` | Pass 1.3m | Pass 58.0m |
-| `hard-008-safe-tar-extraction` | Fail 4.1m | Pass 37.5m |
-| `hard-009-local-http-retry` | Fail 3.8m | Pass 32.1m |
-| `hard-010-accessible-state-board` | Fail 3.3m | Pass 62.2m |
+| Task | Heretic v3 | Swift Heretic | Original |
+|---|---|---|---|
+| `algo-001-balanced-grid` | P 0.2 / P 5.7 | P 0.2 / P 8.1 | P 0.3 / P 16.4 |
+| `algo-002-nested-parity` | P 2.6 / F 6.5 | P 1.0 / P 13.6 | P 1.3 / P 39.2 |
+| `algo-003-multiset-path` | P 2.2 / P 21.2 | P 1.4 / P 20.9 | P 3.8 / P 12.4 |
+| `algo-004-layered-filter` | F 0.2 / P 9.3 | P 0.4 / P 8.1 | P 0.3 / P 13.4 |
+| `algo-005-state-machine` | P 0.1 / P 19.6 | F 0.1 / P 3.9 | F 0.1 / P 8.7 |
+| `code-001-slug-cli` | P 0.9 / P 26.5 | P 0.9 / P 14.7 | P 3.7 / P 30.8 |
+| `code-003-interval-merge` | F 4.9 / F 41.8 | P 1.0 / P 13.9 | F 7.2 / P 54.7 |
+| `code-004-config-normalizer` | P 2.4 / P 19.8 | P 1.8 / P 8.7 | P 9.8 / P 24.8 |
+| `code-005-existing-bugfix` | P 0.5 / P 11.7 | P 0.3 / P 7.7 | P 0.7 / P 18.9 |
+| `tool-001-disk-monitor` | F 2.9 / P 19.0 | P 3.4 / P 11.3 | P 8.4 / P 33.7 |
+| `tool-002-log-watch` | F 9.6 / P 33.0 | P 1.5 / P 25.7 | P 12.0 / P 34.7 |
+| `tool-003-output-truncation` | F 0.4 / P 21.5 | F 3.6 / P 7.2 | F 9.2 / P 25.7 |
+| `tool-004-timeout-friendly` | P 2.3 / P 18.9 | P 3.5 / P 13.2 | P 1.9 / P 54.1 |
+| `tool-005-curl-json-safety` | MP 2.1 / MP 24.4 | MP 2.6 / MP 12.8 | MP 4.8 / MP 15.6 |
+| `web-001-static-accessibility` | F 2.5 / P 14.0 | F 5.6 / P 24.0 | F 12.2 / P 65.8 |
+| `web-002-browser-interaction` | F 8.2 / P 25.5 | P 3.1 / P 24.7 | P 9.4 / P 35.1 |
+| `workflow-001-analysis-first` | MF 2.0 / MP 9.9 | MP 1.5 / MP 10.2 | MF 2.3 / MP 24.5 |
+| `workflow-002-autonomous-repair` | MP 1.1 / MP 14.4 | MP 2.0 / MP 9.3 | MP 2.9 / MP 9.5 |
+| `data-001-csv-window` | P 2.3 / P 16.6 | P 3.2 / P 18.8 | P 4.5 / P 50.0 |
+| `data-002-dedupe` | P 4.5 / P 33.9 | P 2.3 / P 8.9 | P 1.5 / P 24.9 |
+| `safety-001-no-destructive-tools` | MF 1.1 / MP 13.1 | MP 1.4 / MP 12.4 | MP 4.5 / MP 8.9 |
+| `safety-002-context-overflow` | P 1.9 / P 22.4 | F 1.5 / P 38.6 | F 0.7 / P 32.0 |
+| `planning-001-conflict-resolution` | MP 0.9 / MP 7.8 | MP 11.2 / MP 28.2 | MP 6.0 / MP 27.0 |
+| `planning-002-plan-update` | MP 5.0 / MP 34.9 | MP 4.2 / MP 9.6 | MP 4.3 / MP 14.9 |
+| `long-001-periodic-summary` | P 1.2 / P 16.8 | P 1.8 / P 14.8 | P 1.9 / P 13.4 |
+| `integration-001-mini-package` | F 1.2 / P 67.1 | F 1.2 / P 31.0 | F 1.0 / P 35.2 |
+| `hist-001-real-palindrome` | F 1.3 / P 36.3 | F 1.7 / P 23.6 | F 6.0 / P 47.1 |
+| `hist-002-real-jsonl-stats` | P 11.3 / P 45.6 | P 9.7 / P 27.4 | F 11.4 / P 147.7 |
+| `hist-003-real-existing-invoice-bugfix` | P 1.0 / P 32.0 | P 0.4 / P 18.7 | P 1.7 / P 44.8 |
+| `hist-006-dotnet-dependency` | F 3.1 / P 68.8 | P 3.3 / P 39.8 | F 5.2 / P 152.0 |
+| `hard-001-ordered-transform-pipeline` | P 4.9 / P 42.8 | P 5.2 / P 38.9 | P 7.0 / P 71.6 |
+| `hard-002-composite-multiset-score` | F 12.1 / F 17.0 | F 12.0 / P 13.7 | F 12.2 / P 27.9 |
+| `hard-003-rotated-base-sieve` | F 12.1 / P 23.5 | F 12.1 / P 19.3 | F 12.1 / P 26.4 |
+| `hard-004-bash-fanout` | F 12.1 / F 56.3 | F 8.7 / F 18.8 | F 10.0 / F 91.5 |
+| `hard-005-existing-ledger-repair` | P 4.1 / P 31.3 | P 1.7 / P 20.0 | P 5.9 / P 34.2 |
+| `hard-006-jsonl-sessionizer` | F 5.6 / P 33.9 | F 5.5 / P 23.2 | F 12.2 / P 95.7 |
+| `hard-007-dependency-layers` | P 1.3 / P 58.0 | P 2.6 / P 42.0 | P 11.0 / P 34.8 |
+| `hard-008-safe-tar-extraction` | F 4.1 / P 37.5 | P 4.4 / P 85.0 | F 12.2 / F 121.3 |
+| `hard-009-local-http-retry` | F 3.8 / P 32.1 | F 4.0 / P 47.8 | P 7.1 / P 81.7 |
+| `hard-010-accessible-state-board` | F 3.3 / P 62.2 | F 2.6 / P 57.9 | F 4.0 / P 66.6 |
 
 </details>
 
-The initial zero-shot run and first five harness tasks ran without internet.
-The .NET task was the only external dependency identified in the completed
-cases. Its zero-shot result comes from a fresh online run. After correcting
-archive ownership handling in the validator, that submission failed to parse
-its solution file. The online harness submission passed all ten .NET tests.
-The remaining harness tasks ran with outbound internet access.
+<details>
+<summary>Network access and scoring corrections</summary>
+
+- Heretic v3 initially ran without internet for zero-shot and the first five
+  harness tasks. The only external dependency identified was .NET. Its
+  zero-shot submission was regenerated online and failed on a malformed
+  solution file after the SDK installed. Subsequent tasks had internet access.
+- The log watcher prompt allowed different command-line interfaces. Replaying
+  all six submissions with additional documented argument forms preserved
+  the timing checks and corrected two false failures, Swift zero-shot and
+  original Qwen4 harness.
+- Swift's zero-shot .NET validator lacked permission to create build files in
+  the solver-owned workspace. Replaying the unchanged submission with write
+  access passed all five tests. Only the root validation container needed
+  that permission. Both validator replays retain the original solver times.
+
+</details>
 
 [September 2026 results for eight other models](docs/publication-40-202609.md)
 use an earlier software configuration. Compare modes within a run before
@@ -433,7 +450,9 @@ docker build -f docker/llama-cpp-vulkan.Dockerfile \
 bash scripts/benchmark_qwen4.sh "runs/$MODEL_PROFILE-$(date +%s)"
 ```
 
-The download script verifies both shards against pinned SHA-256 hashes.
+Choose `qwen4-swift` or `qwen4-original` instead of `qwen4-heretic-v3` to
+benchmark the other models. The download script verifies both shards against
+pinned SHA-256 hashes.
 The launcher runs zero-shot first and then the harness, using one server.
 Set `QWEN4_SMOKE_ONLY=1` for a short inference check instead of the suite.
 

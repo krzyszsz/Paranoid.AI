@@ -797,6 +797,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
 
         self.assertEqual(violations, [])
 
+    @patch.dict("os.environ", BENCHMARK_PRIVATE_NETWORK="test-net")
     def test_benchmark_docker_post_validation_mounts_workspace(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -839,12 +840,14 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assertEqual(grade["grade"], "pass")
             self.assertTrue(grade["validation_results"][0]["ran_in_docker"])
             docker_command = calls[0]["command"]
+            self.assertNotIn("--cap-add=DAC_OVERRIDE", docker_command)
             self.assertEqual(docker_command[:4], ["docker", "run", "--rm", "--init"])
             self.assertIn(f"{workspace}:/workspace/project", docker_command)
             self.assertIn("--entrypoint", docker_command)
             self.assertIn("/usr/bin/env", docker_command)
             self.assertEqual(docker_command[-3:], ["agentic-feedback-coding:local", "python", "validate_site.py"])
 
+    @patch.dict("os.environ", BENCHMARK_PRIVATE_NETWORK="test-net")
     def test_benchmark_docker_post_validation_can_run_as_root(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -888,6 +891,8 @@ class FeedbackLoopAgentTests(unittest.TestCase):
 
             self.assertEqual(grade["grade"], "pass")
             docker_command = calls[0]
+            self.assertIn("--cap-drop=ALL", docker_command)
+            self.assertIn("--cap-add=DAC_OVERRIDE", docker_command)
             self.assertEqual(docker_command[docker_command.index("--user") + 1], "0:0")
 
     def test_benchmark_result_matching_separates_direct_and_harness_modes(self) -> None:

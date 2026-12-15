@@ -896,7 +896,8 @@ def run_docker_post_validation_commands(
             "agentic-feedback-benchmark-post=1",
             *(["--network=bridge", "--memory=5g", "--pids-limit=512", "--cap-drop=ALL",
                "--security-opt=no-new-privileges"] if os.getenv("BENCHMARK_PRIVATE_NETWORK") else []),
-            *(["-e", "TAR_OPTIONS=--no-same-owner"]
+            # Root validators build in directories owned by the solver UID.
+            *(["--cap-add=DAC_OVERRIDE", "-e", "TAR_OPTIONS=--no-same-owner"]
               if docker_user == "root" and os.getenv("BENCHMARK_PRIVATE_NETWORK") else []),
             "--security-opt",
             "label=disable",
