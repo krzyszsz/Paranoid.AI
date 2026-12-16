@@ -196,7 +196,7 @@ python -m feedback_agent.model_profiles json qwen3.8-27b
 | `qwen3.8-27b-q8` | dense | 8180 | 262k | Qwen3.8 27B Q8_0 with matching Q8 MTP draft |
 | `qwen4-heretic-v3` | MoE | 8189 | 64k | Qwen4 Heretic v3 UD-Q4_K_XL |
 | `qwen4-swift` | MoE | 8190 | 64k | Swift Qwen4 Heretic UD-Q4_K_XL |
-| `qwen4-original` | MoE | 8191 | 64k | Unsloth Qwen4 UD-Q4_K_XL |
+| `qwen4-original` | MoE | 8191 | 64k | Unsloth Qwen4 UD-Q4_K_XL with built-in MTP |
 
 For Qwen4, follow [Run Qwen4](#run-qwen4). The default image predates Qwen4.
 For other profiles, select the same model when downloading and starting it.
@@ -332,6 +332,7 @@ development suites are defined in `benchmarks/suites.json`.
 The harness recovered 41 failed submissions across the three models and lost
 one previously correct answer. These are single runs of each configuration.
 A one-task difference does not establish a reliable ranking.
+The original Qwen4 results predate the [launcher tuning](#run-qwen4).
 
 | Qwen4 35B A3B (UD-Q4_K_XL) | Zero-shot | Solver time | Harness | Solver time | Net passes |
 |---|---:|---:|---:|---:|---:|
@@ -427,6 +428,20 @@ drawing conclusions about speed across releases.
 
 ### Run Qwen4
 
+The Qwen4 launcher uses these defaults for both zero-shot and harness runs:
+
+| Profile | Microbatch | Prompt cache | Speculative decoding |
+|---|---:|---:|---|
+| `qwen4-original` | 2,048 | 4 GiB | Built-in MTP, up to 3 draft tokens |
+| `qwen4-swift`, `qwen4-heretic-v3` | 256 | 1 GiB | Off |
+
+On Strix Halo, increasing the microbatch from 256 to 2,048 raised median
+prompt throughput from 1,028 to 1,365 tokens/s on three 5,600-token inputs.
+Native MTP raised median generation from 48 to 68 tokens/s on three short
+code reasoning probes. A 4 GiB cache retained five alternating histories
+of about 8,650 tokens each, reducing median return latency from 9.01 to
+0.93 seconds. These were separate tests, not a full-suite speedup estimate.
+
 The December run used a Radeon 8060S on Strix Halo, a single llama.cpp
 Vulkan server, a 65,536-token context, and a 46 GiB server container limit.
 GPU allocations can fall outside Docker memory accounting. The two model
@@ -441,7 +456,7 @@ It runs zero-shot file generation, harness execution and grading in separate
 Docker containers. Use a fresh output directory for each run.
 
 ```bash
-export MODEL_PROFILE=qwen4-heretic-v3
+export MODEL_PROFILE=qwen4-original
 bash scripts/download_qwen4.sh "$MODEL_PROFILE"
 docker build -t agentic-feedback-coding:base-q4 .
 docker build -f docker/llama-cpp-vulkan.Dockerfile \
@@ -450,7 +465,7 @@ docker build -f docker/llama-cpp-vulkan.Dockerfile \
 bash scripts/benchmark_qwen4.sh "runs/$MODEL_PROFILE-$(date +%s)"
 ```
 
-Choose `qwen4-swift` or `qwen4-original` instead of `qwen4-heretic-v3` to
+Choose `qwen4-swift` or `qwen4-heretic-v3` instead of `qwen4-original` to
 benchmark the other models. The download script verifies both shards against
 pinned SHA-256 hashes.
 The launcher runs zero-shot first and then the harness, using one server.

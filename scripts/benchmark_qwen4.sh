@@ -11,6 +11,16 @@ export BENCHMARK_PRIVATE_NETWORK=agentic-q4-egress
 export DOCKER_NETWORK="$BENCHMARK_PRIVATE_NETWORK"
 eval "$(python3 -m feedback_agent.model_profiles env "$MODEL_PROFILE")"
 image=agentic-qwen4-vulkan:bbad387
+cache_mib=1024
+ubatch=256
+spec_args=""
+if [[ $MODEL_PROFILE == qwen4-original ]]; then
+  cache_mib=4096
+  ubatch=2048
+fi
+if [[ -n $SPEC_TYPE ]]; then
+  spec_args="--spec-type $SPEC_TYPE --spec-draft-n-max $SPEC_DRAFT_N_MAX"
+fi
 output="${1:-runs/$MODEL_PROFILE}"
 mkdir -p "$output"
 exec 8>"$(python3 -c 'from feedback_agent.benchmark_lock import benchmark_lock_path; print(benchmark_lock_path())')"
@@ -31,8 +41,8 @@ server=$(docker run --name "$CONTAINER" -d --network "$DOCKER_NETWORK" \
   --user="$(id -u):$(id -g)" --cap-drop=ALL --security-opt=no-new-privileges --security-opt label=disable \
   --device=/dev/dri/renderD128 --read-only --tmpfs /tmp:size=512m -e HOME=/tmp \
   -v "$MODEL_LOCAL_DIR:/model:ro" -e MODEL="/model/$MODEL_FILE" -e PORT="$PORT" \
-  -e CTX_SIZE="$CTX_SIZE" -e CACHE_RAM_MIB=1024 -e UBATCH_SIZE=256 \
-  -e "EXTRA_ARGS=--device Vulkan0 --jinja --no-agent --no-ui --no-context-shift --reasoning on --reasoning-format deepseek --reasoning-effort high --temp 1 --top-p 0.95 --top-k 20 --min-p 0" "$image")
+  -e CTX_SIZE="$CTX_SIZE" -e CACHE_RAM_MIB="$cache_mib" -e UBATCH_SIZE="$ubatch" \
+  -e "EXTRA_ARGS=--device Vulkan0 --jinja --no-agent --no-ui --no-context-shift --reasoning on --reasoning-format deepseek --reasoning-effort high --temp 1 --top-p 0.95 --top-k 20 --min-p 0 $spec_args" "$image")
 cleanup() {
   docker logs "$server" >"$output/server-$(date +%s).log" 2>&1 || true
   docker rm -f "$server" >/dev/null

@@ -610,6 +610,8 @@ for name, repo, filename, port in (
         MODEL_PROFILES["qwen4-heretic-v3"], name=name, repo_id=repo,
         local_dir=str(Path.home() / "models" / name), model_file=filename,
         container_name=f"agentic-{name}-server", port=port,
+        spec_type="draft-mtp" if name == "qwen4-original" else "",
+        spec_draft_n_max=3 if name == "qwen4-original" else 0,
     )
 
 ALIASES = {
