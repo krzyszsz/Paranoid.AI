@@ -1,0 +1,370 @@
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from .bounds import clamp_text, estimate_tokens
+from .compaction import maybe_compact
+from .component import WorkflowComponent
+from .prompts import (
+    FEEDBACK_SYSTEM_PROMPT,
+)
+from .protocol import (
+    HARNESS_EFFECTIVE_REVIEW_MARKER,
+    HARNESS_PROTOCOL_ERROR_STATUS,
+    VALIDATED_FEEDBACK_DECISION_MARKER,
+    WORKFLOW_REVIEW_PHASES,
+)
+from .transcript_text import (
+    _strip_visible_reasoning_for_transcript,
+)
+
+
+class ModelTurns(WorkflowComponent):
+    """Model requests, reasoning budgets and accepted decision receipts."""
+
+    def implementation_chat(
+        self,
+        prompt: str,
+        *,
+        max_tokens: int | None = None,
+        critical_reasoning: bool = False,
+        reasoning_budget_cap_tokens: int | None = None,
+    ) -> str:
+        """Append a request, call the implementation model, then persist its reply.
+
+        Keeping the request itself in the transcript matters. Without it, later
+        turns see model answers but not the exact task/review that caused them,
+        which makes long local-model sessions drift quickly.
+        """
+        content = "IMPLEMENTATION_AGENT_REQUEST:\n" + prompt
+        expected_response_tokens = max_tokens or self.agent.config.implementation_model.max_tokens
+        maybe_compact(
+            self.agent.conversation,
+            self.agent.config,
+            self.agent.impl_client,
+            context_window=self.agent.config.implementation_model.context_window,
+            incoming_tokens=estimate_tokens(content) + expected_response_tokens,
+            pinned_context=self.agent.runbook.workflow_memory_snapshot(),
+        )
+        self.agent.conversation.append("user", content)
+        raw = self.client_chat(
+            self.agent.impl_client,
+            self.agent.conversation.messages(recipient="implementation"),
+            request_label=self.reasoning_request_label(prompt, critical_reasoning),
+            max_tokens=max_tokens,
+            reasoning_budget_tokens=self.capped_reasoning_budget(
+                self.agent.config.implementation_model,
+                critical_reasoning=critical_reasoning,
+                cap_tokens=reasoning_budget_cap_tokens,
+            ),
+        )
+        self.agent.conversation.append(
+            "assistant",
+            "IMPLEMENTATION_AGENT_RESPONSE:\n" + _strip_visible_reasoning_for_transcript(raw),
+            full_content="IMPLEMENTATION_AGENT_RESPONSE:\n" + raw,
+        )
+        return raw
+
+    def feedback_chat(
+        self,
+        prompt: str,
+        *,
+        temperature: float | None = None,
+        progress_review_timeout_seconds: int | None = None,
+        critical_reasoning: bool = False,
+        reasoning_budget_cap_tokens: int | None = None,
+    ) -> str:
+        """Run the feedback model against the same durable transcript.
+
+        Feedback replies are stored as user-visible transcript blocks so the
+        implementation model treats them as external critique on the next turn.
+        The feedback model receives the active durable history, including its
+        own previous reviews and compacted memory, which gives it continuity
+        across loops without requiring an unbounded prompt.
+        """
+        feedback_cfg = self.agent.config.feedback_model or self.agent.config.implementation_model
+        if progress_review_timeout_seconds is not None:
+            response_tokens = min(feedback_cfg.max_tokens, 1536)
+        else:
+            response_tokens = self.feedback_response_tokens(
+                feedback_cfg,
+                critical_reasoning=critical_reasoning,
+                reasoning_budget_cap_tokens=reasoning_budget_cap_tokens,
+            )
+        content = "FEEDBACK_AGENT_REQUEST:\n" + prompt
+        maybe_compact(
+            self.agent.conversation,
+            self.agent.config,
+            self.agent.feedback_client,
+            context_window=feedback_cfg.context_window,
+            incoming_tokens=(
+                estimate_tokens(FEEDBACK_SYSTEM_PROMPT)
+                + estimate_tokens(content)
+                + response_tokens
+            ),
+            pinned_context=self.agent.runbook.workflow_memory_snapshot(),
+        )
+        self.agent.conversation.append("user", content)
+        messages = [
+            {"role": "system", "content": FEEDBACK_SYSTEM_PROMPT},
+            *self.agent.conversation.messages(recipient="reviewer", system_as_user=True),
+        ]
+        progress_chat = getattr(self.agent.feedback_client, "chat_for_progress_review", None)
+        if progress_review_timeout_seconds is not None and callable(progress_chat):
+            raw = progress_chat(
+                messages,
+                request_label=self.reasoning_request_label(prompt, False),
+                request_timeout_seconds=progress_review_timeout_seconds,
+                max_tokens=response_tokens,
+                temperature=temperature,
+            )
+        else:
+            raw = self.client_chat(
+                self.agent.feedback_client,
+                messages,
+                request_label=self.reasoning_request_label(prompt, critical_reasoning),
+                max_tokens=response_tokens,
+                temperature=temperature,
+                reasoning_budget_tokens=self.capped_reasoning_budget(
+                    feedback_cfg,
+                    critical_reasoning=critical_reasoning,
+                    cap_tokens=reasoning_budget_cap_tokens,
+                ),
+            )
+        self.agent.conversation.append(
+            "user",
+            "FEEDBACK_AGENT_RESPONSE:\n" + _strip_visible_reasoning_for_transcript(raw),
+            full_content="FEEDBACK_AGENT_RESPONSE:\n" + raw,
+        )
+        return raw
+
+    def feedback_chat_with_compact_context(
+        self,
+        prompt: str,
+        *,
+        context_note: str,
+        temperature: float | None = None,
+        critical_reasoning: bool = False,
+    ) -> str:
+        """Run an evidence-heavy review through the shared compacted transcript."""
+        phase_line, separator, body = prompt.partition("\n")
+        if not separator or phase_line.strip() not in WORKFLOW_REVIEW_PHASES:
+            raise ValueError("Evidence-heavy feedback prompt must start with an exact workflow review phase token.")
+        return self.feedback_chat(
+            phase_line.strip()
+            + "\nREVIEW_CONTEXT_NOTE:\n"
+            + context_note
+            + "\n\n"
+            + body,
+            temperature=temperature,
+            critical_reasoning=critical_reasoning,
+        )
+
+    @staticmethod
+    def model_phase_label(prompt: str) -> str:
+        first_line = next((line.strip() for line in prompt.splitlines() if line.strip()), "model-request")
+        return clamp_text(first_line, 120, marker="phase label truncated").replace("\n", " ")
+
+    @classmethod
+    def reasoning_request_label(cls, prompt: str, critical_reasoning: bool) -> str:
+        label = cls.model_phase_label(prompt)
+        return f"{label}/critical" if critical_reasoning else label
+
+    @staticmethod
+    def reasoning_budget_for(model_cfg: Any, *, critical_reasoning: bool) -> int | None:
+        if critical_reasoning and model_cfg.critical_reasoning_budget_tokens is not None:
+            return model_cfg.critical_reasoning_budget_tokens
+        return model_cfg.reasoning_budget_tokens
+
+    @classmethod
+    def capped_reasoning_budget(
+        cls,
+        model_cfg: Any,
+        *,
+        critical_reasoning: bool,
+        cap_tokens: int | None,
+    ) -> int | None:
+        budget = cls.reasoning_budget_for(model_cfg, critical_reasoning=critical_reasoning)
+        if budget is None or cap_tokens is None:
+            return budget
+        return min(max(0, int(budget)), max(0, int(cap_tokens)))
+
+    @staticmethod
+    def critical_reasoning_for_iteration(iteration: int, *, inherited_rework: bool = False) -> bool:
+        """Use the larger allowance only after prior work failed or was superseded."""
+        return inherited_rework or iteration > 1
+
+    @staticmethod
+    def client_chat(
+        client: Any,
+        messages: list[dict[str, str]],
+        *,
+        request_label: str,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+        reasoning_budget_tokens: int | None = None,
+    ) -> str:
+        budgeted_chat = getattr(client, "chat_labeled_with_reasoning_budget", None)
+        if callable(budgeted_chat):
+            return budgeted_chat(
+                messages,
+                request_label=request_label,
+                reasoning_budget_tokens=reasoning_budget_tokens,
+                max_tokens=max_tokens,
+                temperature=temperature,
+            )
+        labeled_chat = getattr(client, "chat_labeled", None)
+        if callable(labeled_chat):
+            return labeled_chat(
+                messages,
+                request_label=request_label,
+                max_tokens=max_tokens,
+                temperature=temperature,
+            )
+        return client.chat(messages, max_tokens=max_tokens, temperature=temperature)
+
+    def record_effective_review_if_needed(
+        self,
+        phase: str,
+        review: dict[str, Any],
+        *,
+        reason: str | None = None,
+    ) -> None:
+        """Persist an explicit harness override for later compacted context."""
+        if not reason:
+            return
+        payload = {
+            "phase": phase,
+            "harness_effective_review": True,
+            "reason": reason,
+            "status": review.get("status"),
+            "needs_rework": bool(review.get("needs_rework")),
+            "summary": self.agent.context.prompt_excerpt(str(review.get("summary") or ""), 1200),
+            "required_changes": self.agent.context.clip_list_for_transcript(review.get("required_changes", [])),
+        }
+        if review.get("decision") is not None:
+            payload["decision"] = review.get("decision")
+        if review.get("deterministic_evidence_findings"):
+            payload["deterministic_evidence_findings"] = self.agent.context.clip_nested_for_transcript(
+                review.get("deterministic_evidence_findings", []),
+                string_limit=800,
+                list_limit=5,
+            )
+        if review.get("resolution"):
+            payload["resolution"] = self.agent.context.clip_nested_for_transcript(
+                review.get("resolution"),
+                string_limit=800,
+                list_limit=3,
+            )
+        if review.get("review_protocol_error") is True:
+            payload["review_protocol_error"] = True
+        if review.get("status_provenance"):
+            payload["status_provenance"] = review.get("status_provenance")
+        self.agent.conversation.append("user", HARNESS_EFFECTIVE_REVIEW_MARKER + "\n" + json.dumps(payload, indent=2))
+
+    def record_validated_feedback_decision(self, phase: str, payload: dict[str, Any]) -> None:
+        """Record schema validation without treating raw model text as trusted state."""
+        if (
+            phase not in WORKFLOW_REVIEW_PHASES
+            or self.agent.decisions.status(payload) == HARNESS_PROTOCOL_ERROR_STATUS
+        ):
+            return
+        receipt = {
+            "phase": phase,
+            "status": payload.get("status"),
+            "decision": payload.get("decision"),
+            "needs_rework": payload.get("needs_rework"),
+            "summary": self.agent.context.prompt_excerpt(str(payload.get("summary") or ""), 1200),
+        }
+        for key in (
+            "required_changes",
+            "verification_evidence",
+            "evidence_reviewed",
+            "runbook_updates",
+            "evidence",
+            "risks",
+        ):
+            if key in payload:
+                receipt[key] = self.agent.context.clip_list_for_transcript(payload.get(key))
+        self.agent.conversation.append(
+            "user",
+            VALIDATED_FEEDBACK_DECISION_MARKER + "\n" + json.dumps(receipt, indent=2),
+        )
+
+    def feedback_response_tokens(
+        self,
+        feedback_cfg,
+        *,
+        critical_reasoning: bool = False,
+        reasoning_budget_cap_tokens: int | None = None,
+    ) -> int:
+        """Keep reviewer JSON bounded even when implementation output can be large.
+
+        The implementation model may need a high ceiling for generated files,
+        but feedback turns should normally be structured review JSON, not generated project content. Without a separate
+        cap, a local model can spend many minutes filling the full implementation
+        ceiling after it has already said enough for review.
+        """
+        configured = self.agent.config.runtime.feedback_response_max_tokens
+        if configured <= 0:
+            return feedback_cfg.max_tokens
+        return self.tokens_with_reasoning_room(
+            feedback_cfg,
+            configured,
+            minimum=512,
+            critical_reasoning=critical_reasoning,
+            reasoning_budget_cap_tokens=reasoning_budget_cap_tokens,
+        )
+
+    def structured_control_tokens(self, ceiling: int = 4096, *, critical_reasoning: bool = False) -> int:
+        """Bound non-file-generation JSON phases.
+
+        Analysis, requirements, and plan-refinement turns are orchestration
+        control messages. They should be detailed enough to guide later work,
+        but they should not inherit the large implementation payload ceiling
+        reserved for generated files. Reasoning models still need enough room
+        to emit the required JSON after their thinking budget.
+        """
+        return self.tokens_with_reasoning_room(
+            self.agent.config.implementation_model,
+            ceiling,
+            minimum=1024,
+            critical_reasoning=critical_reasoning,
+        )
+
+    def implementation_payload_tokens(self, *, critical_reasoning: bool = False) -> int:
+        """Bound implementation JSON payloads enough to avoid runaway reasoning."""
+        return self.tokens_with_reasoning_room(
+            self.agent.config.implementation_model,
+            4096,
+            minimum=2048,
+            critical_reasoning=critical_reasoning,
+        )
+
+    def tokens_with_reasoning_room(
+        self,
+        model_cfg: Any,
+        answer_tokens: int,
+        *,
+        minimum: int,
+        critical_reasoning: bool = False,
+        reasoning_budget_cap_tokens: int | None = None,
+    ) -> int:
+        """Reserve output room for a reasoning budget plus final structured JSON.
+
+        Several local reasoning models count visible or server-side reasoning
+        against the same response token ceiling used for the final JSON object.
+        If the harness caps a structured turn at exactly the reasoning budget,
+        the model can exhaust the whole response with `<think>` text and never
+        emit parseable JSON. The cap still honors the model's configured maximum.
+        """
+        answer_budget = max(minimum, int(answer_tokens))
+        selected_budget = self.capped_reasoning_budget(
+            model_cfg,
+            critical_reasoning=critical_reasoning,
+            cap_tokens=reasoning_budget_cap_tokens,
+        )
+        reasoning_budget = max(0, int(selected_budget or 0))
+        target = answer_budget + reasoning_budget if reasoning_budget else answer_budget
+        return min(int(model_cfg.max_tokens), max(minimum, target))

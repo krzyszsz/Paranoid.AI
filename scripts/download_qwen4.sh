@@ -15,13 +15,10 @@ case "${1:-}" in
   qwen4-heretic-v3)
     revision=a31d2884817f3a887bf3df014d9ac4106a287b18
     hash=527d0266c8b935641a1b0980345493968fd27f6e965b02260b4616108912f702 ;;
-  qwen4-swift)
-    revision=6e756eda6afacf513878395e435ba72364288f1d
-    hash=0b027aaa6adf3c015488d9199819711db9c1d7cc72dd400d848fcf10c11ac6d6 ;;
   qwen4-original)
     revision=3260a77d6f04ad2a5b227b1915b6a1d148140fad
     hash=df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6 ;;
-  *) echo "Usage: $0 qwen4-heretic-v3|qwen4-swift|qwen4-original|qwen4-swift-quasar|qwen4-original-quasar" >&2; exit 2 ;;
+  *) echo "Usage: $0 qwen4-heretic-v3|qwen4-original|qwen4-swift-quasar|qwen4-original-quasar" >&2; exit 2 ;;
 esac
 profile=$(python3 -m feedback_agent.model_profiles env "$1")
 eval "$profile"

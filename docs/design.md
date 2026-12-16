@@ -1,37 +1,72 @@
-# Paranoid.AI design
+# Paranoid.AI architecture
 
-Goal: start with one Compose command, choose a model and work in one project.
-A normal user never needs to edit a JSON configuration or install Python.
+The local browser and CLI submit tasks to the same controller. Compose builds
+three images but starts only the controller. No privileged Docker-in-Docker
+daemon is needed. There is one user data directory and one Docker socket mount.
 
-## Boundaries
+```text
+Browser (Preact) or CLI
+        | authenticated localhost API
+        v
+Controller  --------> model library, presets, history
+        | Docker
+        +--- inference server: read-only weights, GPU, one slot
+        |           ^
+        |           | private network
+        +--- task worker: project OR scratch, optional Internet
+```
 
-- A trusted localhost controller owns the API, UI, downloads, projects and history.
-  It uses the Docker daemon to create sibling containers, not privileged nested Docker.
-  A Docker socket is effectively host administration. Only run a trusted controller
-  image. Require a random session key and never send it to workers.
-- A single inference container sees read-only model files and the GPU. Keep a
-  private internal network for inference. An OpenAI-compatible adapter can use
-  an independently managed engine instead.
-- A disposable worker sees one project or a temporary workspace, never the full
-  data directory. It joins an outbound network only when requested. Internet
-  access can leak project contents; offline mode is a network boundary, not a prompt.
-- Do not expose a general-purpose host shell over HTTP. Host actions need an
-  independent human approval boundary. No automatic privilege escalation.
-- Keep data under one host directory: models, projects, session logs, preferences
-  and private credentials. Keep benchmarks and answer keys outside worker images.
+## Deployment and trust
 
-## Execution
+- The controller is trusted host software. Docker socket access effectively
+  grants host administration. Bind the service to loopback only. The link
+  carries a random session key in the fragment, not a query parameter. The UI
+  removes the fragment and uses the key in a request header. The in-container
+  CLI reads a private file. Workers do not get either credential.
+- The controller admits one operation at a time. A fixed Docker name prevents
+  managed inference from overlapping with a second launch, including the
+  benchmark runner and host CLI. Cleanup uses the container ID created by the
+  operation. Unrelated servers outside this convention are not managed.
+- An ordinary task can change the selected project and send its contents
+  online. With project access off, a temporary filesystem replaces the mount.
+  Offline workers join only the internal Docker network. An external inference
+  endpoint requires networking. Neither worker nor model sees the Docker socket,
+  Hugging Face token, controller history or the full data directory.
+- Host execution is a **separate Linux terminal program**, not a command
+  listener. It requires an interactive non-root terminal, a user-entered task
+  and explicit consent. It runs the workflow as that account, with no filesystem
+  sandbox. Inference stays in Docker on an ephemeral loopback port with a
+  per-session API key. Each task gets a fresh transcript below
+  `.agent_state/host-*` and separate `.paranoid-host-*.md` runbook names.
+  Tool review and checks remain active, but do not provide containment.
+  Never use this mode with untrusted inputs or weights.
 
-Serialize downloads and inference. Validate options before spawning processes.
-Direct makes one generation request. Harness uses the same CLI workflow as the
-benchmark. Log events as text, never HTML; imported transcripts are data only.
-Model choices are independent of engine configuration. Switching weights unloads
-the previous server first. Memory recommendations are estimates, not guarantees.
+## Code map
 
-## Measurement
+| Area | Responsibility |
+|---|---|
+| `frontend/main.jsx`, `session.js` | Workspace state, polling, authenticated API, transcript paging and export |
+| `frontend/Chat.jsx`, `Settings.jsx` | Transcript, prompt, attachments, modes, model library and settings |
+| `paranoai/server.py`, `catalog.py` | Local API, job lifecycle, data directory, GGUF downloads and checksums |
+| `paranoai/runtime.py` | Validate settings, select a managed or external engine and launch a disposable worker |
+| `feedback_agent/worker.py`, `cli.py` | Single user-message generation or full configured workflow |
+| `feedback_agent/agent.py` | Per-run state, phase ordering and final outcome |
+| `discovery.py`, `planning.py`, `implementation.py` | Research, alternatives, requirements, plan and execution |
+| `step_review.py`, `completion.py`, `decisions.py` | Step and final review, bounded retries, compromise and approach decisions |
+| `command_checks.py`, `tool_review.py`, `validation.py`, `evidence.py` | Preflight, model review, execution, progress and observed results |
+| `prompts.py`, `contracts.py`, `response_repair.py` | Current question, exact protocol and contextual correction of malformed replies |
+| `model_turns.py`, `context.py`, `conversation.py`, `compaction.py`, `runbook.py` | Model calls, budgets, durable transcript, active context and workflow memory |
 
-Keep old scores explicitly historical. Diagnose recurring failures from raw evidence,
-then calibrate on independent tasks. Freeze before measuring. Run the same 40
-inputs in both modes per model. Separate model judging from solving; use a fixed
-grader, blinded submissions and independent review of unclear results. Keep new
-scores separate from the previous self-graded series.
+The collaborators share one workflow instance. A request, a model claim, an
+observed tool result and an accepted review are different kinds of evidence.
+The harness controls status transitions; the model chooses solutions and repairs.
+A new submission starts a new workflow. Within a reused project, historical
+transcript entries can provide context but do not mark new work complete.
+Browser imports are for viewing, not execution.
+
+The runtime adapter deals with process startup and connectivity; the worker
+speaks an OpenAI-compatible chat protocol. A managed GPU backend can change
+without changing the analysis, review or repair protocol. The current CUDA and
+WSL2 instructions are installation paths to verify, not hardware test results.
+
+[Start Paranoid.AI](../README.md) · [Verification and measurement](measurement.md)

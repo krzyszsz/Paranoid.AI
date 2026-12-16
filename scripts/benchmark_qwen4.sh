@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export MODEL_PROFILE="${MODEL_PROFILE:-qwen4-heretic-v3}"
+export MODEL_PROFILE="${MODEL_PROFILE:-qwen4-swift-quasar}"
 case "$MODEL_PROFILE" in
-  qwen4-heretic-v3|qwen4-swift|qwen4-original|qwen4-swift-quasar|qwen4-original-quasar) ;;
+  qwen4-heretic-v3|qwen4-original|qwen4-swift-quasar|qwen4-original-quasar) ;;
   gemma4-26b-qat-xl|gemma4-31b-qat-mtp|qwen3.8-27b|huihui-qwen3.8-27b-abliterated) ;;
   *) echo "Unsupported suite profile" >&2; exit 2 ;;
 esac
-export AGENT_IMAGE="${AGENT_IMAGE:-agentic-feedback-coding:base-q4}"
+export AGENT_IMAGE="${AGENT_IMAGE:-paranoai-worker}"
 export BENCHMARK_PRIVATE_NETWORK=agentic-q4-egress
 export DOCKER_NETWORK="$BENCHMARK_PRIVATE_NETWORK"
 eval "$(python3 -m feedback_agent.model_profiles env "$MODEL_PROFILE")"
-image="${SERVER_IMAGE:-agentic-qwen4-vulkan:bbad387}"
+image="${SERVER_IMAGE:-paranoai-engine}"
 cache_mib=1024
 ubatch=256
 spec_args=""
@@ -49,7 +49,8 @@ docker network inspect "$DOCKER_NETWORK" | jq -e '
 docker image inspect "$AGENT_IMAGE" >/dev/null
 test -s "$MODEL_PATH"
 test -s "${MODEL_PATH/00001-of/00002-of}"
-server=$(docker run --name "$CONTAINER" -d --network "$DOCKER_NETWORK" \
+# Atomically claim the same Docker name as interactive and host sessions.
+server=$(docker run --name paranoai-inference --network-alias "$CONTAINER" -d --network "$DOCKER_NETWORK" \
   --label agentic-feedback.model-server=1 --label "agentic-feedback.model-profile=$MODEL_PROFILE" \
   --memory="$MEM_LIMIT" --memory-swap="$MEM_LIMIT" --pids-limit=512 \
   --user="$(id -u):$(id -g)" --cap-drop=ALL --security-opt=no-new-privileges --security-opt label=disable \
@@ -89,15 +90,6 @@ for mode in single-shot harness; do
   selection=()
   if [[ ${DEFER_GRADING:-0} == 1 ]]; then selection+=(--defer-grading); fi
   if [[ ${RESUME_MATRIX:-0} == 1 ]]; then selection+=(--retain-completed); fi
-  if [[ -n ${PREVIOUS_RESULTS:-} ]]; then
-    remaining=$(jq -r --slurpfile prior "$PREVIOUS_RESULTS/$mode/results.json" \
-      --arg repeat "${REPEAT_TASK:-}" \
-      '.suites["publication-40"].task_ids - [$prior[0].results[].task_id | select(. != $repeat)] | .[]' benchmarks/suites.json)
-    [[ -n $remaining ]] || continue
-    while read -r task; do
-      selection+=(--task-id "$task")
-    done <<<"$remaining"
-  fi
   python3 -u scripts/run_benchmarks.py --implementation-profile "$MODEL_PROFILE" \
     --suite publication-40 "${selection[@]}" --mode "$mode" --docker-isolation --no-rebuild-agent-image \
     --output-dir "$output/$mode"

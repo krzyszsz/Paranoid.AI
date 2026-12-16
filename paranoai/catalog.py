@@ -2,7 +2,6 @@ import re
 import hashlib
 from pathlib import Path
 
-import requests
 
 SWIFT = "Swift-Qwen4-35B-A3B-QUASAR-Q4_K_XL-00001-of-00002.gguf"
 ORIGINAL = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
@@ -31,6 +30,7 @@ PRESETS = {
 }
 for size, params in [(8, 3), (12, 7), (24, 14)]:
     PRESETS[str(size)] = dict(
+        memory=size,
         file=f"qwen2.5-coder-{params}b-instruct-q4_k_m.gguf",
         repo=f"Qwen/Qwen2.5-Coder-{params}B-Instruct-GGUF",
         context=16384 if size == 8 else 32768,
@@ -76,6 +76,8 @@ def check(file):
 class Catalog:
     def __init__(self, root):
         self.models = root / "models"
+        if self.models.is_symlink():
+            raise ValueError("Model library cannot be a symlink")
         self.models.mkdir(exist_ok=True)
         self.key = root / ".huggingface"
 
@@ -95,6 +97,8 @@ class Catalog:
         return installed
 
     def download(self, data, log, cancel):
+        import requests
+
         repo = data["repo"]
         if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or ".." in repo:
             raise ValueError("Use owner/repository")

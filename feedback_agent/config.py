@@ -172,15 +172,15 @@ class AgentConfig:
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "implementation_model": {
-        "name": "gemma4-26b-a4b-qat-mtp",
-        "base_url": "http://127.0.0.1:8161/v1",
+        "name": "qwen4-swift-quasar",
+        "base_url": "http://127.0.0.1:8192/v1",
         "api_key": "not-needed",
         "model": "local-gguf",
-        "context_window": 131072,
+        "context_window": 65536,
         "max_tokens": 32768,
         "temperature": 1.0,
         "top_p": 0.95,
-        "top_k": 64,
+        "top_k": 20,
         "min_p": 0.0,
         "presence_penalty": 0.0,
         "repeat_penalty": 1.0,
@@ -203,7 +203,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "runtime": {
         "docker_isolation": True,
-        "docker_image": "agentic-feedback-coding:local",
+        "docker_image": "paranoai-worker",
         "docker_user": "host",
         "workspace": "workspaces/my-agentic-project",
         "plan_file": "PLAN.md",
@@ -273,7 +273,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "timeout_seconds": 15,
         "max_page_bytes": 1_000_000,
         "excerpt_chars": 3000,
-        "user_agent": "agenticFeedbackCoding/0.1 (+local research harness)",
+        "user_agent": "Paranoid.AI/0.1 (+local research harness)",
     },
     "git_policy": {
         "enabled": True,
@@ -281,7 +281,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "require_step_diff": True,
         "leave_final_changes_uncommitted": False,
         "final_reset_mode": "soft",
-        "commit_user_name": "agenticFeedbackCoding",
+        "commit_user_name": "Paranoid.AI",
         "commit_user_email": "agentic-feedback@example.local",
     },
     "project_design": {
@@ -419,7 +419,7 @@ def _web_research(data: dict[str, Any]) -> WebResearchConfig:
         timeout_seconds=int(policy.get("timeout_seconds", 15)),
         max_page_bytes=int(policy.get("max_page_bytes", 1_000_000)),
         excerpt_chars=int(policy.get("excerpt_chars", 3000)),
-        user_agent=str(policy.get("user_agent", "agenticFeedbackCoding/0.1 (+local research harness)")),
+        user_agent=str(policy.get("user_agent", "Paranoid.AI/0.1 (+local research harness)")),
     )
 
 
@@ -431,7 +431,7 @@ def _git_policy(data: dict[str, Any]) -> GitPolicy:
         require_step_diff=bool(policy.get("require_step_diff", True)),
         leave_final_changes_uncommitted=bool(policy.get("leave_final_changes_uncommitted", False)),
         final_reset_mode=str(policy.get("final_reset_mode", "soft")),
-        commit_user_name=str(policy.get("commit_user_name", "agenticFeedbackCoding")),
+        commit_user_name=str(policy.get("commit_user_name", "Paranoid.AI")),
         commit_user_email=str(policy.get("commit_user_email", "agentic-feedback@example.local")),
     )
 
@@ -689,6 +689,10 @@ def validate_config(config: AgentConfig) -> None:
 def load_config(path: str | Path, repo_root: Path | None = None) -> AgentConfig:
     cfg_path = Path(path).resolve()
     raw_data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    return config_from_dict(raw_data, repo_root or cfg_path.parent)
+
+
+def config_from_dict(raw_data: dict, repo_root: Path) -> AgentConfig:
     if not isinstance(raw_data, dict):
         raise ValueError("Invalid harness configuration:\n- config must be an object")
     data = _deep_merge(DEFAULT_CONFIG, raw_data)
@@ -698,7 +702,7 @@ def load_config(path: str | Path, repo_root: Path | None = None) -> AgentConfig:
     ]
     if raw_errors:
         raise ValueError("Invalid harness configuration:\n- " + "\n- ".join(raw_errors))
-    base = repo_root.resolve() if repo_root else cfg_path.parent
+    base = repo_root.resolve()
 
     feedback = data.get("feedback_model")
     if feedback:
@@ -720,7 +724,7 @@ def load_config(path: str | Path, repo_root: Path | None = None) -> AgentConfig:
         mcp_tools=ToolConfig(**data["mcp_tools"]),
         runtime=RuntimeConfig(
             docker_isolation=bool(runtime_data.get("docker_isolation", True)),
-            docker_image=str(runtime_data.get("docker_image", "agentic-feedback-coding:local")),
+            docker_image=str(runtime_data.get("docker_image", "paranoai-worker")),
             docker_user=str(runtime_data.get("docker_user", "host")),
             workspace=workspace,
             plan_file=str(runtime_data.get("plan_file", "PLAN.md")),

@@ -1,0 +1,97 @@
+"""Interactive, single-task host harness. Never invoked by the controller."""
+
+import argparse
+import os
+from pathlib import Path
+import secrets
+import sys
+import threading
+
+from feedback_agent.agent import FeedbackLoopAgent
+from feedback_agent.config import config_from_dict
+from feedback_agent.model_server_guard import assert_no_model_server_running
+
+from .catalog import PRESETS
+from .runtime import Llama, configure
+
+
+def host_agent(task, workspace, preset, endpoint, key):
+    if any(
+        os.getenv(k)
+        for k in (
+            "AGENT_WORKSPACE",
+            "AGENT_IMPLEMENTATION_BASE_URL",
+            "AGENT_FEEDBACK_BASE_URL",
+        )
+    ):
+        raise ValueError("Unset workspace and endpoint overrides before a host session")
+    options = dict(
+        **preset,
+        top_k=20,
+        retries=1,
+        mode="harness",
+        prompt=task,
+        project="host",
+        internet=True,
+        access=True,
+    )
+    settings = configure(options, endpoint)["config"]
+    settings["runtime"].update(
+        workspace=str(workspace),
+        docker_isolation=False,
+        plan_file=".paranoid-host-plan.md",
+        requirements_file=".paranoid-host-requirements.md",
+        research_file=".paranoid-host-research.md",
+    )
+    for field in ("plan_file", "requirements_file", "research_file"):
+        if (workspace / settings["runtime"][field]).is_symlink():
+            raise ValueError("Host runbook cannot be a symlink")
+    settings["implementation_model"]["api_key"] = key
+    return FeedbackLoopAgent(config_from_dict(settings, workspace), host_session=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--preset", default="48", choices=PRESETS)
+    parser.add_argument("--workspace", type=Path, default=Path("host-work"))
+    args = parser.parse_args()
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        parser.error("Host execution requires an interactive terminal")
+    if os.geteuid() == 0:
+        parser.error("Use an ordinary user account, not root")
+    root = Path(os.getenv("PARANO_DATA", "data")).resolve()
+    workspace = args.workspace.resolve()
+    if workspace == Path(workspace.anchor):
+        parser.error("Choose a working directory, not the filesystem root")
+    preset = PRESETS[args.preset]
+    print("HOST EXECUTION / NO SANDBOX")
+    print(
+        "Commands run as you, without per-command confirmation. They can read, "
+        "delete or transmit files outside the working directory and change services. "
+        "Model review is not protection. Do not use untrusted models or inputs."
+    )
+    print("Model:", preset["file"], "\nWorking directory:", repr(str(workspace)))
+    print("The harness writes workflow files and logs there. One task only.")
+    task = input("Task: ").strip()
+    if not task or input("Type RUN ON HOST to grant access: ") != "RUN ON HOST":
+        print("Cancelled")
+        return 1
+    assert_no_model_server_running()
+    key = secrets.token_urlsafe(32)
+    model = Llama(root, root, local_api_key=key)
+    try:
+        model.start(preset, print, threading.Event())
+        agent = host_agent(task, workspace, preset, model.endpoint, key)
+        summary = agent.run()
+        print("Result:", summary["final_status"])
+        return (
+            0
+            if summary["final_status"] in {"resolved", "resolved_with_compromise"}
+            else 1
+        )
+    finally:
+        model.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

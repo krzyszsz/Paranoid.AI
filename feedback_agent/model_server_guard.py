@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+import os
 import subprocess
 import sys
 from typing import Sequence
@@ -11,7 +12,7 @@ from feedback_agent.model_profiles import MODEL_PROFILES, resolve_profile
 
 MODEL_SERVER_LABEL = "agentic-feedback.model-server"
 MODEL_PROFILE_LABEL = "agentic-feedback.model-profile"
-LEGACY_SERVER_NAMES = {"agentic-qwen36-server"}
+LEGACY_SERVER_NAMES = {"agentic-qwen36-server", "agentic-gemma4-26b-mtp-server"}
 _SERVER_NAMES = {
     profile.container_name: profile.name for profile in MODEL_PROFILES.values()
 }
@@ -89,6 +90,8 @@ def assert_benchmark_server_matches(
     docker_command: Sequence[str] = ("docker",),
 ) -> None:
     servers = list_running_model_servers(docker_command)
+    if not servers and os.getenv("BENCHMARK_PRIVATE_NETWORK"):
+        raise RuntimeError("Managed model server stopped; do not score this interrupted task.")
     if len(servers) > 1:
         details = ", ".join(server.name for server in servers)
         raise RuntimeError(

@@ -38,7 +38,7 @@ def _compact_summary(summary: dict[str, Any]) -> dict[str, Any]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run the configurable feedback-loop coding agent.")
-    parser.add_argument("--config", default="config.example.json")
+    parser.add_argument("--config", required=True)
     parser.add_argument("--workspace", help="Override runtime.workspace from the config.")
     parser.add_argument("--title", help="Override project_design.title from the config.")
     parser.add_argument("--prompt", help="Override project_design.prompt from the config.")

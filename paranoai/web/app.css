@@ -57,32 +57,33 @@ button {
   gap: 8px;
 }
 header {
-  height: 60px;
+  height: 64px;
   border-bottom: 1px solid var(--line);
-  padding: 0 20px;
+  padding: 0 24px;
 }
 strong {
-  font-size: 19px;
+  font-weight: 800;
+  gap: 11px;
+  font-size: 21px;
+}
+strong em {
+  color: var(--accent);
+  font-style: normal;
 }
 strong svg {
   color: var(--accent);
   width: 28px;
   height: 28px;
 }
-#status {
-  margin-left: auto;
-  color: var(--accent);
-  font-size: 13px;
-}
 main {
   display: grid;
   grid-template-columns: 300px minmax(0, 1fr);
-  height: calc(100% - 60px);
+  height: calc(100dvh - 64px);
 }
 aside {
   background: var(--side);
   overflow: auto;
-  padding: 14px 20px;
+  padding: 12px 22px 24px;
   border-right: 1px solid var(--line);
 }
 input,
@@ -128,13 +129,6 @@ button:disabled {
   opacity: 0.45;
   cursor: default;
 }
-button[title]:not(:has(svg)) {
-  border: 1px solid var(--line);
-  width: 19px;
-  height: 19px;
-  border-radius: 50%;
-  font: italic bold 12px Georgia;
-}
 svg {
   width: 18px;
   height: 18px;
@@ -143,7 +137,8 @@ svg {
 #path {
   color: var(--sub);
   width: 100%;
-  font-size: 12px;
+  justify-content: flex-start;
+  font: 11px Jet;
 }
 #path span {
   white-space: nowrap;
@@ -167,11 +162,8 @@ summary {
 .check {
   color: var(--text);
   font-size: 14px;
-}
-.check input {
-  margin: 0;
-  width: 16px;
-  height: 16px;
+  gap: 7px;
+  margin: 15px 0;
 }
 section {
   min-width: 0;
@@ -181,17 +173,23 @@ section {
   min-height: 0;
 }
 nav {
-  padding: 12px 20px;
+  padding: 12px 24px;
+  color: var(--sub);
 }
 nav select {
   width: auto;
-  max-width: calc(100% - 135px);
+  font-weight: 600;
+  font-size: 14px;
+  min-width: 0;
+  max-width: min(480px, calc(100% - 165px));
+  text-overflow: ellipsis;
   border: none;
   margin: 0;
   margin-right: auto;
 }
 article {
   overflow: auto;
+  font-size: 15px;
   flex: 1;
   padding: 0 max(20px, calc((100% - 830px) / 2));
   overflow-wrap: anywhere;
@@ -200,6 +198,7 @@ article {
 }
 article b {
   display: block;
+  font: 600 14px Manrope;
   color: var(--accent);
   border-top: 1px solid var(--line);
   margin: 20px 0 8px;
@@ -234,19 +233,22 @@ footer {
   margin: 0 auto;
 }
 .composer {
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  box-shadow: 0 3px 16px #0000000c;
-  padding: 12px;
+  background: var(--side);
+  box-shadow: 0 8px 35px #0001;
+  padding: 15px 16px;
+  border: 1px solid color-mix(in srgb, var(--text) 22%, transparent);
+  border-radius: 16px;
 }
 .composer:focus-within {
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--muted);
 }
 textarea {
   border: none;
   background: none;
   outline: none;
-  resize: vertical;
+  resize: none;
+  font-weight: 500;
   width: 100%;
   font-size: 16px;
   max-height: 35vh;
@@ -254,13 +256,18 @@ textarea {
 }
 .mode {
   gap: 0;
-  background: var(--side);
+  background: var(--base);
+  border: 1px solid var(--line);
   padding: 3px;
   border-radius: 7px;
 }
 .mode label {
   cursor: pointer;
-  padding: 5px 11px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  position: relative;
+  padding: 6px 14px;
   margin: 0;
   border-radius: 5px;
   font-weight: 550;
@@ -268,7 +275,11 @@ textarea {
 .mode input {
   position: absolute;
   opacity: 0;
-  width: 1px;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  cursor: pointer;
 }
 .mode label:has(:checked) {
   color: var(--accent);
@@ -301,10 +312,7 @@ dialog {
   color: inherit;
   width: min(440px, 95%);
 }
-dialog::backdrop {
-  background: #10181b77;
-}
-form {
+form[method="dialog"] {
   float: right;
 }
 h2 {
@@ -329,65 +337,11 @@ h2 {
   display: flex;
   padding: 7px;
 }
-@media (max-width: 740px) {
-  main {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  aside {
-    display: none;
-    position: absolute;
-    top: 60px;
-    bottom: 0;
-    width: min(340px, 100%);
-    z-index: 2;
-    box-shadow: 8px 5px 25px #0002;
-  }
-  aside.show {
-    display: block;
-  }
-  #settings {
-    display: flex;
-  }
-  footer,
-  nav {
-    padding: 10px;
-  }
-  header {
-    padding: 0 10px;
-  }
-  h1 {
-    font-size: 20px;
-  }
-  .tools {
-    gap: 4px;
-  }
-  .mode label {
-    padding: 5px 7px;
-  }
-  .composer {
-    padding: 7px;
-  }
-}
 section:has(#empty:not([hidden])) footer {
   margin-bottom: auto;
 }
-strong em {
-  color: var(--accent);
-  font-style: normal;
-}
-strong {
-  font-weight: 800;
-  gap: 11px;
-  font-size: 21px;
-}
-header {
-  height: 64px;
-  padding: 0 24px;
-}
-main {
-  height: calc(100dvh - 64px);
-}
 #status {
+  margin-left: auto;
   color: var(--sub);
   font: 12px Jet;
   display: flex;
@@ -401,9 +355,6 @@ main {
   height: 7px;
   background: #48ce9b;
   border-radius: 50%;
-}
-aside {
-  padding: 12px 22px 24px;
 }
 aside h3,
 aside summary {
@@ -436,10 +387,6 @@ aside input,
 aside select {
   font-weight: 500;
 }
-#path {
-  justify-content: flex-start;
-  font: 11px Jet;
-}
 #path svg:last-child {
   margin-left: auto;
 }
@@ -452,15 +399,100 @@ aside select {
 #hostReview {
   color: var(--sub);
 }
-.check {
-  gap: 7px;
-  margin: 15px 0;
+.check label {
+  color: var(--text);
+  margin: 0;
+  cursor: pointer;
+}
+#numbers > div {
+  margin-top: 14px;
+}
+#numbers label {
+  display: inline;
+  margin-right: 6px;
+}
+.help {
+  display: inline-flex;
+  vertical-align: middle;
+}
+.help button {
+  padding: 0;
+  color: var(--sub);
+}
+.help svg {
+  width: 15px;
+  height: 15px;
+}
+.help .explanation {
+  color: var(--text);
+  background: var(--side);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  max-width: min(330px, 90%);
+  padding: 20px;
+  line-height: 1.7;
+  box-shadow: 0 12px 36px #0003;
+}
+.explanation::backdrop,
+dialog::backdrop {
+  background: #0b0d1088;
+  backdrop-filter: blur(5px);
+}
+.danger {
+  color: #ed665d;
+  font-weight: 700;
+}
+#status[data-status="Error"]:before {
+  background: #ed665d;
+}
+#status[data-status="Running"]:before,
+#status[data-status="Downloading"]:before {
+  background: var(--accent);
+}
+#drop input {
+  min-width: 0;
+  font-size: 12px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  button,
+  select,
+  input,
+  .mode label,
+  .check input:before,
+  .composer {
+    transition:
+      background-color 0.17s,
+      color 0.17s,
+      transform 0.17s,
+      box-shadow 0.17s,
+      border-color 0.17s;
+  }
+  dialog[open],
+  :popover-open {
+    animation: appear 0.18s ease-out;
+  }
+  #eye {
+    animation: appear 0.5s ease-out;
+  }
+  #send:active {
+    transform: scale(0.92);
+  }
+  @keyframes appear {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
 }
 .check input {
   appearance: none;
   cursor: pointer;
   order: 2;
-  margin-left: auto;
+  margin: 0 0 0 auto;
   width: 34px;
   height: 19px;
   border-radius: 16px;
@@ -482,62 +514,12 @@ aside select {
   transform: translateX(15px);
   background: var(--base);
 }
-button[title]:not(:has(svg)) {
-  font-size: 11px;
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  color: var(--sub);
-}
-nav {
-  padding: 12px 24px;
-  color: var(--sub);
-}
-nav select {
-  font-weight: 600;
-  font-size: 14px;
-  min-width: 0;
-  max-width: min(480px, calc(100% - 165px));
-  text-overflow: ellipsis;
-}
-.composer {
-  background: var(--side);
-  box-shadow: 0 8px 35px #0001;
-  padding: 15px 16px;
-  border-color: color-mix(in srgb, var(--text) 22%, transparent);
-  border-radius: 16px;
-}
-.composer:focus-within {
-  box-shadow: 0 0 0 3px var(--muted);
-}
-textarea {
-  font-weight: 500;
-  resize: none;
-}
 textarea::placeholder {
   color: var(--sub);
-}
-.mode {
-  background: var(--base);
-  border: 1px solid var(--line);
-}
-.mode label {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  position: relative;
-  padding: 6px 14px;
 }
 .mode svg {
   width: 15px;
   height: 15px;
-}
-.mode input {
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  margin: 0;
-  cursor: pointer;
 }
 #meta {
   display: flex;
@@ -556,9 +538,6 @@ textarea::placeholder {
   color: var(--accent);
   flex-shrink: 0;
 }
-article {
-  font-size: 15px;
-}
 article summary {
   color: var(--think);
   padding: 12px 0;
@@ -566,9 +545,6 @@ article summary {
 article .turn,
 article details {
   padding-bottom: 15px;
-}
-article b {
-  font: 600 14px Manrope;
 }
 article pre,
 dialog code {
@@ -585,6 +561,15 @@ dialog code {
   overflow-wrap: anywhere;
 }
 @media (max-width: 740px) {
+  main {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #settings {
+    display: flex;
+  }
+  .tools {
+    gap: 4px;
+  }
   header {
     padding: 0 12px;
   }
@@ -593,7 +578,16 @@ dialog code {
     gap: 6px;
   }
   aside {
+    display: none;
+    position: absolute;
     top: 64px;
+    bottom: 0;
+    width: min(340px, 100%);
+    z-index: 2;
+    box-shadow: 8px 5px 25px #0002;
+  }
+  aside.show {
+    display: block;
   }
   nav {
     padding: 8px 12px;

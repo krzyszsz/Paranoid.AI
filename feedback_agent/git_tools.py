@@ -6,7 +6,7 @@ from typing import Any
 from .bounds import run_bounded_process
 
 
-LOCAL_GIT_EXCLUDES = """# agenticFeedbackCoding local runtime state
+LOCAL_GIT_EXCLUDES = """# Paranoid.AI local runtime state
 .agent_state/
 __pycache__/
 *.pyc

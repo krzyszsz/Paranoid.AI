@@ -11,10 +11,11 @@ services:
       - ${PARANO_DATA:-./data}:/data:Z
     environment:
       PARANO_DEVICE: ${PARANO_DEVICE:-amd}
-      PARANO_PRESET: ${PARANO_PRESET:-48}
+      PARANO_PRESET: ${PARANO_PRESET:-}
       PARANO_INSTALL: ${PARANO_INSTALL:-}
       PARANO_ENDPOINT: ${PARANO_ENDPOINT:-}
-      PARANO_ENGINE: ${PARANO_ENGINE:-paranoai-engine}
+      PARANO_ENGINE: ${PARANO_ENGINE:-}
+      PARANO_RENDER_NODE: ${PARANO_RENDER_NODE:-/dev/dri/renderD128}
     security_opt: [label=disable]
     stop_grace_period: 30s
   worker:

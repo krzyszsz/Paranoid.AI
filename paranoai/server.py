@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from .catalog import PRESETS, Catalog, check, name, shards
-from .runtime import MODEL, WORKER, Runtime, stop
+from .runtime import Runtime
 
 
 class Controller:
@@ -19,7 +19,14 @@ class Controller:
         self.history = root / "history"
         self.projects = root / "projects"
         for folder in (self.history, self.projects):
+            if folder.is_symlink():
+                raise ValueError("Data directories cannot be symlinks")
             folder.mkdir(exist_ok=True)
+        # A Compose bind may be created by root, while interactive projects
+        # should remain writable by the owner of the checkout.
+        if os.geteuid() == 0 and self.projects.stat().st_uid == 0:
+            owner = root.stat()
+            os.chown(self.projects, owner.st_uid or 1000, owner.st_gid or 1000)
         self.presets = root / "presets.json"
         self.key = secrets.token_urlsafe(32)
         self.lock = threading.Lock()
@@ -48,7 +55,7 @@ class Controller:
             projects=sorted(p.name for p in self.projects.iterdir() if p.is_dir()),
             host=self.runtime.host,
             external=bool(self.runtime.external),
-            default=os.getenv("PARANO_PRESET", "48"),
+            default=os.getenv("PARANO_PRESET") or os.getenv("PARANO_INSTALL") or "48",
             active=self.active,
             status=self.status,
         )
@@ -100,8 +107,7 @@ class Controller:
             with self.lock:
                 if self.active:
                     self.cancel.set()
-                    stop(WORKER)
-                    stop(MODEL)
+                    self.runtime.interrupt()
         elif kind == "remove":
             with self.lock:
                 if self.active:
@@ -110,9 +116,18 @@ class Controller:
                     (self.catalog.models / file).unlink(missing_ok=True)
         elif kind == "preset":
             key = name(data["name"])
-            saved = self.info()["custom"]
-            saved[key] = data["settings"]
-            self.presets.write_text(json.dumps(saved))
+            with self.lock:
+                saved = self.info()["custom"]
+                if key in PRESETS or key in saved:
+                    raise ValueError("Choose a new preset name")
+                settings = data["settings"]
+                if not isinstance(settings, dict) or "token" in settings:
+                    raise ValueError("Invalid preset")
+                shards(settings["file"])
+                saved[key] = settings
+                pending = self.presets.with_suffix(".tmp")
+                pending.write_text(json.dumps(saved))
+                pending.replace(self.presets)
         elif kind == "import":
             if data.get("version") != 1 or not isinstance(data.get("text"), str):
                 raise ValueError("Invalid conversation file")
@@ -194,7 +209,6 @@ class API(BaseHTTPRequestHandler):
             "/": ("index.html", "text/html; charset=utf-8"),
             "/app.js": ("app.js", "text/javascript"),
             "/app.css": ("app.css", "text/css"),
-            "/icons.js": ("icons.js", "text/javascript"),
             "/body.woff2": ("body.woff2", "font/woff2"),
             "/mono.woff2": ("mono.woff2", "font/woff2"),
         }
@@ -280,6 +294,11 @@ class API(BaseHTTPRequestHandler):
 
 
 def main():
+    if os.getenv("PARANO_DEVICE", "amd") not in ("cpu", "nvidia", "amd"):
+        raise SystemExit("Set PARANO_DEVICE to amd, nvidia or cpu")
+    for key in ("PARANO_PRESET", "PARANO_INSTALL"):
+        if os.getenv(key) and os.environ[key] not in PRESETS:
+            raise SystemExit(f"{key} must be one of: {', '.join(PRESETS)}")
     root = Path("/data")
     app = Controller(root, Runtime(root))
     server = ThreadingHTTPServer(("0.0.0.0", 8090), API)

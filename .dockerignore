@@ -1,5 +1,12 @@
 .git
 data
+frontend/node_modules
+paranoai/web/app.js
+host-work
+feedback_agent/compaction_eval.py
+feedback_agent/model_profiles.py
+feedback_agent/model_server_guard.py
+feedback_agent/benchmark_lock.py
 benchmarks
 tests
 scripts
@@ -12,6 +19,8 @@ TEST_EVIDENCE.md
 __pycache__
 *.pyc
 *.log
+*.gguf
+*.partial
 .env
 hf.key
 *.key

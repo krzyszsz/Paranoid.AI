@@ -14,6 +14,9 @@ class Fake:
     host = "/data"
     external = False
 
+    def interrupt(self):
+        pass
+
     def run(self, data, log, cancel):
         self.data = data
         log("===== Assistant =====")
@@ -174,6 +177,42 @@ def test_api(service):
     app.cancel.set()
 
 
+def test_model_library_and_image_permissions(service, monkeypatch):
+    from playwright.sync_api import expect, sync_playwright
+
+    app, url = service
+    def download(data, log, cancel):
+        assert data["file"] == "custom.gguf"
+        (app.catalog.models / "custom.gguf").write_bytes(b"GGUF" + bytes(32))
+
+    monkeypatch.setattr(app.catalog, "download", download)
+    with sync_playwright() as p:
+        browser = p.chromium.launch(args=["--no-sandbox"])
+        page = browser.new_page()
+        page.goto(url + "/#" + app.key)
+        page.click("#manage")
+        expect(page.locator("#repo")).to_have_value(PRESETS["48"]["repo"])
+        page.fill("#remote", "custom.gguf")
+        page.click("#download")
+        expect(page.locator("#file")).to_have_value("custom.gguf")
+        expect(page.locator("#mtp")).not_to_be_checked()
+        page.click("#new")
+        paste = """() => {
+          const transfer = new DataTransfer();
+          transfer.items.add(new File([new Uint8Array([137,80,78,71,13,10,26,10,1])], "a.png", {type:"image/png"}));
+          document.querySelector('#prompt').dispatchEvent(new ClipboardEvent('paste',{bubbles:true,clipboardData:transfer}));
+        }"""
+        page.uncheck("#access")
+        page.evaluate(paste)
+        expect(page.locator("#error")).to_contain_text("file access")
+        expect(page.locator("#prompt")).to_have_value("")
+        page.check("#access")
+        page.evaluate(paste)
+        expect(page.locator("#prompt")).not_to_have_value("")
+        assert len(list((app.projects / "sandbox").glob("*.png"))) == 1
+        browser.close()
+
+
 def test_browser(service, tmp_path):
     from playwright.sync_api import expect, sync_playwright
 
@@ -186,6 +225,19 @@ def test_browser(service, tmp_path):
         page.goto(url + "/#" + app.key)
         expect(page.locator("#status")).to_have_text("Ready")
         expect(page.locator("html")).to_have_class("dark")
+        expect(page.locator("input[value=direct]")).to_be_checked()
+        expect(page.locator("#preset")).to_have_value("48")
+        for field in ("access", "internet", "mtp"):
+            expect(page.locator("#" + field)).to_be_checked()
+        expect(page.locator("#context")).to_have_value("65536")
+        expect(page.locator("#cache")).to_have_value("4096")
+        page.click("#hostReview")
+        expect(page.locator("#review")).to_contain_text("No sandbox")
+        expect(page.locator("#reviewCommand")).to_have_text("python3 -m paranoai.host")
+        page.keyboard.press("Escape")
+        page.click(".tools .help button")
+        expect(page.locator(".tools .explanation")).to_be_visible()
+        page.keyboard.press("Escape")
         page.click("#theme")
         expect(page.locator("html")).not_to_have_class("dark")
         page.locator("#image").set_input_files(
@@ -246,31 +298,3 @@ def test_browser(service, tmp_path):
             == 206
         )
         browser.close()
-
-
-def test_host_review_is_inert(service, tmp_path, monkeypatch, capsys):
-    import sys
-    from paranoai import review
-
-    app, url = service
-    marker = tmp_path / "unexpected"
-    cmd = ["touch", str(marker)]
-
-    def mock_run(data, log, cancel):
-        log(
-            json.dumps(
-                {
-                    "phase": "TOOL_CALL_VERIFICATION_PHASE",
-                    "commands": [{"command": cmd}, {"command": ["echo", "\x1b[2J"]}],
-                }
-            )
-        )
-
-    app.runtime.run = mock_run
-    app.execute("run", {"prompt": "Review workspace"}, "sample")
-    monkeypatch.setenv("PARANO_DATA", str(tmp_path))
-    monkeypatch.setattr(sys, "argv", ["review", "sample"])
-    review.main()
-    output = capsys.readouterr().out
-    assert json.dumps(cmd) in output and "\x1b" not in output
-    assert not marker.exists()

@@ -2,7 +2,9 @@
 
 import json
 import os
+import re
 import subprocess
+from typing import Protocol
 
 from .catalog import check, name, shards
 
@@ -120,6 +122,12 @@ def configure(data, endpoint):
     )
 
 
+class Engine(Protocol):
+    endpoint: str
+
+    def start(self, data, log, cancel) -> None: ...
+
+
 class External:
     def __init__(self, endpoint):
         self.endpoint = endpoint.rstrip("/")
@@ -132,19 +140,33 @@ class External:
 class Llama:
     endpoint = f"http://{MODEL}:8080/v1"
 
-    def __init__(self, root, host):
+    def __init__(self, root, host, *, local_api_key=None):
         self.root, self.host = root, host
+        self.local_api_key = local_api_key
+        self.container = None
+
+    def close(self):
+        if self.container:
+            stop(self.container)
+            self.container = None
 
     def start(self, data, log, cancel):
         for file in shards(data["file"]):
             check(self.root / "models" / file)
         device = os.getenv("PARANO_DEVICE", "amd")
+        node = os.getenv("PARANO_RENDER_NODE", "/dev/dri/renderD128")
+        if not re.fullmatch(r"/dev/dri/renderD[0-9]+", node):
+            raise ValueError("PARANO_RENDER_NODE must be a DRM render node")
         gpu = {
-            "amd": ["--device=/dev/dri/renderD128"],
+            "amd": [f"--device={node}"],
             "cpu": [],
             "nvidia": ["--gpus", "all"],
         }[device]
-        image = os.getenv("PARANO_ENGINE", "paranoai-engine")
+        image = os.getenv("PARANO_ENGINE") or (
+            "ghcr.io/ggml-org/llama.cpp:server-cuda"
+            if device == "nvidia"
+            else "paranoai-engine"
+        )
         args = [
             "--host",
             "0.0.0.0",
@@ -188,8 +210,14 @@ class Llama:
             ]
         if data["mtp"]:
             args += ["--spec-type", "draft-mtp", "--spec-draft-n-max", "3"]
+        network = ["--network", NETWORK]
+        if self.local_api_key:
+            # Only the interactive terminal launcher can publish inference.
+            network = ["--publish", "127.0.0.1::8080"]
+            args += ["--api-key", self.local_api_key]
+        limit = min(46, integer({"memory": 48, **data}, "memory", 4, 48))
         log("Loading " + data["file"])
-        docker(
+        self.container = docker(
             "run",
             "-d",
             "--name",
@@ -198,33 +226,26 @@ class Llama:
             LABEL,
             "--label",
             "agentic-feedback.model-server=1",
-            "--network",
-            NETWORK,
+            *network,
             *HARDEN,
             *gpu,
             "--read-only",
             "--tmpfs",
             "/tmp:size=1g,exec",
-            "--memory=46g",
-            "--memory-swap=46g",
+            f"--memory={limit}g",
+            f"--memory-swap={limit}g",
             "-v",
             f"{self.host}/models:/models:ro",
             image,
             *args,
         )
+        if self.local_api_key:
+            port = docker("port", MODEL, "8080/tcp").split(":")[-1]
+            self.endpoint = f"http://127.0.0.1:{int(port)}/v1"
         for _ in range(240):
             if cancel.wait(1):
                 return
-            if docker(
-                "exec",
-                MODEL,
-                "curl",
-                "-fs",
-                "--max-time",
-                "2",
-                "http://localhost:8080/health",
-                required=False,
-            ):
+            if self.healthy():
                 return
             if docker("inspect", "-f", "{{.State.Running}}", MODEL) != "true":
                 break
@@ -235,9 +256,35 @@ class Llama:
             "Inference startup failed: " + (logs.stderr + logs.stdout)[-1600:]
         )
 
+    def healthy(self):
+        # A third-party server image need not contain a shell or curl.
+        if os.getenv("PARANO_DEVICE") == "nvidia" or os.getenv("PARANO_ENGINE"):
+            probe = (
+                "run",
+                "--rm",
+                "--network",
+                f"container:{self.container}",
+                "--entrypoint",
+                "curl",
+                "paranoai-worker",
+            )
+        else:
+            probe = ("exec", self.container, "curl")
+        return bool(
+            docker(
+                *probe,
+                "-fs",
+                "--max-time",
+                "2",
+                "http://127.0.0.1:8080/health",
+                required=False,
+            )
+        )
+
 
 class Runtime:
     def __init__(self, root):
+        self.worker = None
         self.root = root
         mounts = json.loads(
             docker("inspect", "-f", "{{json .Mounts}}", os.environ["HOSTNAME"])
@@ -250,8 +297,13 @@ class Runtime:
         if docker("network", "inspect", "-f", "{{.Internal}}", NETWORK) != "true":
             raise RuntimeError("Inference network must be internal")
 
+    def interrupt(self):
+        if self.worker:
+            stop(self.worker)
+        self.local.close()
+
     def run(self, data, log, cancel):
-        engine = (
+        engine: Engine = (
             External(self.external)
             if data.get("external") and self.external
             else self.local
@@ -274,7 +326,7 @@ class Runtime:
             if cancel.is_set():
                 return
             log("Running " + data["mode"])
-            docker(
+            self.worker = docker(
                 "create",
                 "--name",
                 WORKER,
@@ -316,6 +368,8 @@ class Runtime:
                 if process.wait():
                     raise RuntimeError("Worker exited with an error")
         finally:
-            stop(WORKER)
+            if self.worker:
+                stop(self.worker)
+                self.worker = None
             if engine is self.local:
-                stop(MODEL)
+                self.local.close()

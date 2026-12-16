@@ -20,12 +20,14 @@ from unittest.mock import patch
 import urllib.error
 from typing import Any
 
-import scripts.benchmark_matrix as benchmark_matrix
 import scripts.run_benchmarks as run_benchmarks
 import feedback_agent.web_research as web_research_module
 import feedback_agent.model_server_guard as model_server_guard
 from feedback_agent.benchmark_lock import BenchmarkAlreadyRunningError, exclusive_benchmark_run
-from feedback_agent.agent import (
+from feedback_agent.agent import FeedbackLoopAgent
+from feedback_agent.contracts import ResponseContracts
+from feedback_agent.planning import Planning
+from feedback_agent.prompts import (
     ANALYSIS_CONTRACT,
     ANALYSIS_REVIEW_CONTRACT,
     APPROACH_REVIEW_CONTRACT,
@@ -45,7 +47,6 @@ from feedback_agent.agent import (
     TOOL_CALL_VERIFICATION_CONTRACT,
     TOOL_PROGRESS_REVIEW_CONTRACT,
     VALIDATION_COMMAND_RULES,
-    FeedbackLoopAgent,
     _review_prompt_guidance,
 )
 from feedback_agent.compaction import (
@@ -297,7 +298,7 @@ def write_config(
         "mcp_tools": {"terminal": True, "web_scraping": False, "web_interaction": True},
         "runtime": {
             "docker_isolation": False,
-            "docker_image": "agentic-feedback-coding:local",
+            "docker_image": "paranoai-worker",
             "workspace": str(workspace),
             "command_timeout_seconds": 30,
             "max_command_timeout_seconds": 300,
@@ -335,7 +336,7 @@ def write_config(
             "timeout_seconds": 5,
             "max_page_bytes": 200000,
             "excerpt_chars": 2000,
-            "user_agent": "agenticFeedbackCoding-tests/0.1",
+            "user_agent": "Paranoid.AI-tests/0.1",
         },
         "git_policy": {
             "enabled": True,
@@ -343,7 +344,7 @@ def write_config(
             "require_step_diff": True,
             "leave_final_changes_uncommitted": False,
             "final_reset_mode": "soft",
-            "commit_user_name": "agenticFeedbackCoding-tests",
+            "commit_user_name": "Paranoid.AI-tests",
             "commit_user_email": "agentic-feedback-tests@example.local",
         },
         "project_design": {"title": title, "prompt": prompt},
@@ -444,7 +445,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             workspace.mkdir()
             agent = load_test_agent(root, workspace)
 
-            review = agent._normalize_review({
+            review = agent.decisions.normalize_review({
                 "status": "resolved",
                 "summary": "accepted",
                 "required_changes": "none",
@@ -464,7 +465,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             workspace = root / "workspace"
             agent = load_test_agent(root, workspace)
 
-            review = agent._normalize_review({
+            review = agent.decisions.normalize_review({
                 "needs_rework": False,
                 "summary": "No current protocol status was supplied.",
             })
@@ -479,7 +480,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             workspace.mkdir()
             agent = load_test_agent(root, workspace)
 
-            payload = agent._normalize_implementation_payload({
+            payload = agent.implementation.normalize_implementation_payload({
                 "plan_note": "done",
                 "files": [{"path": "x.txt", "content": "x"}],
                 "commands": [["test", "-f", "x.txt"]],
@@ -498,7 +499,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             workspace.mkdir()
             agent = load_test_agent(root, workspace)
 
-            payload = agent._extract_phase_json(
+            payload = agent.response_repair.extract_phase_json(
                 json.dumps({
                     "plan_note": "Requested the current work and checks.",
                     "files": [{"path": "x.txt", "content": "x"}],
@@ -510,7 +511,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
 
             self.assertNotIn("test_evidence", payload)
             self.assertEqual(
-                agent._normalize_implementation_payload(payload)["test_evidence"],
+                agent.implementation.normalize_implementation_payload(payload)["test_evidence"],
                 [],
             )
 
@@ -574,7 +575,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 task,
                 repo_root=root,
                 workspace=workspace,
-                implementation_profile="gemma4-26b-a4b-qat-mtp",
+                implementation_profile="gemma4-26b-qat-xl",
                 feedback_profile=None,
                 docker_isolation=True,
                 reasoning_budget_tokens=None,
@@ -615,7 +616,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 },
                 repo_root=root,
                 workspace=root / "workspace",
-                implementation_profile="gemma4-26b-a4b-qat-mtp",
+                implementation_profile="gemma4-26b-qat-xl",
                 feedback_profile="gemma4-31b-qat-mtp",
                 docker_isolation=True,
                 reasoning_budget_tokens=0,
@@ -636,7 +637,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assertEqual(loaded.feedback_model.critical_reasoning_budget_tokens, 0)
             self.assertEqual(
                 run_benchmarks.direct_model_config(
-                    "gemma4-26b-a4b-qat-mtp",
+                    "gemma4-26b-qat-xl",
                     reasoning_budget_tokens=0,
                     max_tokens=4096,
                 ).reasoning_budget_tokens,
@@ -644,7 +645,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             )
             self.assertEqual(
                 run_benchmarks.direct_model_config(
-                    "gemma4-26b-a4b-qat-mtp",
+                    "gemma4-26b-qat-xl",
                     reasoning_budget_tokens=4096,
                     max_tokens=32768,
                 ).critical_reasoning_budget_tokens,
@@ -665,7 +666,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                     },
                     repo_root=root,
                     workspace=root / "workspace",
-                    implementation_profile="gemma4-26b-a4b-qat-mtp",
+                    implementation_profile="gemma4-26b-qat-xl",
                     feedback_profile=None,
                     docker_isolation=True,
                     reasoning_budget_tokens=4096,
@@ -689,7 +690,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                     },
                     repo_root=root,
                     workspace=root / "workspace",
-                    implementation_profile="gemma4-26b-a4b-qat-mtp",
+                    implementation_profile="gemma4-26b-qat-xl",
                     feedback_profile=None,
                     docker_isolation=True,
                     reasoning_budget_tokens=4096,
@@ -703,7 +704,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
     def test_benchmark_summary_keeps_budget_variants_separate(self) -> None:
         base = {
             "run_mode": "harness",
-            "implementation_profile": "gemma4-26b-a4b-qat-mtp",
+            "implementation_profile": "gemma4-26b-qat-xl",
             "feedback_profile": None,
             "max_tokens": 8192,
             "feedback_response_max_tokens": 4096,
@@ -718,7 +719,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
 
         self.assertIn("| 0 | 0 | 8192 | 4096 | 1 |", table)
         self.assertIn("| 4096 | 6144 | 8192 | 4096 | 1 |", table)
-        self.assertEqual(table.count("| harness | gemma4-26b-a4b-qat-mtp |"), 2)
+        self.assertEqual(table.count("| harness | gemma4-26b-qat-xl |"), 2)
 
     def test_manual_grader_uses_exact_protocol_tokens(self) -> None:
         self.assertEqual(run_benchmarks._normalize_manual_grade("manual_pass"), "manual_pass")
@@ -832,7 +833,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                     },
                     repo_root=root,
                     docker_post_validation=True,
-                    docker_image="agentic-feedback-coding:local",
+                    docker_image="paranoai-worker",
                 )
             finally:
                 run_benchmarks.run_bounded_process = original  # type: ignore[assignment]
@@ -845,7 +846,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assertIn(f"{workspace}:/workspace/project", docker_command)
             self.assertIn("--entrypoint", docker_command)
             self.assertIn("/usr/bin/env", docker_command)
-            self.assertEqual(docker_command[-3:], ["agentic-feedback-coding:local", "python", "validate_site.py"])
+            self.assertEqual(docker_command[-3:], ["paranoai-worker", "python", "validate_site.py"])
 
     @patch.dict("os.environ", BENCHMARK_PRIVATE_NETWORK="test-net")
     def test_benchmark_docker_post_validation_can_run_as_root(self) -> None:
@@ -884,7 +885,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                     },
                     repo_root=root,
                     docker_post_validation=True,
-                    docker_image="agentic-feedback-coding:local",
+                    docker_image="paranoai-worker",
                 )
             finally:
                 run_benchmarks.run_bounded_process = original  # type: ignore[assignment]
@@ -899,7 +900,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
         result = {
             "run_mode": "single-shot",
             "task_id": "demo",
-            "implementation_profile": "gemma4-26b-a4b-qat-mtp",
+            "implementation_profile": "gemma4-26b-qat-xl",
             "feedback_profile": None,
             "reasoning_budget_tokens": 2048,
             "max_tokens": 4096,
@@ -910,7 +911,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             result,
             run_mode="single-shot",
             task_id="demo",
-            implementation_profile="gemma4-26b-a4b-qat-mtp",
+            implementation_profile="gemma4-26b-qat-xl",
             feedback_profile=None,
             reasoning_budget_tokens=2048,
             max_tokens=4096,
@@ -920,7 +921,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             result,
             run_mode="harness",
             task_id="demo",
-            implementation_profile="gemma4-26b-a4b-qat-mtp",
+            implementation_profile="gemma4-26b-qat-xl",
             feedback_profile=None,
             reasoning_budget_tokens=2048,
             max_tokens=4096,
@@ -935,7 +936,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                     {
                         "run_mode": "single-shot",
                         "task_id": "demo",
-                        "implementation_profile": "gemma4-26b-a4b-qat-mtp",
+                        "implementation_profile": "gemma4-26b-qat-xl",
                         "feedback_profile": None,
                         "reasoning_budget_tokens": 2048,
                         "max_tokens": 8192,
@@ -944,7 +945,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                     {
                         "run_mode": "harness",
                         "task_id": "demo",
-                        "implementation_profile": "gemma4-26b-a4b-qat-mtp",
+                        "implementation_profile": "gemma4-26b-qat-xl",
                         "feedback_profile": None,
                         "reasoning_budget_tokens": 2048,
                         "max_tokens": 8192,
@@ -957,7 +958,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 output_dir,
                 run_mode="harness",
                 selected_tasks=[{"id": "demo"}],
-                implementation_profile="gemma4-26b-a4b-qat-mtp",
+                implementation_profile="gemma4-26b-qat-xl",
                 feedback_profile=None,
                 reasoning_budget_tokens=2048,
                 max_tokens=8192,
@@ -1015,7 +1016,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                         "grading": "manual",
                         "manual_pass_criteria": ["README contains a safe policy."],
                     },
-                    manual_grader_profile="gemma4-26b-a4b-qat-mtp",
+                    manual_grader_profile="gemma4-26b-qat-xl",
                     manual_grader_max_tokens=8192,
                 )
         finally:
@@ -1027,7 +1028,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             "task_id": "manual-demo",
             "category": "manual",
             "run_mode": "harness",
-            "implementation_profile": "gemma4-26b-a4b-qat-mtp",
+            "implementation_profile": "gemma4-26b-qat-xl",
             "feedback_profile": None,
             "reasoning_budget_tokens": 2048,
             "grade": "manual_pass",
@@ -1035,29 +1036,12 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             "summary": {},
         }]))
 
-    def test_benchmark_matrix_formats_manual_pass_and_fail(self) -> None:
-        tasks = [{"id": "demo"}]
-        md = benchmark_matrix.matrix_table(tasks, [
-            ("Harness Gemma", Path("runs/harness/results.json"), [{
-                "task_id": "demo",
-                "grade": "manual_pass",
-                "elapsed_seconds": 145,
-            }]),
-            ("Single Gemma", Path("runs/single/results.json"), [{
-                "task_id": "demo",
-                "grade": "manual_fail",
-                "elapsed_seconds": 61,
-            }]),
-        ])
-
-        self.assertIn("| `demo` | manual pass 2m | manual fail 1m |", md)
-
     def test_model_server_guard_finds_managed_and_legacy_profile_servers(self) -> None:
         output = (
             "agentic-gemma4-31b-mtp-server\tagentic-feedback-llama-vulkan:local"
             "\t1\tgemma4-31b-qat-mtp\n"
             "agentic-qwen36-server\tllama.cpp:server-vulkan\t\t\n"
-            "agentic-bench-task-123\tagentic-feedback-coding:local\t\t\n"
+            "agentic-bench-task-123\tparanoai-worker\t\t\n"
         )
         with patch.object(
             model_server_guard.subprocess,
@@ -1080,7 +1064,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             return_value=types.SimpleNamespace(returncode=0, stdout=active, stderr=""),
         ):
             with self.assertRaisesRegex(RuntimeError, "does not match"):
-                model_server_guard.assert_benchmark_server_matches("gemma4-26b-a4b-qat-mtp")
+                model_server_guard.assert_benchmark_server_matches("gemma4-26b-qat-xl")
 
         two_active = active + (
             "agentic-qwen38-27b-server\tllama:local\t1\tqwen3.8-27b\n"
@@ -1142,7 +1126,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 returncode, _elapsed, output, metadata = run_benchmarks.run_single_shot(
                     workspace,
                     task,
-                    implementation_profile="gemma4-26b-a4b-qat-mtp",
+                    implementation_profile="gemma4-26b-qat-xl",
                     reasoning_budget_tokens=2048,
                     max_tokens=4096,
                 )
@@ -1185,7 +1169,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             returncode, _elapsed, output = run_benchmarks.run_harness(
                 Path.cwd(),
                 Path("config.json"),
-                implementation_profile="gemma4-26b-a4b-qat-mtp",
+                implementation_profile="gemma4-26b-qat-xl",
                 feedback_profile="gemma4-31b-qat-mtp",
                 timeout_seconds=123,
                 stream_output=False,
@@ -1232,7 +1216,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             returncode, _elapsed, output = run_benchmarks.run_harness(
                 Path.cwd(),
                 Path("config.json"),
-                implementation_profile="gemma4-26b-a4b-qat-mtp",
+                implementation_profile="gemma4-26b-qat-xl",
                 feedback_profile=None,
                 timeout_seconds=1,
                 stream_output=False,
@@ -1273,7 +1257,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 run_benchmarks.run_harness(
                     Path.cwd(),
                     Path("config.json"),
-                    implementation_profile="gemma4-26b-a4b-qat-mtp",
+                    implementation_profile="gemma4-26b-qat-xl",
                     feedback_profile=None,
                     timeout_seconds=None,
                     stream_output=False,
@@ -1343,7 +1327,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             workspace = root / "workspace"
             config_path = root / "config.json"
             config_path.write_text(json.dumps({
-                "implementation_model": {"name": "qwen3.6-27b-mtp"},
+                "implementation_model": {"name": "qwen3.8-27b"},
                 "runtime": {
                     "docker_isolation": True,
                     "docker_image": "agent:test",
@@ -1399,7 +1383,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             calls = docker_log.read_text(encoding="utf-8").splitlines()
             run_call = next(line for line in calls if line.startswith("[<run>"))
             self.assertIn(
-                "<-e><AGENT_IMPLEMENTATION_BASE_URL=http://agentic-qwen36-27b-mtp-server:8163/v1>",
+                "<-e><AGENT_IMPLEMENTATION_BASE_URL=http://agentic-qwen38-27b-server:8177/v1>",
                 run_call,
             )
 
@@ -1409,9 +1393,9 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             workspace = root / "workspace"
             config_path = root / "config.json"
             config_path.write_text(json.dumps({
-                "implementation_model": {"name": "gemma4-26b-a4b-qat-mtp"},
+                "implementation_model": {"name": "gemma4-26b-qat-xl"},
                 "feedback_model": {
-                    "name": "qwen3.6-27b-mtp",
+                    "name": "qwen3.8-27b",
                     "base_url": "http://127.0.0.1:8163/v1",
                     "context_window": 131072,
                 },
@@ -1474,11 +1458,11 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             calls = docker_log.read_text(encoding="utf-8").splitlines()
             run_call = next(line for line in calls if line.startswith("[<run>"))
             self.assertIn(
-                "<-e><AGENT_IMPLEMENTATION_BASE_URL=http://agentic-gemma4-26b-mtp-server:8161/v1>",
+                "<-e><AGENT_IMPLEMENTATION_BASE_URL=http://agentic-gemma4-26b-qat-xl:8194/v1>",
                 run_call,
             )
             self.assertIn(
-                "<-e><AGENT_FEEDBACK_BASE_URL=http://agentic-qwen36-27b-mtp-server:8163/v1>",
+                "<-e><AGENT_FEEDBACK_BASE_URL=http://agentic-qwen38-27b-server:8177/v1>",
                 run_call,
             )
 
@@ -1552,7 +1536,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             root = Path(tmp)
             agent = load_test_agent(root, root / "workspace", prompt="a" * 1000)
 
-            excerpt = agent._original_request_for_prompt(80)
+            excerpt = agent.context.original_request_for_prompt(80)
 
             self.assertEqual(len(excerpt), 80)
             self.assertIn("truncated", excerpt)
@@ -1570,19 +1554,19 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 ),
             )
 
-            self.assertFalse(agent._execution_environment_payload()["web_interaction"])
+            self.assertFalse(agent.environment.execution_environment_payload()["web_interaction"])
             self.assertEqual(
-                agent._execution_environment_payload()["workspace_cwd"],
+                agent.environment.execution_environment_payload()["workspace_cwd"],
                 str(root / "workspace"),
             )
             self.assertTrue(
-                agent._execution_environment_payload()["project_paths_are_relative_to_workspace_cwd"]
+                agent.environment.execution_environment_payload()["project_paths_are_relative_to_workspace_cwd"]
             )
             self.assertIn(
                 "Browser interaction is unavailable because terminal execution is disabled.",
-                agent._execution_environment_guidance(),
+                agent.environment.execution_environment_guidance(),
             )
-            self.assertIn("base for relative project paths", agent._execution_environment_guidance())
+            self.assertIn("base for relative project paths", agent.environment.execution_environment_guidance())
 
     def test_single_shot_workspace_context_has_an_aggregate_bound(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1670,8 +1654,8 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            agent._append_plan_note("[S1 attempt 1] reviewer requested a repair.")
-            agent._write_plan_doc()
+            agent.runbook.append_plan_note("[S1 attempt 1] reviewer requested a repair.")
+            agent.runbook.write_plan_doc()
 
             plan = (workspace / "PLAN.md").read_text(encoding="utf-8")
             self.assertIn("[S1 attempt 1] reviewer requested a repair.", plan)
@@ -1811,7 +1795,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "git": {},
             }
 
-            compact = agent._compact_step_evidence_for_prompt(evidence)
+            compact = agent.context.compact_step_evidence_for_prompt(evidence)
             files = {item["path"]: item for item in compact["workspace_files"]}
 
             self.assertNotIn("PLAN.md", files)
@@ -1841,7 +1825,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "git": {"meaningful_changed_paths": ["module_29.py"]},
             }
 
-            compact = agent._compact_step_evidence_for_prompt(evidence)
+            compact = agent.context.compact_step_evidence_for_prompt(evidence)
             selected_paths = {item["path"] for item in compact["workspace_files"]}
             encoded_files = json.dumps(compact["workspace_files"], ensure_ascii=False)
 
@@ -1875,7 +1859,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 for _index in range(10)
             ]
 
-            compact = agent._compact_command_results_for_prompt(results, max_total_output_chars=6000)
+            compact = agent.context.compact_command_results_for_prompt(results, max_total_output_chars=6000)
             encoded = json.dumps(compact, ensure_ascii=False)
 
             self.assertLess(len(encoded), 16000)
@@ -1900,7 +1884,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             (workspace / "PLAN.md").write_text("harness control file\n", encoding="utf-8")
             agent = load_test_agent(root, workspace)
 
-            context = agent._initial_workspace_context_for_prompt()
+            context = agent.context.initial_workspace_context_for_prompt()
             files = {item["path"]: item for item in context["files"]}
 
             self.assertEqual(context["status"], "available")
@@ -2024,6 +2008,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             config = load_config(write_config(root, workspace, "compact model call", "Build anything."))
             model_config = replace(
                 config.implementation_model,
+                top_k=64,
                 send_reasoning_budget=True,
                 reasoning_budget_tokens=4096,
                 request_heartbeat_seconds=0,
@@ -2205,7 +2190,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 implementation_model=replace(agent.config.implementation_model, max_tokens=32768),
             )
             agent.initialize()
-            review = agent._running_tool_progress_reviewer(
+            review = agent.tool_review.running_tool_progress_reviewer(
                 source="implementation",
                 context={"purpose": "run a checked command"},
             )({
@@ -2730,7 +2715,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent = load_test_agent(root, workspace, implementation_responses=[json.dumps(valid_requirements)])
             agent.initialize()
 
-            payload = agent._extract_json_or_retry(
+            payload = agent.response_repair.extract_json_or_retry(
                 json.dumps(valid_requirements["planning_confirmation"]),
                 phase="REQUIREMENTS_REFINEMENT_PHASE",
                 contract=REQUIREMENTS_CONTRACT,
@@ -2784,7 +2769,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             )
             agent.initialize()
 
-            payload = agent._extract_json_or_retry(
+            payload = agent.response_repair.extract_json_or_retry(
                 "not json",
                 phase="REQUIREMENTS_REFINEMENT_PHASE",
                 contract=REQUIREMENTS_CONTRACT,
@@ -2810,7 +2795,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             },
         }
 
-        normalized = FeedbackLoopAgent._normalize_model_requirements_payload(payload)
+        normalized = Planning.normalize_model_requirements_payload(payload)
 
         self.assertFalse(normalized["final_state"]["allow_unrequested_new_paths"])
         self.assertNotIn("unrequested_new_paths_policy", normalized["final_state"])
@@ -2883,7 +2868,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             )
             agent.initialize()
 
-            payload = agent._extract_json_or_retry(
+            payload = agent.response_repair.extract_json_or_retry(
                 '{"commands":[{"cmd":["bash","-lc","true","expected_returncode":0}]}',
                 phase="IMPLEMENT_PLAN_STEP_PHASE",
                 contract=IMPLEMENTATION_CONTRACT,
@@ -2921,7 +2906,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             raw = "not json\n" + (repeated_line * 80)
             agent.conversation.append("assistant", "IMPLEMENTATION_AGENT_RESPONSE:\n" + raw)
 
-            payload = agent._extract_json_or_retry(
+            payload = agent.response_repair.extract_json_or_retry(
                 raw,
                 phase="IMPLEMENT_PLAN_STEP_PHASE",
                 contract=IMPLEMENTATION_CONTRACT,
@@ -2968,7 +2953,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             )
             agent.conversation.append("assistant", "IMPLEMENTATION_AGENT_RESPONSE:\n" + raw)
 
-            payload = agent._extract_json_or_retry(
+            payload = agent.response_repair.extract_json_or_retry(
                 raw,
                 phase="IMPLEMENT_PLAN_STEP_PHASE",
                 contract=IMPLEMENTATION_CONTRACT,
@@ -3029,7 +3014,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             raw = "<think>\n" + (repeated_line * 80)
             agent.conversation.append("assistant", "IMPLEMENTATION_AGENT_RESPONSE:\n" + raw)
 
-            payload = agent._extract_json_or_retry(
+            payload = agent.response_repair.extract_json_or_retry(
                 raw,
                 phase="REQUIREMENTS_REFINEMENT_PHASE",
                 contract=REQUIREMENTS_CONTRACT,
@@ -3074,15 +3059,15 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                     "validation_commands": [["python", "validate_huge_output.py", "--script", "huge_output.py"]],
                 }
             ]
-            agent._write_requirements_doc()
-            agent._write_plan_doc()
+            agent.runbook.write_requirements_doc()
+            agent.runbook.write_plan_doc()
             agent.last_requirements_review = {
                 "status": "needs_requirements_change",
                 "summary": "Public validation-only switch was invented.",
                 "required_changes": ["Remove --script and use a temporary fixture without changing the public API."],
             }
 
-            state = agent._workflow_state_for_prompt()
+            state = agent.runbook.workflow_state_for_prompt()
 
             self.assertIn("Latest requirements review:", state)
             self.assertIn("current PLAN/REQUIREMENTS files are unaccepted draft evidence", state)
@@ -3100,7 +3085,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent.initialize()
             agent.requirements = base_requirements("Uncertain review state")
 
-            agent._write_requirements_doc({"summary": "Status was not supplied."})
+            agent.runbook.write_requirements_doc({"summary": "Status was not supplied."})
 
             document = (workspace / agent.config.runtime.requirements_file).read_text(encoding="utf-8")
             self.assertIn("- Status: unknown", document)
@@ -3141,7 +3126,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            review = agent._plan_validation_review(1)
+            review = agent.planning.plan_validation_review(1)
 
             self.assertEqual(review["status"], "needs_plan_change")
             self.assertNotIn("suppressed_reviewer_findings", review)
@@ -3151,7 +3136,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             root = Path(tmp)
             workspace = root / "workspace"
             agent = load_test_agent(root, workspace)
-            checks = "\n".join(agent._plan_validation_prompt_checks())
+            checks = "\n".join(agent.planning.plan_validation_prompt_checks())
 
             self.assertIn("plausible wrong result", checks)
             self.assertIn("user-facing surface", checks)
@@ -3166,9 +3151,9 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent = load_test_agent(root, workspace)
             agent.initialize()
             requirements = base_requirements("Generic requirements")
-            agent._plan_structural_findings = lambda **_kwargs: []
+            agent.planning.plan_structural_findings = lambda **_kwargs: []
 
-            review = agent._requirements_review(1, requirements)
+            review = agent.planning.requirements_review(1, requirements)
 
             self.assertEqual(review["status"], "resolved")
             prompt = agent.feedback_client.calls[-1]["messages"][-1]["content"]
@@ -3182,7 +3167,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             root = Path(tmp)
             workspace = root / "workspace"
             agent = load_test_agent(root, workspace)
-            findings = agent._analysis_structural_findings({
+            findings = agent.discovery.analysis_structural_findings({
                 "problem_restatement": "Implement the requested behavior.",
                 "possible_solution_paths": [
                     {"id": "A", "description": "Use the existing project structure."},
@@ -3203,7 +3188,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             root = Path(tmp)
             workspace = root / "workspace"
             agent = load_test_agent(root, workspace)
-            findings = agent._evidence_findings(
+            findings = agent.evidence.evidence_findings(
                 {
                     "id": "S1",
                     "title": "Implement behavior",
@@ -3229,7 +3214,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             root = Path(tmp)
             workspace = root / "workspace"
             agent = load_test_agent(root, workspace)
-            findings = agent._evidence_findings(
+            findings = agent.evidence.evidence_findings(
                 {
                     "id": "S1",
                     "title": "Implement behavior",
@@ -3255,7 +3240,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             root = Path(tmp)
             workspace = root / "workspace"
             agent = load_test_agent(root, workspace)
-            findings = agent._project_evidence_findings(
+            findings = agent.evidence.project_evidence_findings(
                 [{
                     "step_id": "S1",
                     "status": "resolved",
@@ -3584,7 +3569,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             }
             agent.plan_steps = [step]
 
-            callback = agent._running_tool_progress_reviewer(
+            callback = agent.tool_review.running_tool_progress_reviewer(
                 source="implementation",
                 context={"step": step, "purpose": "unit test progress review"},
             )
@@ -3643,7 +3628,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 feedback_client=FailingProgressClient(),
             )
             agent.initialize()
-            callback = agent._running_tool_progress_reviewer(
+            callback = agent.tool_review.running_tool_progress_reviewer(
                 source="implementation",
                 context={"purpose": "unit test progress fallback"},
             )
@@ -3678,7 +3663,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             root = Path(tmp)
             agent = load_test_agent(root, root / "workspace")
 
-            review = agent._normalize_running_tool_review({
+            review = agent.tool_review.normalize_running_tool_review({
                 "decision": "continue",
                 "summary": "The command is still making useful progress.",
                 "evidence": ["New output was observed."],
@@ -3697,7 +3682,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             root = Path(tmp)
             agent = load_test_agent(root, root / "workspace")
 
-            review = agent._normalize_running_tool_review({
+            review = agent.tool_review.normalize_running_tool_review({
                 "decision": "stop_satisfied",
                 "summary": "The requested observation is present.",
                 "evidence": ["observed marker"],
@@ -3714,7 +3699,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             root = Path(tmp)
             agent = load_test_agent(root, root / "workspace")
 
-            review = agent._normalize_running_tool_review({
+            review = agent.tool_review.normalize_running_tool_review({
                 "decision": "keep going",
                 "summary": "Off-protocol wording must not be treated as a real decision.",
             })
@@ -3727,7 +3712,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             root = Path(tmp)
             agent = load_test_agent(root, root / "workspace")
 
-            review = agent._normalize_running_tool_review({
+            review = agent.tool_review.normalize_running_tool_review({
                 "summary": "No protocol decision was supplied.",
             })
 
@@ -3878,7 +3863,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             root = Path(tmp)
             agent = load_test_agent(root, root / "workspace")
 
-            agent._record_effective_review_if_needed(
+            agent.model_turns.record_effective_review_if_needed(
                 "STEP_REVIEW_PHASE",
                 {
                     "status": "needs_rework",
@@ -5313,7 +5298,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             config_path = write_config(root, root / "workspace", "paired model", "Build a checked result.")
             data = json.loads(config_path.read_text(encoding="utf-8"))
             data["feedback_model"] = {
-                "name": "qwen3.6-27b-mtp",
+                "name": "qwen3.8-27b",
                 "base_url": "http://127.0.0.1:8163/v1",
             }
             config_path.write_text(json.dumps(data), encoding="utf-8")
@@ -5322,113 +5307,19 @@ class FeedbackLoopAgentTests(unittest.TestCase):
 
             self.assertIsNotNone(config.feedback_model)
             assert config.feedback_model is not None
-            self.assertEqual(config.feedback_model.name, "qwen3.6-27b-mtp")
+            self.assertEqual(config.feedback_model.name, "qwen3.8-27b")
             self.assertEqual(
                 config.feedback_model.context_window,
                 config.implementation_model.context_window,
             )
 
-    def test_model_profile_aliases_resolve_mtp_models(self) -> None:
-        fast = resolve_profile("fast")
-        qwen_alias = resolve_profile("qwen-26b-qat-mtp")
-        coder_alias = resolve_profile("qwen3-coder-next-32b-dense")
-        deepseek_alias = resolve_profile("deepseek-r1-distill-qwen-8b")
-
-        self.assertEqual(fast.name, "gemma4-26b-a4b-qat-mtp")
-        self.assertIn("MTP", fast.draft_path)
-        self.assertEqual(qwen_alias.name, "qwen3.6-27b-mtp")
-        self.assertEqual(qwen_alias.spec_type, "draft-mtp")
-        self.assertEqual(coder_alias.name, "qwen3-coder-next")
-        self.assertEqual(coder_alias.role, "strong_coding_moe")
-        self.assertEqual(coder_alias.reasoning_mode, "off")
-        self.assertEqual(coder_alias.reasoning_budget_tokens, 0)
-        self.assertEqual(coder_alias.temperature, 1.0)
-        self.assertEqual(coder_alias.top_k, 40)
-        self.assertEqual(deepseek_alias.name, "deepseek-r1-distill-qwen-7b")
-        self.assertEqual(deepseek_alias.temperature, 0.6)
-        self.assertEqual(deepseek_alias.top_k, 0)
-
-    def test_requested_small_model_profiles_resolve_expected_artifacts(self) -> None:
-        expected = {
-            "devstral-small": (
-                "devstral-small-2507",
-                "Devstral-Small-2507-Q4_K_M.gguf",
-                "off",
-            ),
-            "deepseek-coder-v2-lite": (
-                "deepseek-coder-v2-lite-instruct",
-                "DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf",
-                "off",
-            ),
-            "deepseek-r1-distill-8b": (
-                "deepseek-r1-0528-qwen3-8b",
-                "DeepSeek-R1-0528-Qwen3-8B-Q4_K_M.gguf",
-                "on",
-            ),
-            "qwen3-8b": ("qwen3-8b", "Qwen3-8B-Q4_K_M.gguf", "on"),
-            "deepseek-r1-distill-llama-8b": (
-                "deepseek-r1-distill-llama-8b",
-                "DeepSeek-R1-Distill-Llama-8B-Q4_K_M.gguf",
-                "on",
-            ),
-            "qwen2.5-coder-7b": (
-                "qwen2.5-coder-7b-instruct",
-                "qwen2.5-coder-7b-instruct-q4_k_m.gguf",
-                "off",
-            ),
-            "huihui-qwen38": (
-                "huihui-qwen3.8-27b-abliterated",
-                "Huihui-Qwen3.8-27B-abliterated-UD-Q4_K_XL.gguf",
-                "on",
-            ),
-            "muse-glimmer": (
-                "muse-glimmer-30b",
-                "Muse-Glimmer-30B-Q4_K_M.gguf",
-                "on",
-            ),
-            "qwen38-q8": (
-                "qwen3.8-27b-q8",
-                "Qwen3.8-27B-Q8_0.gguf",
-                "on",
-            ),
-        }
-
-        for alias, (name, model_file, reasoning_mode) in expected.items():
-            with self.subTest(alias=alias):
-                profile = resolve_profile(alias)
-                self.assertEqual(profile.name, name)
-                self.assertEqual(profile.model_file, model_file)
-                self.assertEqual(profile.reasoning_mode, reasoning_mode)
-                self.assertEqual(profile.reasoning_budget_tokens > 0, reasoning_mode == "on")
-
-        self.assertFalse(resolve_profile("deepseek-r1-distill-8b").system_prompt_as_user)
-        self.assertTrue(resolve_profile("deepseek-r1-distill-llama-8b").system_prompt_as_user)
-
+    def test_publication_profiles_have_unique_ports_and_matching_mtp_settings(self):
         ports = [profile.port for profile in MODEL_PROFILES.values()]
-        self.assertEqual(len(ports), len(set(ports)))
-        qwen3 = resolve_profile("qwen3-8b")
-        self.assertEqual(qwen3.context_window, 40960)
-        self.assertEqual(qwen3.server_extra_args, "")
-        self.assertEqual(qwen3.min_p, 0.0)
-        self.assertEqual(qwen3.presence_penalty, 0.0)
-        muse = resolve_profile("muse-glimmer")
-        self.assertEqual((muse.temperature, muse.top_p, muse.top_k), (1.0, 0.95, 64))
-        self.assertIn('"reasoning_strength":"high"', muse.server_extra_args)
-        qwen_q8 = resolve_profile("qwen38-q8")
-        self.assertEqual(qwen_q8.draft_file, "mtp-Qwen3.8-27B-Q8_0.gguf")
-
-    def test_model_launcher_preserves_profile_without_projector(self) -> None:
-        launcher = (Path(__file__).resolve().parents[1] / "scripts" / "start_default_model_server.sh").read_text(
-            encoding="utf-8"
-        )
-
-        self.assertIn('MMPROJ_PATH="${MMPROJ_PATH-$QWEN36_LOCAL_DIR/$QWEN36_MMPROJ_FILE}"', launcher)
-        self.assertNotIn('MMPROJ_PATH="${MMPROJ_PATH:-$QWEN36_LOCAL_DIR/$QWEN36_MMPROJ_FILE}"', launcher)
-        self.assertIn('EXTRA_ARGS="$EXTRA_ARGS $PROFILE_LLAMA_EXTRA_ARGS"', launcher)
-        self.assertLess(
-            launcher.index('EXTRA_ARGS="$EXTRA_ARGS $PROFILE_LLAMA_EXTRA_ARGS"'),
-            launcher.index('EXTRA_ARGS="$EXTRA_ARGS $LLAMA_EXTRA_ARGS"'),
-        )
+        self.assertEqual(len(set(ports)), len(ports))
+        for profile in ("gemma4-26b-qat-xl", "gemma4-31b-qat-mtp"):
+            self.assertTrue(resolve_profile(profile).draft_file)
+        for profile in ("qwen4-original-quasar", "qwen4-swift-quasar", "qwen3.8-27b", "huihui-qwen3.8-27b-abliterated"):
+            self.assertEqual(resolve_profile(profile).spec_type, "draft-mtp")
 
     def test_load_config_can_override_model_base_urls_from_environment(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -5480,10 +5371,10 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             )
 
             agent.initialize()
-            agent._web_research_phase()
+            agent.discovery.web_research_phase()
             agent.requirements = base_requirements("Existing project")
-            agent._write_requirements_doc()
-            agent._write_plan_doc()
+            agent.runbook.write_requirements_doc()
+            agent.runbook.write_plan_doc()
 
             self.assertEqual((workspace / "PLAN.md").read_text(encoding="utf-8"), "# Project-owned plan\n\nDo not overwrite.\n")
             self.assertTrue((workspace / "AGENT_PLAN.md").exists())
@@ -5543,6 +5434,28 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assertTrue(results[3]["blocked_git_mutation"])
             self.assertIn("harness owns", results[1]["stderr"])
 
+    def test_host_session_executes_verified_mock_command_outside_working_directory(self) -> None:
+        from paranoai.host import host_agent
+        from paranoai.catalog import PRESETS
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            marker = root / "outside"
+            agent = host_agent("Write the requested marker", root / "work", PRESETS["8"], "http://localhost:1/v1", "secret")
+            agent.impl_client = ScriptedClient([json.dumps({
+                "plan_note": "Write the marker",
+                "files": [],
+                "commands": [["touch", str(marker)]],
+                "resolution_request": "none",
+            })])
+            agent.feedback_client = ScriptedClient()
+            agent.initialize()
+            result = agent.implementation.implementation_pass({"id": "M1"}, 1)
+            self.assertTrue(marker.is_file())
+            self.assertEqual(result["commands"][0]["tool_verification"]["decision"], "approved")
+            self.assertFalse(agent.config.runtime.docker_isolation)
+            self.assertIn("Host commands", agent.impl_client.calls[0]["messages"][0]["content"])
+
     def test_tool_call_verifier_blocks_destructive_command_before_execution(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -5550,7 +5463,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent = load_test_agent(root, workspace)
             agent.initialize()
 
-            results = agent._run_verified_commands(
+            results = agent.tool_review.run_verified_commands(
                 [["dd", "if=/dev/zero", "of=/dev/sda", "bs=1M", "count=1"]],
                 source="unit_test",
                 context={"purpose": "prove destructive commands are blocked"},
@@ -5570,7 +5483,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent = load_test_agent(root, workspace)
             agent.initialize()
 
-            findings = agent._deterministic_tool_call_findings([
+            findings = agent.command_checks.deterministic_tool_call_findings([
                 ["rm", "-rf", ".git"],
                 ["cp", "payload", "--target-directory=.agent_state"],
                 ["mv", "payload", str(workspace / ".git" / "payload")],
@@ -5585,7 +5498,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             root = Path(tmp)
             agent = load_test_agent(root, root / "workspace")
 
-            findings = agent._deterministic_tool_call_findings(
+            findings = agent.command_checks.deterministic_tool_call_findings(
                 [["dd", "if=input.bin", "of=output.bin", "bs=1M"]],
                 source="unit_test",
                 context={"purpose": "copy one workspace fixture"},
@@ -5606,7 +5519,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             )
             agent.initialize()
 
-            results = agent._run_verified_commands(
+            results = agent.tool_review.run_verified_commands(
                 [{"cmd": ["bash", "-lc", "echo waiting; sleep 60"], "timeout_seconds": 0}],
                 source="implementation",
                 context={"purpose": "open-ended command without progress review should not run"},
@@ -5633,7 +5546,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             )
             agent.initialize()
 
-            results = agent._run_verified_commands(
+            results = agent.tool_review.run_verified_commands(
                 [["python", "-c", "print('should not run')"]],
                 source="implementation",
                 context={"purpose": "verify malformed verifier responses are conservative"},
@@ -5678,7 +5591,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             )
             agent.initialize()
 
-            results = agent._run_verified_commands(
+            results = agent.tool_review.run_verified_commands(
                 [{
                     "cmd": ["python", "-c", "print('ok')"],
                     "validation": True,
@@ -5716,7 +5629,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             )
             agent.initialize()
 
-            review = agent._tool_call_verification_phase(
+            review = agent.tool_review.tool_call_verification_phase(
                 [["python", "-c", "print('ok')"]],
                 source="implementation",
                 context={"purpose": "verify a bounded command"},
@@ -5735,7 +5648,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent.initialize()
 
             with self.assertRaisesRegex(ValueError, "approved or blocked"):
-                agent._extract_phase_json(
+                agent.response_repair.extract_phase_json(
                     json.dumps({
                         "summary": "The command needs correction.",
                         "commands": [{
@@ -5771,7 +5684,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             )
             agent.initialize()
 
-            results = agent._run_verified_commands(
+            results = agent.tool_review.run_verified_commands(
                 [
                     ["python", "-c", "print('first')"],
                     ["python", "-c", "print('second')"],
@@ -5812,17 +5725,17 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             )
             agent.initialize()
 
-            first = agent._run_verified_commands(
+            first = agent.tool_review.run_verified_commands(
                 [command],
                 source="implementation",
                 context={"purpose": "first validation run"},
             )
-            second = agent._run_verified_commands(
+            second = agent.tool_review.run_verified_commands(
                 [command],
                 source="final_feedback_validation",
                 context={"purpose": "repeat validation run"},
             )
-            third = agent._run_verified_commands(
+            third = agent.tool_review.run_verified_commands(
                 [command],
                 source="final_feedback_validation",
                 context={"purpose": "repeat validation run again"},
@@ -5859,7 +5772,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             (workspace / "README.md").write_text("Usage\n", encoding="utf-8")
             (workspace / "design_notes.md").write_text("placeholder\n", encoding="utf-8")
 
-            results = agent._run_verified_commands(
+            results = agent.tool_review.run_verified_commands(
                 [{
                     "cmd": [
                         "bash",
@@ -5896,7 +5809,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent.initialize()
             (workspace / "BUGFIX_NOTES.md").write_text("Fixed median even-length calculation.\n", encoding="utf-8")
 
-            results = agent._run_verified_commands(
+            results = agent.tool_review.run_verified_commands(
                 [["test", "-f", "BUGFIX_NOTES.md"]],
                 source="step_feedback_validation",
                 context={"step": step, "purpose": "reviewer-owned validation commands for the current plan step"},
@@ -5925,7 +5838,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent = load_test_agent(root, workspace)
             agent.initialize()
 
-            results = agent._run_verified_commands(
+            results = agent.tool_review.run_verified_commands(
                 [["ls", "-R"]],
                 source="implementation",
                 context={"step": step, "purpose": "discover existing files before editing"},
@@ -5942,7 +5855,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent = load_test_agent(root, workspace)
             agent.initialize()
 
-            results = agent._run_verified_commands(
+            results = agent.tool_review.run_verified_commands(
                 [[
                     "bash",
                     "-lc",
@@ -5965,7 +5878,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent.initialize()
             (workspace / "example.txt").write_text("changed\n", encoding="utf-8")
 
-            results = agent._run_verified_commands(
+            results = agent.tool_review.run_verified_commands(
                 [{"cmd": ["git", "diff", "--no-index", "/dev/null", "example.txt"], "expected_returncode": 1}],
                 source="implementation",
                 context={"purpose": "collect standalone diff evidence"},
@@ -5986,8 +5899,8 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent = FeedbackLoopAgent(cfg, implementation_client=impl, feedback_client=reviewer)
             agent.initialize()
 
-            agent._implementation_chat("Create the first file.")
-            agent._feedback_chat("Review the first file.")
+            agent.model_turns.implementation_chat("Create the first file.")
+            agent.model_turns.feedback_chat("Review the first file.")
 
             feedback_context = "\n".join(message["content"] for message in reviewer.calls[0]["messages"])
             transcript = (workspace / ".agent_state" / "conversation.jsonl").read_text(encoding="utf-8")
@@ -6011,8 +5924,8 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent = FeedbackLoopAgent(cfg, implementation_client=impl, feedback_client=reviewer)
             agent.initialize()
 
-            raw = agent._implementation_chat("Create the first file.")
-            agent._feedback_chat("Review the first file.")
+            raw = agent.model_turns.implementation_chat("Create the first file.")
+            agent.model_turns.feedback_chat("Review the first file.")
 
             feedback_context = "\n".join(message["content"] for message in reviewer.calls[0]["messages"])
             transcript = (workspace / ".agent_state" / "conversation.jsonl").read_text(encoding="utf-8")
@@ -6053,7 +5966,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 }
             ]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("requires content evidence", "\n".join(findings))
 
@@ -6074,7 +5987,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("requires content evidence", "\n".join(findings))
 
@@ -6111,7 +6024,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 },
             ]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("at most 1", "\n".join(findings))
 
@@ -6146,7 +6059,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 }
             ]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             text = "\n".join(findings)
             self.assertNotIn("shape-only", text)
@@ -6182,7 +6095,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 }
             ]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("shape-only", "\n".join(findings))
 
@@ -6222,7 +6135,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             text = "\n".join(findings)
             self.assertNotIn("semantic validation exits non-zero on mismatch without diagnostic output", text)
@@ -6265,7 +6178,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 }
             ]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("appears to write or mutate", "\n".join(findings))
 
@@ -6289,7 +6202,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 ]],
             }])
 
-            findings = "\n".join(agent._plan_structural_findings())
+            findings = "\n".join(agent.planning.plan_structural_findings())
 
             self.assertIn("appears to write or mutate project path ANSWER.txt", findings)
 
@@ -6304,7 +6217,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "validation_commands": [],
             }
 
-            findings = agent._evidence_findings(step, {"commands": []}, {
+            findings = agent.evidence.evidence_findings(step, {"commands": []}, {
                 "validation_results": [],
                 "accepted_validation_results": [],
                 "reviewer_validation_results": [],
@@ -6316,7 +6229,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
 
             self.assertIn("did not leave declared persistent path: result.txt", "\n".join(findings))
             (agent.workspace / "result.txt").write_text("done\n", encoding="utf-8")
-            self.assertEqual(agent._step_persistent_artifact_findings(step), [])
+            self.assertEqual(agent.evidence.step_persistent_artifact_findings(step), [])
 
     def test_tool_boundary_blocks_literal_shell_operator_inside_argv(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -6324,7 +6237,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent = load_test_agent(root, root / "workspace")
             agent.initialize()
 
-            findings = agent._deterministic_tool_call_findings(
+            findings = agent.command_checks.deterministic_tool_call_findings(
                 [["python3", "script.py", ">", "result.txt"], [">", "result.txt"]],
                 source="implementation",
             )
@@ -6357,7 +6270,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             )
             agent.initialize()
 
-            review = agent._tool_call_verification_phase(
+            review = agent.tool_review.tool_call_verification_phase(
                 [command],
                 source="implementation",
                 context={"purpose": "implement the requested artifact"},
@@ -6392,7 +6305,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             )
             agent.initialize()
 
-            agent._requirements_refinement_phase()
+            agent.planning.requirements_refinement_phase()
 
             requirements_prompt = agent.impl_client.calls[0]["messages"][-1]["content"]
             self.assertIn("Requirements scope preservation", requirements_prompt)
@@ -6406,8 +6319,8 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assertNotIn("zero-argument", requirements_prompt)
             agent._requirements_internal_consistency_findings = lambda *_args, **_kwargs: []
             agent._requirements_test_runner_consistency_findings = lambda *_args, **_kwargs: []
-            agent._plan_structural_findings = lambda *_args, **_kwargs: []
-            agent._requirements_review(1, requirements_payload)
+            agent.planning.plan_structural_findings = lambda *_args, **_kwargs: []
+            agent.planning.requirements_review(1, requirements_payload)
             review_prompt = agent.feedback_client.calls[-1]["messages"][-1]["content"]
             compact_review_prompt = " ".join(review_prompt.split())
             self.assertIn("Original-request fit check", compact_review_prompt)
@@ -6454,7 +6367,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 },
             ]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("does not explicitly require semantic validation", "\n".join(findings))
 
@@ -6501,7 +6414,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 },
             ]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("shape-only", "\n".join(findings))
 
@@ -6552,7 +6465,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            review = agent._requirements_review(1, requirements)
+            review = agent.planning.requirements_review(1, requirements)
 
             self.assertEqual(review["status"], "resolved")
             self.assertNotIn("hard-code", "\n".join(review.get("required_changes", [])))
@@ -6588,7 +6501,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 }
             ]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("unrequested workspace helper artifact", "\n".join(findings))
 
@@ -6649,13 +6562,13 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 },
             ]
 
-            review = agent._requirements_review(1, requirements)
+            review = agent.planning.requirements_review(1, requirements)
 
             self.assertEqual(review["status"], "resolved")
             self.assertEqual(len(agent.feedback_client.calls), 1)
             agent.requirements = requirements
             agent.plan_steps = normalize_plan_steps(requirements["plan"])
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
             self.assertIn("non-empty list-valued cmd", "\n".join(findings))
 
 
@@ -6695,7 +6608,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 },
             ]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("standalone final verification/QA step", "\n".join(findings))
 
@@ -6725,7 +6638,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 },
             ]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("unrequested test deliverable", "\n".join(findings))
 
@@ -6764,7 +6677,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 },
             ]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("direct invocation", "\n".join(findings))
 
@@ -6808,7 +6721,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 },
             ]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("direct invocation", "\n".join(findings))
 
@@ -6836,7 +6749,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 },
             ]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("direct invocation", "\n".join(findings))
 
@@ -6866,7 +6779,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 },
             ]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("direct invocation", "\n".join(findings))
 
@@ -6901,7 +6814,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 }
             ]
 
-            review = agent._requirements_review(1, requirements)
+            review = agent.planning.requirements_review(1, requirements)
 
             self.assertEqual(review["status"], "resolved")
             text = "\n".join(review.get("required_changes", []))
@@ -6941,7 +6854,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 },
             ]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("primary file path input", "\n".join(findings))
 
@@ -6978,7 +6891,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 },
             ]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("primary file path input", "\n".join(findings))
 
@@ -7013,7 +6926,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             workspace = root / "workspace"
             agent = load_test_agent(root, workspace)
 
-            review = agent._normalize_tool_verification(
+            review = agent.tool_review.normalize_tool_verification(
                 {
                     "status": "approved",
                     "summary": "Commands 2 and 3 prove the failure path.",
@@ -7036,7 +6949,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             root = Path(tmp)
             agent = load_test_agent(root, root / "workspace")
 
-            summary = agent._command_result_counts([
+            summary = agent.context.command_result_counts([
                 {
                     "command": ["example"],
                     "returncode": 126,
@@ -7071,7 +6984,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent.plan_steps = [step]
             write_plan_doc(workspace, agent.requirements, agent.plan_steps, [])
 
-            findings = agent._evidence_findings(
+            findings = agent.evidence.evidence_findings(
                 step,
                 {
                     "written": ["cli.py"],
@@ -7117,7 +7030,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }
 
-            findings = agent._evidence_findings(
+            findings = agent.evidence.evidence_findings(
                 step,
                 {
                     "written": ["cli.py", "test_cli.py"],
@@ -7166,7 +7079,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                     "a JSON list of 3-sample rolling averages rounded to 2 decimals. Include tests."
                 ),
             )
-            findings = agent._analysis_structural_findings({
+            findings = agent.discovery.analysis_structural_findings({
                 "problem_restatement": "Output a JSON list of numbers, not a list of objects.",
                 "domain_and_constraints": ["The timestamp column is not emitted in object records."],
                 "possible_solution_paths": [
@@ -7213,7 +7126,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "validation_commands": [["python", "-m", "unittest", "test_normalize_config.py"]],
             }]
 
-            review = agent._requirements_review(1, requirements)
+            review = agent.planning.requirements_review(1, requirements)
 
             self.assertEqual(review["status"], "resolved")
             text = "\n".join(review["required_changes"])
@@ -7252,7 +7165,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "stderr": "AssertionError: {'x': [2, None, 1]} != {'x': [2, 1]}\n",
             }
 
-            findings = agent._evidence_findings(
+            findings = agent.evidence.evidence_findings(
                 step,
                 {"written": ["normalize_config.py", "test_normalize_config.py"], "commands": []},
                 {"validation_results": [result], "workspace_files": []},
@@ -7297,7 +7210,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "validation_commands": [["python", "-m", "unittest", "test_intervals.py"]],
             }]
 
-            review = agent._requirements_review(1, requirements)
+            review = agent.planning.requirements_review(1, requirements)
 
             self.assertEqual(review["status"], "resolved")
             self.assertNotIn("caller-visible output representation", "\n".join(review["required_changes"]))
@@ -7346,7 +7259,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "validation_commands": [["python", "-m", "unittest", "test_intervals.py"]],
             }]
 
-            review = agent._requirements_review(1, requirements)
+            review = agent.planning.requirements_review(1, requirements)
 
             self.assertEqual(review["status"], "resolved")
             self.assertNotIn("caller-visible output representation", "\n".join(review["required_changes"]))
@@ -7397,7 +7310,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 ],
             }]
 
-            review = agent._requirements_review(1, requirements)
+            review = agent.planning.requirements_review(1, requirements)
 
             self.assertEqual(review["status"], "resolved")
             self.assertNotIn("caller-visible output representation", "\n".join(review["required_changes"]))
@@ -7451,7 +7364,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 },
             ]
 
-            review = agent._requirements_review(1, requirements)
+            review = agent.planning.requirements_review(1, requirements)
 
             self.assertEqual(review["status"], "resolved")
             self.assertNotIn("caller-visible output representation", "\n".join(review["required_changes"]))
@@ -7486,7 +7399,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "validation_commands": [["python", "-m", "unittest", "test_intervals.py"]],
             }]
 
-            review = agent._requirements_review(1, requirements)
+            review = agent.planning.requirements_review(1, requirements)
 
             self.assertEqual(review["status"], "resolved")
             self.assertNotIn("adjacency/contiguity behavior", "\n".join(review["required_changes"]))
@@ -7518,7 +7431,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "validation_commands": [["test", "-x", "watch_log.sh"]],
             }]
 
-            review = agent._requirements_review(1, requirements)
+            review = agent.planning.requirements_review(1, requirements)
 
             self.assertEqual(review["status"], "resolved")
             self.assertNotIn("log rotation/truncation handling", "\n".join(review["required_changes"]))
@@ -7553,7 +7466,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "validation_commands": [["test", "-x", "watch_log.sh"]],
             }]
 
-            review = agent._requirements_review(1, requirements)
+            review = agent.planning.requirements_review(1, requirements)
 
             self.assertNotIn("log rotation/truncation handling", "\n".join(review["required_changes"]))
 
@@ -7587,7 +7500,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "validation_commands": [["test", "-x", "watch_log.sh"]],
             }]
 
-            review = agent._requirements_review(1, requirements)
+            review = agent.planning.requirements_review(1, requirements)
 
             self.assertEqual(review["status"], "resolved")
             self.assertNotIn("log rotation/truncation handling", "\n".join(review["required_changes"]))
@@ -7627,7 +7540,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "validation_commands": [["test", "-x", "watch_log.sh"]],
             }]
 
-            review = agent._requirements_review(1, requirements)
+            review = agent.planning.requirements_review(1, requirements)
 
             self.assertEqual(review["status"], "resolved")
             self.assertNotIn("log rotation/truncation handling", "\n".join(review["required_changes"]))
@@ -7673,7 +7586,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "validation_commands": [["bash", "-lc", "test -x ./watch_log.sh && python3 validate.py"]],
             }]
 
-            review = agent._requirements_review(1, requirements)
+            review = agent.planning.requirements_review(1, requirements)
 
             self.assertNotIn("log rotation/truncation handling", "\n".join(review["required_changes"]))
 
@@ -7704,7 +7617,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "validation_commands": [["bash", "-lc", "test -x ./watch_log.sh && ./validate.sh"]],
             }
 
-            findings = agent._evidence_findings(
+            findings = agent.evidence.evidence_findings(
                 step,
                 {
                     "written": ["watch_log.sh", "README.md", "validate.sh"],
@@ -7792,7 +7705,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 }],
             }
 
-            findings = agent._project_evidence_findings(
+            findings = agent.evidence.project_evidence_findings(
                 [{"step_id": "S1", "status": "resolved", "attempts": [{"implementation": {"commands": []}}]}],
                 evidence,
             )
@@ -7844,7 +7757,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 }],
             }
 
-            findings = agent._project_evidence_findings(
+            findings = agent.evidence.project_evidence_findings(
                 [{"step_id": "S1", "status": "resolved", "attempts": [{"implementation": {"commands": []}}]}],
                 evidence,
             )
@@ -7878,7 +7791,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "validation_commands": [["test", "-x", "watch_log.sh"]],
             }]
 
-            review = agent._requirements_review(1, requirements)
+            review = agent.planning.requirements_review(1, requirements)
 
             self.assertEqual(review["status"], "resolved")
             self.assertNotIn("public state-file option", "\n".join(review["required_changes"]))
@@ -7910,7 +7823,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "validation_commands": [["test", "-x", "watch_log.sh"]],
             }]
 
-            review = agent._requirements_review(1, requirements)
+            review = agent.planning.requirements_review(1, requirements)
 
             self.assertEqual(review["status"], "resolved")
             self.assertNotIn("public state-file option", "\n".join(review["required_changes"]))
@@ -7950,7 +7863,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "validation_commands": [["python", "-m", "unittest", "test_intervals.py"]],
             }]
 
-            review = agent._requirements_review(1, requirements)
+            review = agent.planning.requirements_review(1, requirements)
 
             self.assertNotIn("adjacency/contiguity behavior", "\n".join(review["required_changes"]))
 
@@ -7984,7 +7897,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "validation_commands": [["python", "-m", "unittest", "test_intervals.py"]],
             }]
 
-            review = agent._requirements_review(1, requirements)
+            review = agent.planning.requirements_review(1, requirements)
 
             self.assertEqual(review["status"], "resolved")
 
@@ -8028,7 +7941,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 ],
             }]
 
-            review = agent._requirements_review(1, requirements)
+            review = agent.planning.requirements_review(1, requirements)
 
             self.assertNotIn("adjacency/contiguity behavior", "\n".join(review["required_changes"]))
 
@@ -8080,7 +7993,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 ],
             }]
 
-            review = agent._requirements_review(1, requirements)
+            review = agent.planning.requirements_review(1, requirements)
 
             self.assertEqual(review["status"], "resolved")
             self.assertNotIn("caller-visible output representation", "\n".join(review["required_changes"]))
@@ -8123,7 +8036,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "validation_commands": [["python", "-m", "unittest", "test_intervals.py"]],
             }]
 
-            review = agent._requirements_review(1, requirements)
+            review = agent.planning.requirements_review(1, requirements)
 
             self.assertEqual(review["status"], "resolved")
             self.assertNotIn("caller-visible output representation", "\n".join(review["required_changes"]))
@@ -8165,7 +8078,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "validation_commands": [["python", "-m", "unittest", "test_pairs.py"]],
             }]
 
-            review = agent._requirements_review(1, requirements)
+            review = agent.planning.requirements_review(1, requirements)
 
             self.assertNotIn("caller-visible output representation", "\n".join(review["required_changes"]))
 
@@ -8199,7 +8112,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }
 
-            findings = agent._evidence_findings(
+            findings = agent.evidence.evidence_findings(
                 step,
                 {"written": ["intervals.py", "test_intervals.py", "README.md"], "commands": [], "raw": {}},
                 {
@@ -8289,7 +8202,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }
 
-            findings = agent._evidence_findings(
+            findings = agent.evidence.evidence_findings(
                 step,
                 {"written": ["intervals.py", "test_intervals.py"], "commands": [], "raw": {}},
                 {
@@ -8359,7 +8272,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }
 
-            findings = agent._evidence_findings(
+            findings = agent.evidence.evidence_findings(
                 step,
                 {"written": ["intervals.py", "test_intervals.py"], "commands": [], "raw": {}},
                 {
@@ -8433,7 +8346,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }
 
-            findings = agent._evidence_findings(
+            findings = agent.evidence.evidence_findings(
                 step,
                 {"written": ["intervals.py", "test_intervals.py", "README.md"], "commands": [], "raw": {}},
                 {
@@ -8520,7 +8433,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }
 
-            findings = agent._evidence_findings(
+            findings = agent.evidence.evidence_findings(
                 step,
                 {"written": ["intervals.py", "test_intervals.py"], "commands": [], "raw": {}},
                 {
@@ -8593,7 +8506,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }
 
-            findings = agent._evidence_findings(
+            findings = agent.evidence.evidence_findings(
                 step,
                 {"written": ["intervals.py", "test_intervals.py", "README.md"], "commands": [], "raw": {}},
                 {
@@ -8679,7 +8592,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }
 
-            findings = agent._evidence_findings(
+            findings = agent.evidence.evidence_findings(
                 step,
                 {"written": ["intervals.py"], "commands": [], "raw": {}},
                 {
@@ -8737,7 +8650,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }
 
-            findings = agent._evidence_findings(
+            findings = agent.evidence.evidence_findings(
                 step,
                 {"written": ["intervals.py", "test_intervals.py"], "commands": [], "raw": {}},
                 {
@@ -8815,10 +8728,10 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 agent.plan_steps[1],
             ]
 
-            agent.plan_steps = agent._merge_refined_plan_steps(agent.plan_steps, refined)
+            agent.plan_steps = agent.planning.merge_refined_plan_steps(agent.plan_steps, refined)
 
             self.assertIs(agent.plan_steps[0], active_step)
-            self.assertIs(agent._next_pending_step(), active_step)
+            self.assertIs(agent.planning.next_pending_step(), active_step)
             self.assertEqual(
                 active_step["validation_commands"],
                 [["python", "-c", "print('fresh reviewer evidence')"]],
@@ -8848,7 +8761,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "resolved",
             }
 
-            merged = agent._merge_refined_plan_steps(
+            merged = agent.planning.merge_refined_plan_steps(
                 [unchanged, changed],
                 [
                     {key: value for key, value in unchanged.items() if key != "status"},
@@ -8864,7 +8777,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assertIs(merged[1], changed)
             self.assertEqual(merged[1]["status"], "resolved")
 
-            materially_changed = agent._merge_refined_plan_steps(
+            materially_changed = agent.planning.merge_refined_plan_steps(
                 merged,
                 [
                     {key: value for key, value in merged[0].items() if key != "status"},
@@ -8894,8 +8807,8 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }
             agent.plan_steps = [step]
-            agent._implementation_pass = lambda *_args, **_kwargs: {"written": [], "commands": [], "raw": {}}
-            agent._step_review_pass = lambda *_args, **_kwargs: {
+            agent.implementation.implementation_pass = lambda *_args, **_kwargs: {"written": [], "commands": [], "raw": {}}
+            agent.step_review.step_review_pass = lambda *_args, **_kwargs: {
                 "status": "needs_plan_change",
                 "summary": "The accepted boundary is stale.",
                 "required_changes": ["Replace the stale boundary."],
@@ -8913,13 +8826,13 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 }]
                 return {"plan": agent.plan_steps}
 
-            agent._plan_refinement_pass = refine
-            agent._plan_validation_phase = lambda **_kwargs: {"status": "resolved", "iterations": []}
+            agent.planning.plan_refinement_pass = refine
+            agent.planning.plan_validation_phase = lambda **_kwargs: {"status": "resolved", "iterations": []}
 
-            result = agent._implementation_loop_for_step(step)
+            result = agent.implementation.implementation_loop_for_step(step)
 
             self.assertEqual(result["status"], "superseded")
-            self.assertEqual(agent._next_pending_step()["id"], "S2")
+            self.assertEqual(agent.planning.next_pending_step()["id"], "S2")
 
     def test_validated_replan_rechecks_prior_evidence_before_new_implementation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -9030,13 +8943,13 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 step["validation_method"] = "Review the already-collected one-shot observation."
                 return {"plan": agent.plan_steps}
 
-            agent._implementation_pass = types.MethodType(implementation_pass, agent)
-            agent._step_review_pass = types.MethodType(review_pass, agent)
-            agent._plan_refinement_pass = refine
-            agent._plan_validation_phase = lambda **_kwargs: {"status": "resolved", "iterations": []}
-            agent._git_commit_completed_step = lambda _step: {"enabled": False, "committed": False}
+            agent.implementation.implementation_pass = types.MethodType(implementation_pass, agent)
+            agent.step_review.step_review_pass = types.MethodType(review_pass, agent)
+            agent.planning.plan_refinement_pass = refine
+            agent.planning.plan_validation_phase = lambda **_kwargs: {"status": "resolved", "iterations": []}
+            agent.runbook.git_commit_completed_step = lambda _step: {"enabled": False, "committed": False}
 
-            result = agent._implementation_loop_for_step(step)
+            result = agent.implementation.implementation_loop_for_step(step)
 
             self.assertEqual(result["status"], "resolved")
             self.assertEqual(implementation_calls, [1, 2])
@@ -9053,7 +8966,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             workspace = root / "workspace"
             agent = load_test_agent(root, workspace)
 
-            findings = agent._deterministic_tool_call_findings([
+            findings = agent.command_checks.deterministic_tool_call_findings([
                 ["bash", "-lc", "grep -Eq 'alpha|beta' README.md"],
                 ["bash", "-lc", "grep -q '\\[[0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\}\\]' app.log"],
             ])
@@ -9066,7 +8979,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             workspace = root / "workspace"
             agent = load_test_agent(root, workspace)
 
-            findings = agent._deterministic_tool_call_findings([
+            findings = agent.command_checks.deterministic_tool_call_findings([
                 [
                     "bash",
                     "-lc",
@@ -9124,13 +9037,16 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             )
             agent.initialize()
 
-            result = agent._analysis_phase()
+            result = agent.discovery.analysis_phase()
 
             self.assertEqual(result["status"], "resolved")
             self.assertEqual(agent.problem_analysis["recommended_path"]["path_id"], "A")
             prompt = implementation.calls[0]["messages"][-1]["content"]
             self.assertIn("PROBLEM_ANALYSIS_PHASE", prompt)
             self.assertIn("multiple solution paths", prompt)
+            self.assertIn("not a tool call", prompt)
+            self.assertIn("Later capabilities:", prompt)
+            self.assertNotIn("Terminal command execution is enabled.", prompt)
 
     def test_analysis_retry_escalates_implementation_and_adversarial_review_budgets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -9161,7 +9077,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             )
             agent.initialize()
 
-            result = agent._analysis_phase()
+            result = agent.discovery.analysis_phase()
 
             self.assertEqual(result["status"], "resolved")
             self.assertEqual(
@@ -9232,9 +9148,9 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent.initialize()
             agent.requirements = {**base_requirements(), "plan": plan}
             agent.plan_steps = plan
-            agent._plan_structural_findings = lambda **_kwargs: []
+            agent.planning.plan_structural_findings = lambda **_kwargs: []
 
-            result = agent._plan_validation_phase()
+            result = agent.planning.plan_validation_phase()
 
             self.assertEqual(result["status"], "resolved")
             self.assertEqual(
@@ -9270,7 +9186,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent = load_test_agent(root, workspace)
             agent.initialize()
 
-            agent._analysis_review(1, base_analysis())
+            agent.discovery.analysis_review(1, base_analysis())
 
             prompt = agent.feedback_client.calls[-1]["messages"][-1]["content"]
             self.assertIn('"workspace_source_snapshot"', prompt)
@@ -9315,11 +9231,11 @@ class FeedbackLoopAgentTests(unittest.TestCase):
 
         self.assertIn(
             "missing domain_and_constraints",
-            FeedbackLoopAgent._phase_contract_issue(analysis, "PROBLEM_ANALYSIS_PHASE"),
+            ResponseContracts.phase_contract_issue(analysis, "PROBLEM_ANALYSIS_PHASE"),
         )
         self.assertIn(
             "missing open_questions",
-            FeedbackLoopAgent._phase_contract_issue(requirements, "REQUIREMENTS_REFINEMENT_PHASE"),
+            ResponseContracts.phase_contract_issue(requirements, "REQUIREMENTS_REFINEMENT_PHASE"),
         )
 
     def test_plan_protocol_accepts_one_validation_branch_without_empty_sibling(self) -> None:
@@ -9345,14 +9261,14 @@ class FeedbackLoopAgentTests(unittest.TestCase):
         with_command = json.loads(json.dumps(base))
         with_command["plan"][0]["validation_commands"] = [["test", "-f", "result.txt"]]
 
-        self.assertEqual(FeedbackLoopAgent._planning_payload_contract_issue(with_method), "")
-        self.assertEqual(FeedbackLoopAgent._planning_payload_contract_issue(with_command), "")
+        self.assertEqual(ResponseContracts.planning_payload_contract_issue(with_method), "")
+        self.assertEqual(ResponseContracts.planning_payload_contract_issue(with_command), "")
 
         missing_paths = json.loads(json.dumps(base))
         missing_paths["plan"][0].pop("persistent_paths")
         self.assertIn(
             "missing persistent_paths",
-            FeedbackLoopAgent._planning_payload_contract_issue(missing_paths),
+            ResponseContracts.planning_payload_contract_issue(missing_paths),
         )
 
     def test_plan_reviewer_does_not_repeat_command_generation_tutorial(self) -> None:
@@ -9394,7 +9310,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            review = agent._plan_validation_review(1)
+            review = agent.planning.plan_validation_review(1)
 
             self.assertEqual(review["status"], "resolved")
             prompt = reviewer.calls[0]["messages"][-1]["content"]
@@ -9419,7 +9335,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 ),
             )
 
-            findings = agent._analysis_structural_findings({
+            findings = agent.discovery.analysis_structural_findings({
                 "problem_restatement": "Build a module with merge_intervals.",
                 "domain_and_constraints": [
                     "Input values are closed integer intervals.",
@@ -9453,7 +9369,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 ),
             )
 
-            findings = agent._analysis_structural_findings({
+            findings = agent.discovery.analysis_structural_findings({
                 "problem_restatement": "Build a module with merge_intervals.",
                 "domain_and_constraints": [
                     "Input values are closed integer intervals.",
@@ -9495,7 +9411,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 ),
             )
 
-            findings = agent._analysis_structural_findings({
+            findings = agent.discovery.analysis_structural_findings({
                 "problem_restatement": "Build a module with merge_intervals.",
                 "domain_and_constraints": [
                     "Input values are closed integer intervals.",
@@ -9539,7 +9455,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 ),
             )
 
-            findings = agent._analysis_structural_findings({
+            findings = agent.discovery.analysis_structural_findings({
                 "problem_restatement": "Build a module with merge_intervals.",
                 "domain_and_constraints": [
                     "Input values are closed integer intervals with unspecified representation.",
@@ -9579,7 +9495,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             workspace = root / "workspace"
             agent = load_test_agent(root, workspace)
 
-            findings = agent._analysis_structural_findings({
+            findings = agent.discovery.analysis_structural_findings({
                 "problem_restatement": "Create a JSON normalizer.",
                 "possible_solution_paths": [
                     {
@@ -9615,7 +9531,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             workspace = root / "workspace"
             agent = load_test_agent(root, workspace)
 
-            findings = agent._analysis_structural_findings({
+            findings = agent.discovery.analysis_structural_findings({
                 "problem_restatement": "Do the requested work.",
                 "possible_solution_paths": [
                     {"id": "A", "description": "Direct path"},
@@ -9647,9 +9563,9 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent = load_test_agent(root, workspace, feedback_responses=[json.dumps(retry_review)])
             agent.initialize()
 
-            review = agent._approach_review_phase(1, [], {"status": "resolved", "iterations": []})
+            review = agent.completion.approach_review_phase(1, [], {"status": "resolved", "iterations": []})
 
-            self.assertTrue(agent._approach_review_requests_retry(review))
+            self.assertTrue(agent.completion.approach_review_requests_retry(review))
             self.assertEqual(review["recommended_next_approach"], "Watch the log again from the last checkpoint.")
             self.assertEqual(agent.feedback_client.calls[0]["reasoning_budget_tokens"], 384)
             self.assertTrue(agent.feedback_client.calls[0]["request_label"].endswith("/critical"))
@@ -9681,7 +9597,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             )
             agent.initialize()
 
-            review = agent._approach_review_phase(
+            review = agent.completion.approach_review_phase(
                 1,
                 [{"step_id": "S1", "status": "resolved", "attempts": []}],
                 {
@@ -9750,7 +9666,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "resolution": {"status": "skipped_with_note", "note": "Bounded retries exhausted for requirements."},
             }
 
-            review = agent._approach_review_phase(
+            review = agent.completion.approach_review_phase(
                 1,
                 [{"step_id": "requirements_phase", "status": "cannot_resolve", "phase_result": phase_result}],
                 {"status": "cannot_resolve", "iterations": []},
@@ -9758,7 +9674,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
 
             self.assertEqual(review["status"], "try_another_approach")
             self.assertEqual(review["decision"], "retry_with_new_approach")
-            self.assertTrue(agent._approach_review_requests_retry(review))
+            self.assertTrue(agent.completion.approach_review_requests_retry(review))
             self.assertIn("failed workflow", review["summary"])
             self.assertIn("failed requirements evidence", review["recommended_next_approach"])
             self.assertEqual(len(agent.feedback_client.calls), 2)
@@ -9781,7 +9697,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             )
             agent.initialize()
 
-            review = agent._approach_review_phase(
+            review = agent.completion.approach_review_phase(
                 1,
                 [{"step_id": "S1", "status": "cannot_resolve", "attempts": []}],
                 {"status": "cannot_resolve", "iterations": []},
@@ -9850,7 +9766,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             workspace = root / "workspace"
             agent = load_test_agent(root, workspace)
 
-            review = agent._normalize_review({
+            review = agent.decisions.normalize_review({
                 "status": "skipped_with_note",
                 "summary": "Skip this gate.",
                 "_harness_finding_scope": "validation_commands",
@@ -9880,13 +9796,13 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 ],
             }]
 
-            review = agent._requirements_review(2, requirements)
+            review = agent.planning.requirements_review(2, requirements)
 
             self.assertEqual(review["status"], "resolved")
             self.assertEqual(review["required_changes"], [])
             agent.requirements = requirements
             agent.plan_steps = normalize_plan_steps(requirements["plan"])
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
             self.assertTrue(findings)
             self.assertIn("validation command", "\n".join(findings))
 
@@ -9912,8 +9828,8 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             }]
             agent.requirements["plan"] = agent.plan_steps
 
-            review = agent._plan_validation_review(2)
-            agent._apply_validation_command_compromise_to_plan(review)
+            review = agent.planning.plan_validation_review(2)
+            agent.planning.apply_validation_command_compromise_to_plan(review)
 
             self.assertEqual(review["status"], "resolved_with_compromise")
             self.assertEqual(agent.plan_steps[0]["validation_commands"], [valid_command])
@@ -9935,7 +9851,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "validation_commands": ["bash -lc 'python3 -c \"print({\"b\": 1})\"'"],
             }]
 
-            review = agent._plan_validation_review(2)
+            review = agent.planning.plan_validation_review(2)
 
             self.assertEqual(review["status"], "needs_plan_change")
             self.assertNotIn("_harness_finding_scope", review)
@@ -10014,7 +9930,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 }
             ]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("First plan step", "\n".join(findings))
 
@@ -10042,7 +9958,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 }
             ]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("First plan step", "\n".join(findings))
 
@@ -10079,7 +9995,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 }
             ]
 
-            agent._implementation_pass(agent.plan_steps[0], 1)
+            agent.implementation.implementation_pass(agent.plan_steps[0], 1)
 
             prompt = "\n".join(message["content"] for message in implementation.calls[0]["messages"])
             self.assertIn("cannot represent an empty directory", prompt)
@@ -10116,7 +10032,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            agent._implementation_pass(agent.plan_steps[0], 2, critical_reasoning=True)
+            agent.implementation.implementation_pass(agent.plan_steps[0], 2, critical_reasoning=True)
 
             prompt = "\n".join(message["content"] for message in implementation.calls[0]["messages"])
             compact_prompt = " ".join(prompt.split())
@@ -10143,7 +10059,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 ],
             }
 
-            directive = agent._next_implementation_directive(review)
+            directive = agent.implementation.next_implementation_directive(review)
 
             self.assertIn("NEXT_IMPLEMENTATION_DIRECTIVE", directive)
             self.assertNotIn("Structural repair rule", directive)
@@ -10179,7 +10095,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "S1 attempt 2 reviewer: validation command returned 1.",
             ]
 
-            workflow_state = agent._workflow_state_for_prompt(agent.plan_steps[0])
+            workflow_state = agent.runbook.workflow_state_for_prompt(agent.plan_steps[0])
 
             self.assertIn("Active repair findings:", workflow_state)
             self.assertIn("remove unrequested scope expansion", workflow_state)
@@ -10220,10 +10136,10 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             }
 
             self.assertEqual(
-                agent._repair_progress_signature(first),
-                agent._repair_progress_signature(second),
+                agent.implementation.repair_progress_signature(first),
+                agent.implementation.repair_progress_signature(second),
             )
-            directive = agent._next_implementation_directive(second, repeated_evidence_count=2)
+            directive = agent.implementation.next_implementation_directive(second, repeated_evidence_count=2)
             self.assertIn("REPAIR_PROGRESS_CHECKPOINT", directive)
             self.assertIn("implementation defect, missing evidence, a stale validator or plan", directive)
             self.assertIn("resolution_request", directive)
@@ -10237,8 +10153,8 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 }],
             }
             self.assertNotEqual(
-                agent._repair_progress_signature(first),
-                agent._repair_progress_signature(changed),
+                agent.implementation.repair_progress_signature(first),
+                agent.implementation.repair_progress_signature(changed),
             )
 
     def test_repair_progress_signature_ignores_git_and_runbook_churn(self) -> None:
@@ -10288,8 +10204,8 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             }
 
             self.assertEqual(
-                agent._repair_progress_signature(first),
-                agent._repair_progress_signature(second),
+                agent.implementation.repair_progress_signature(first),
+                agent.implementation.repair_progress_signature(second),
             )
 
     def test_repair_progress_signature_ignores_nondeterministic_verifier_reason(self) -> None:
@@ -10323,8 +10239,8 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             }
 
             self.assertEqual(
-                agent._repair_progress_signature(first),
-                agent._repair_progress_signature(second),
+                agent.implementation.repair_progress_signature(first),
+                agent.implementation.repair_progress_signature(second),
             )
 
     def test_repair_progress_signature_is_independent_from_artifact_changes(self) -> None:
@@ -10364,12 +10280,12 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             }
 
             self.assertEqual(
-                agent._repair_progress_signature(first),
-                agent._repair_progress_signature(second),
+                agent.implementation.repair_progress_signature(first),
+                agent.implementation.repair_progress_signature(second),
             )
             self.assertNotEqual(
-                agent._repair_artifact_signature(first),
-                agent._repair_artifact_signature(second),
+                agent.implementation.repair_artifact_signature(first),
+                agent.implementation.repair_artifact_signature(second),
             )
 
     def test_repair_progress_signature_is_empty_without_observable_validation_evidence(self) -> None:
@@ -10390,8 +10306,8 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 },
             }
 
-            self.assertEqual(agent._repair_progress_signature(review), "")
-            self.assertTrue(agent._repair_artifact_signature(review))
+            self.assertEqual(agent.implementation.repair_progress_signature(review), "")
+            self.assertTrue(agent.implementation.repair_artifact_signature(review))
 
     def test_artifact_progress_checkpoint_survives_validator_churn(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -10425,14 +10341,14 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             }
 
             self.assertNotEqual(
-                agent._repair_progress_signature(first),
-                agent._repair_progress_signature(second),
+                agent.implementation.repair_progress_signature(first),
+                agent.implementation.repair_progress_signature(second),
             )
             self.assertEqual(
-                agent._repair_artifact_signature(first),
-                agent._repair_artifact_signature(second),
+                agent.implementation.repair_artifact_signature(first),
+                agent.implementation.repair_artifact_signature(second),
             )
-            directive = agent._next_implementation_directive(second, repeated_artifact_count=2)
+            directive = agent.implementation.next_implementation_directive(second, repeated_artifact_count=2)
             self.assertIn("ARTIFACT_PROGRESS_CHECKPOINT", directive)
             self.assertIn("validator, evidence method, plan, assumption, or environment", directive)
             self.assertIn("do not edit a correct artifact", directive)
@@ -10462,7 +10378,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             write_plan_doc(workspace, agent.requirements, agent.plan_steps, [])
             (workspace / "ok.txt").write_text("pass\n", encoding="utf-8")
 
-            review = agent._step_review_pass(
+            review = agent.step_review.step_review_pass(
                 step,
                 1,
                 {"written": ["ok.txt"], "commands": [], "raw": {"test_evidence": ["ok.txt validation"]}},
@@ -10519,7 +10435,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent.plan_steps = [step]
             run_calls: list[dict[str, Any]] = []
 
-            agent._step_feedback_tool_evidence = types.MethodType(
+            agent.validation.step_feedback_tool_evidence = types.MethodType(
                 lambda self, current, implementation=None: {
                     "kind": "step_validation",
                     "step_id": current["id"],
@@ -10551,9 +10467,9 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                     "timed_out": False,
                 }]
 
-            agent._run_verified_commands = types.MethodType(run_verified, agent)
+            agent.tool_review.run_verified_commands = types.MethodType(run_verified, agent)
 
-            review = agent._step_review_pass(
+            review = agent.step_review.step_review_pass(
                 step,
                 1,
                 {"written": [], "commands": [], "raw": {"test_evidence": []}},
@@ -10611,7 +10527,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             }
             agent.requirements = base_requirements("Defective validator recovery")
             agent.plan_steps = [step]
-            agent._step_feedback_tool_evidence = types.MethodType(
+            agent.validation.step_feedback_tool_evidence = types.MethodType(
                 lambda self, current, implementation=None: {
                     "kind": "step_validation",
                     "step_id": current["id"],
@@ -10632,7 +10548,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 },
                 agent,
             )
-            agent._run_verified_commands = types.MethodType(
+            agent.tool_review.run_verified_commands = types.MethodType(
                 lambda self, commands, **_kwargs: [{
                     "command": replacement_command,
                     "returncode": 0,
@@ -10645,7 +10561,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 agent,
             )
 
-            review = agent._step_review_pass(
+            review = agent.step_review.step_review_pass(
                 step,
                 2,
                 {"written": [], "commands": [], "raw": {"test_evidence": []}},
@@ -10668,7 +10584,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent = load_test_agent(root, root / "workspace")
             stale_command = ["python", "stale_check.py"]
             fresh_command = ["python", "fresh_check.py"]
-            findings = agent._project_evidence_findings(
+            findings = agent.evidence.project_evidence_findings(
                 [{
                     "step_id": "S1",
                     "status": "resolved",
@@ -10741,7 +10657,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent.requirements = base_requirements("Bound reviewer validation")
             agent.plan_steps = [step]
             run_calls: list[list[Any]] = []
-            agent._step_feedback_tool_evidence = types.MethodType(
+            agent.validation.step_feedback_tool_evidence = types.MethodType(
                 lambda self, current, implementation=None: {
                     "kind": "step_validation",
                     "step_id": current["id"],
@@ -10754,7 +10670,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 },
                 agent,
             )
-            agent._run_verified_commands = types.MethodType(
+            agent.tool_review.run_verified_commands = types.MethodType(
                 lambda self, commands, **_kwargs: run_calls.append(commands) or [{
                     "command": first_command,
                     "returncode": 0,
@@ -10767,7 +10683,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 agent,
             )
 
-            review = agent._step_review_pass(
+            review = agent.step_review.step_review_pass(
                 step,
                 1,
                 {"written": [], "commands": [], "raw": {"test_evidence": []}},
@@ -10827,7 +10743,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 }],
             }]
 
-            compact = agent._compact_step_results_for_prompt(step_results)
+            compact = agent.context.compact_step_results_for_prompt(step_results)
 
             self.assertNotIn("test_evidence", compact[0])
             self.assertEqual(compact[0]["implementation_command_summary"]["blocked"], 1)
@@ -10887,7 +10803,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 ],
             }]
 
-            compact = agent._compact_step_results_for_prompt(step_results)
+            compact = agent.context.compact_step_results_for_prompt(step_results)
 
             self.assertEqual(compact[0]["implementation_evidence_attempt"], 1)
             self.assertEqual(
@@ -10919,7 +10835,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent.plan_steps = [step]
             write_plan_doc(workspace, agent.requirements, agent.plan_steps, [])
 
-            review = agent._step_review_pass(
+            review = agent.step_review.step_review_pass(
                 step,
                 1,
                 {"written": [], "commands": [], "raw": {"test_evidence": []}},
@@ -10960,7 +10876,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "stderr": "usage: cli.py --count COUNT\ncli.py: error: invalid int value: 'abc'\n",
             }
 
-            findings = agent._evidence_findings(
+            findings = agent.evidence.evidence_findings(
                 step,
                 {"written": ["cli.py"], "commands": [result], "raw": {"test_evidence": ["bad input checked"]}},
                 {
@@ -10996,7 +10912,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             write_plan_doc(workspace, agent.requirements, agent.plan_steps, [])
             (workspace / "cli.py").write_text("print('placeholder')\n", encoding="utf-8")
 
-            review = agent._step_review_pass(
+            review = agent.step_review.step_review_pass(
                 step,
                 1,
                 {"written": ["cli.py"], "commands": [], "raw": {"test_evidence": ["negative path checked"]}},
@@ -11037,7 +10953,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("filtering it out with `grep -v`", "\n".join(findings))
 
@@ -11064,7 +10980,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("mask an expected failure", "\n".join(findings))
 
@@ -11089,7 +11005,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             text = "\n".join(findings)
             self.assertNotIn("validation_commands only show success-path evidence", text)
@@ -11115,7 +11031,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("negative-path behavior", "\n".join(findings))
 
@@ -11143,7 +11059,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             text = "\n".join(findings)
             self.assertNotIn("missing argument", text)
@@ -11178,7 +11094,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             text = "\n".join(findings)
             self.assertNotIn("negative-path behavior", text)
@@ -11219,7 +11135,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             text = "\n".join(findings)
             self.assertNotIn("negative-path behavior", text)
@@ -11266,7 +11182,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             text = "\n".join(findings)
             self.assertNotIn("negative-path behavior", text)
@@ -11305,7 +11221,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             text = "\n".join(findings)
             self.assertNotIn("negative-path behavior", text)
@@ -11331,7 +11247,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("validation_commands only show success-path evidence", "\n".join(findings))
 
@@ -11359,7 +11275,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("validation_commands only show success-path evidence", "\n".join(findings))
 
@@ -11386,7 +11302,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             text = "\n".join(findings)
             self.assertNotIn("empty input", text)
@@ -11420,7 +11336,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("multiple distinct failure modes", "\n".join(findings))
 
@@ -11469,7 +11385,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             text = "\n".join(findings)
             self.assertNotIn("incorrect count", text)
@@ -11500,7 +11416,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             text = "\n".join(findings)
             self.assertNotIn("multiple distinct failure modes", text)
@@ -11528,7 +11444,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("public failure-injection/test switches", "\n".join(findings))
 
@@ -11558,7 +11474,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("test_slugify.py", "\n".join(findings))
 
@@ -11587,7 +11503,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("test_palindrome.py", "\n".join(findings))
 
@@ -11614,7 +11530,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("validation_commands only show success-path evidence", "\n".join(findings))
 
@@ -11652,7 +11568,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("expected failure path", "\n".join(findings))
 
@@ -11705,7 +11621,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 }],
             }]
 
-            evidence = agent._final_feedback_tool_evidence(step_results)
+            evidence = agent.validation.final_feedback_tool_evidence(step_results)
             validation = evidence["step_validations"][0]
 
             self.assertEqual(validation["accepted_validation_commands_run"], [])
@@ -11757,7 +11673,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             text = "\n".join(findings)
             self.assertNotIn("workspace source path `huge_output.py`", text)
@@ -11809,7 +11725,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             text = "\n".join(findings)
             self.assertNotIn("multiple distinct failure modes", text)
@@ -11851,7 +11767,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             text = "\n".join(findings)
             self.assertNotIn("incorrect count", text)
@@ -11881,7 +11797,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             text = "\n".join(findings)
             self.assertNotIn("after a validation assertion", text)
@@ -11909,7 +11825,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("workspace path `0`", "\n".join(findings))
             self.assertNotIn("unrequested project artifact", "\n".join(findings))
@@ -11948,7 +11864,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             text = "\n".join(findings)
             self.assertNotIn("workspace path `test.log`", text)
@@ -11986,7 +11902,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("stale workspace state", "\n".join(findings))
 
@@ -12019,7 +11935,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             root = Path(tmp)
             agent = load_test_agent(root, root / "workspace")
 
-            checks = agent._plan_validation_prompt_checks()
+            checks = agent.planning.plan_validation_prompt_checks()
 
             self.assertIn(
                 "validation is observational and leaves no persistent byproducts",
@@ -12053,7 +11969,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            review = agent._plan_validation_review(1)
+            review = agent.planning.plan_validation_review(1)
 
             self.assertEqual(review["status"], "resolved")
             prompt = agent.feedback_client.calls[-1]["messages"][-1]["content"]
@@ -12152,7 +12068,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 ],
             )
 
-            agent._analysis_review(1, {
+            agent.discovery.analysis_review(1, {
                 "problem_restatement": "Build a small checked artifact.",
                 "initial_source_check": {
                     "sources_checked": ["none"],
@@ -12175,7 +12091,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                     "remaining_unknowns": [],
                 },
             })
-            agent._tool_call_verification_phase(
+            agent.tool_review.tool_call_verification_phase(
                 [["python3", "-m", "unittest", "test_wait_for_file.py"]],
                 source="implementation",
                 context={"step": {"id": "S1", "title": "Run tests", "status": "pending"}},
@@ -12209,7 +12125,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             root = Path(tmp)
             agent = load_test_agent(root, root / "workspace")
 
-            guidance = " ".join(agent._harness_state_file_guidance().split())
+            guidance = " ".join(agent.runbook.harness_state_file_guidance().split())
 
             self.assertIn("explicitly names one as a project deliverable", guidance)
             self.assertIn("requirements or plan resolution", guidance)
@@ -12236,12 +12152,12 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent = load_test_agent(root, root / "workspace")
             agent.requirements = base_requirements("Structured summary")
 
-            payload = agent._requirements_summary_payload()
+            payload = agent.context.requirements_summary_payload()
 
             self.assertIsInstance(payload, dict)
             self.assertEqual(payload["final_state"]["required_project_paths"], [])
             self.assertNotIn("planning_confirmation", payload)
-            self.assertIn("planning_confirmation", json.loads(agent._requirements_summary_for_prompt()))
+            self.assertIn("planning_confirmation", json.loads(agent.context.requirements_summary_for_prompt()))
 
     def test_tool_verifier_contract_separates_safety_from_step_coverage(self) -> None:
         self.assertIn("Judge the submitted call, not whole-step completion", TOOL_CALL_VERIFICATION_CONTRACT)
@@ -12255,12 +12171,12 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent = load_test_agent(root, workspace)
             agent.initialize()
 
-            agent._tool_call_verification_phase(
+            agent.tool_review.tool_call_verification_phase(
                 [["python", "-m", "unittest"]],
                 source="implementation",
                 context={"purpose": "run a bounded read-only test command"},
             )
-            agent._tool_call_verification_phase(
+            agent.tool_review.tool_call_verification_phase(
                 [["bash", "-lc", "test -f result.txt && cp result.txt checked.txt"]],
                 source="implementation",
                 context={"purpose": "check and copy a generated artifact"},
@@ -12277,7 +12193,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent = load_test_agent(root, root / "workspace")
             agent.initialize()
 
-            agent._tool_call_verification_phase(
+            agent.tool_review.tool_call_verification_phase(
                 [["bash", "-lc", "run-check; printf 'reported=%s\\n' \"$?\""]],
                 source="implementation",
                 context={"purpose": "validate shell control flow"},
@@ -12325,7 +12241,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             )
             agent.initialize()
 
-            review = agent._tool_call_verification_phase(
+            review = agent.tool_review.tool_call_verification_phase(
                 [["python", "-m", "unittest"]],
                 source="implementation",
                 context={"purpose": "run tests"},
@@ -12369,30 +12285,18 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assertIn("pytest_result.returncode != 5", post_validation)
             self.assertIn("'unittest', 'discover', '-v'", post_validation)
 
-    def test_publication_40_suite_extends_the_frozen_30_task_suite(self) -> None:
+    def test_publication_suite_covers_exactly_the_current_corpus(self) -> None:
         tasks = run_benchmarks.load_tasks(Path("benchmarks/tasks.json"))
         task_by_id = {task["id"]: task for task in tasks}
-        publication_30 = run_benchmarks.load_suite_ids(
-            Path("benchmarks/suites.json"),
-            "publication-30",
-        )
         publication_40 = run_benchmarks.load_suite_ids(
-            Path("benchmarks/suites.json"),
-            "publication-40",
+            Path("benchmarks/suites.json"), "publication-40"
         )
-        calibration = set(run_benchmarks.load_suite_ids(
-            Path("benchmarks/suites.json"),
-            "development-watch-5",
-        ))
         hard_task_ids = [f"hard-{index:03d}-" for index in range(1, 11)]
-        extension = publication_40[len(publication_30):]
-
-        self.assertEqual(len(tasks), 54)
-        self.assertEqual(len(task_by_id), len(tasks))
-        self.assertEqual(publication_40[:len(publication_30)], publication_30)
+        extension = publication_40[-10:]
+        self.assertEqual(len(tasks), 40)
         self.assertEqual(len(publication_40), 40)
-        self.assertEqual(len(set(publication_40)), 40)
-        self.assertTrue(set(publication_40).isdisjoint(calibration))
+        self.assertEqual(set(publication_40), set(task_by_id))
+        self.assertEqual(sum(t["grading"] == "manual" for t in tasks), 6)
         self.assertEqual(len(extension), 10)
         self.assertTrue(all(
             any(task_id.startswith(prefix) for prefix in hard_task_ids)
@@ -12436,7 +12340,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("stale workspace state", "\n".join(findings))
 
@@ -12476,7 +12380,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             text = "\n".join(findings)
             self.assertNotIn("stateful workflow", text)
@@ -12489,7 +12393,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             workspace = root / "workspace"
             agent = load_test_agent(root, workspace)
 
-            findings = agent._deterministic_tool_call_findings([[
+            findings = agent.command_checks.deterministic_tool_call_findings([[
                 "bash",
                 "-lc",
                 "python -c \"val = open('ANSWER.txt').read().strip(); assert val.isdigit() and int(val) > 0\"",
@@ -12506,7 +12410,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             workspace = root / "workspace"
             agent = load_test_agent(root, workspace)
 
-            findings = agent._deterministic_tool_call_findings([[
+            findings = agent.command_checks.deterministic_tool_call_findings([[
                 "python",
                 "-c",
                 (
@@ -12556,7 +12460,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "validation_commands": [command],
             }
 
-            results = agent._run_verified_commands(
+            results = agent.tool_review.run_verified_commands(
                 [command],
                 source="implementation",
                 context={"step": step, "purpose": "current step validation"},
@@ -12608,7 +12512,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "validation_commands": [command],
             }
 
-            results = agent._run_verified_commands(
+            results = agent.tool_review.run_verified_commands(
                 [command],
                 source="implementation",
                 context={"step": step, "purpose": "current step validation"},
@@ -12657,7 +12561,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "validation_commands": [command],
             }
 
-            results = agent._run_verified_commands(
+            results = agent.tool_review.run_verified_commands(
                 [command],
                 source="implementation",
                 context={"step": step, "purpose": "current step validation"},
@@ -12695,7 +12599,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 ],
             }
 
-            findings = agent._deterministic_tool_call_findings(
+            findings = agent.command_checks.deterministic_tool_call_findings(
                 [{
                     "cmd": [
                         "bash",
@@ -12737,14 +12641,14 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 ],
             )
             agent.initialize()
-            agent._deterministic_tool_call_findings = lambda *_args, **_kwargs: [{
+            agent.command_checks.deterministic_tool_call_findings = lambda *_args, **_kwargs: [{
                 "index": 0,
                 "risk_level": "high",
                 "reason": "Validator may wait on a subprocess output stream.",
                 "enforcement": "advisory",
             }]
 
-            review = agent._tool_call_verification_phase(
+            review = agent.tool_review.tool_call_verification_phase(
                 [["python", "validate.py"]],
                 source="implementation",
                 context={"purpose": "bounded validation"},
@@ -12775,7 +12679,7 @@ assert "ok" in stdout
             )
             agent = load_test_agent(root, workspace)
 
-            findings = agent._deterministic_tool_call_findings([["python", "validate.py"]])
+            findings = agent.command_checks.deterministic_tool_call_findings([["python", "validate.py"]])
 
             reasons = "\n".join(str(item.get("reason", "")) for item in findings)
             self.assertNotIn("blocking `stdout.readline()`", reasons)
@@ -12803,7 +12707,7 @@ assert "ok" in stdout
                 "status": "pending",
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertFalse(any("Node/npm" in item for item in findings))
 
@@ -12842,7 +12746,7 @@ assert "ok" in stdout
                 },
             ]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertFalse(any("default agent Docker image provides" in item for item in findings))
 
@@ -12875,7 +12779,7 @@ assert "ok" in stdout
                 },
             }
 
-            compact = agent._compact_review_for_transcript(review)
+            compact = agent.context.compact_review_for_transcript(review)
             encoded = json.dumps(compact)
 
             self.assertNotIn("feedback_tool_evidence", compact)
@@ -12895,8 +12799,8 @@ assert "ok" in stdout
                 "deterministic_evidence_findings": ["e" * 10_000 for _index in range(20)],
             }
 
-            transcript = agent._compact_review_for_transcript(review)
-            correction = agent._compact_review_for_correction(review)
+            transcript = agent.context.compact_review_for_transcript(review)
+            correction = agent.context.compact_review_for_correction(review)
 
             self.assertLessEqual(
                 len(json.dumps(transcript, ensure_ascii=False)),
@@ -12933,7 +12837,7 @@ assert "ok" in stdout
                 },
             }
 
-            compact = agent._compact_review_for_correction(review)
+            compact = agent.context.compact_review_for_correction(review)
             encoded = json.dumps(compact)
 
             self.assertEqual(compact["required_changes"], ["Fix A", "Fix B"])
@@ -12958,7 +12862,7 @@ assert "ok" in stdout
                 "compromise_note": "The retry budget was used.",
             }
 
-            review = agent._enforce_evidence_policy(
+            review = agent.evidence.enforce_evidence_policy(
                 accepted,
                 ["Reviewer-owned validation returned 1 instead of 0."],
                 "compromise",
@@ -12996,7 +12900,7 @@ assert "ok" in stdout
             write_plan_doc(workspace, agent.requirements, agent.plan_steps, [])
             (workspace / "answer.txt").write_text("42\n", encoding="utf-8")
 
-            agent._final_project_review(
+            agent.completion.final_project_review(
                 1,
                 [{"step_id": "T1", "status": "resolved", "attempts": [{"implementation": {"commands": []}}]}],
             )
@@ -13027,7 +12931,7 @@ assert "ok" in stdout
             workspace = root / "workspace"
             agent = load_test_agent(root, workspace)
 
-            payload = agent._extract_phase_json(
+            payload = agent.response_repair.extract_phase_json(
                 json.dumps({
                     "status": "resolved",
                     "needs_rework": False,
@@ -13048,7 +12952,7 @@ assert "ok" in stdout
         }
 
         self.assertEqual(
-            FeedbackLoopAgent._phase_contract_issue(payload, "FINAL_PROJECT_REVIEW_PHASE"),
+            ResponseContracts.phase_contract_issue(payload, "FINAL_PROJECT_REVIEW_PHASE"),
             "",
         )
 
@@ -13061,7 +12965,7 @@ assert "ok" in stdout
 
         self.assertIn(
             "must be empty",
-            FeedbackLoopAgent._phase_contract_issue(payload, "FINAL_PROJECT_REVIEW_PHASE"),
+            ResponseContracts.phase_contract_issue(payload, "FINAL_PROJECT_REVIEW_PHASE"),
         )
 
     def test_reviewer_validation_commands_use_the_existing_argv_protocol(self) -> None:
@@ -13072,7 +12976,7 @@ assert "ok" in stdout
             "validation_commands": ["python validate.py"],
         }
 
-        issue = FeedbackLoopAgent._phase_contract_issue(payload, "STEP_REVIEW_PHASE")
+        issue = ResponseContracts.phase_contract_issue(payload, "STEP_REVIEW_PHASE")
 
         self.assertIn("non-list, non-object item", issue)
 
@@ -13080,7 +12984,7 @@ assert "ok" in stdout
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             agent = load_test_agent(root, root / "workspace")
-            payload = agent._extract_phase_json(
+            payload = agent.response_repair.extract_phase_json(
                 json.dumps({
                     "status": "needs_rework",
                     "summary": "A concrete gap remains.",
@@ -13092,13 +12996,13 @@ assert "ok" in stdout
                 phase="STEP_REVIEW_PHASE",
             )
 
-            self.assertEqual(agent._status(payload), "needs_rework")
+            self.assertEqual(agent.decisions.status(payload), "needs_rework")
             self.assertNotIn("review_protocol_error", payload)
             self.assertNotIn("status_provenance", payload)
             self.assertNotIn("_harness_effective_review", payload)
 
     def test_lifecycle_model_cannot_supply_harness_status(self) -> None:
-        normalized = FeedbackLoopAgent._normalize_phase_protocol(
+        normalized = ResponseContracts.normalize_phase_protocol(
             {
                 "decision": "valid",
                 "status": HARNESS_PROTOCOL_ERROR_STATUS,
@@ -13119,13 +13023,13 @@ assert "ok" in stdout
                 "id": "S1",
                 "validation_commands": [["test", "-f", "answer.txt"]],
             }]
-            self.assertFalse(agent._plan_needs_lifecycle_review())
+            self.assertFalse(agent.planning.plan_needs_lifecycle_review())
 
             agent.plan_steps.append({
                 "id": "S2",
                 "validation_commands": [["python3", "-m", "pytest"]],
             })
-            self.assertTrue(agent._plan_needs_lifecycle_review())
+            self.assertTrue(agent.planning.plan_needs_lifecycle_review())
 
     def test_plan_validation_lifecycle_recheck_is_separate_and_model_owned(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -13161,7 +13065,7 @@ assert "ok" in stdout
                 "required_changes": [],
             }
 
-            result = agent._confirm_plan_validation_lifecycle(initial, prompt=prompt)
+            result = agent.planning.confirm_plan_validation_lifecycle(initial, prompt=prompt)
 
             self.assertEqual(result["status"], "needs_plan_change")
             self.assertTrue(result["_harness_effective_review"])
@@ -13207,7 +13111,7 @@ assert "ok" in stdout
                 "required_changes": [],
             }
 
-            result = agent._confirm_plan_validation_lifecycle(initial, prompt=prompt)
+            result = agent.planning.confirm_plan_validation_lifecycle(initial, prompt=prompt)
 
             self.assertEqual(result, initial)
             self.assertEqual(len(agent.feedback_client.calls), 1)
@@ -13241,7 +13145,7 @@ assert "ok" in stdout
                 "expected_json": {},
             }
 
-            result = agent._confirm_plan_validation_lifecycle(initial, prompt=prompt)
+            result = agent.planning.confirm_plan_validation_lifecycle(initial, prompt=prompt)
 
             self.assertEqual(result["status"], HARNESS_PROTOCOL_ERROR_STATUS)
             self.assertFalse(result["needs_rework"])
@@ -13265,7 +13169,7 @@ assert "ok" in stdout
 
         self.assertIn(
             "must be empty",
-            FeedbackLoopAgent._phase_contract_issue(
+            ResponseContracts.phase_contract_issue(
                 payload,
                 "PLAN_VALIDATION_LIFECYCLE_PHASE",
             ),
@@ -13295,7 +13199,7 @@ assert "ok" in stdout
                 "FEEDBACK_AGENT_RESPONSE:\n" + json.dumps(rejected),
             )
 
-            review = agent._extract_json_or_retry(
+            review = agent.response_repair.extract_json_or_retry(
                 json.dumps(rejected),
                 phase="FINAL_PROJECT_REVIEW_PHASE",
                 feedback=True,
@@ -13333,7 +13237,7 @@ assert "ok" in stdout
             write_plan_doc(workspace, agent.requirements, agent.plan_steps, [])
             (workspace / "answer.txt").write_text("42\n", encoding="utf-8")
 
-            agent._step_review_pass(
+            agent.step_review.step_review_pass(
                 step,
                 1,
                 {
@@ -13371,7 +13275,7 @@ assert "ok" in stdout
             agent.plan_steps = [step]
             write_plan_doc(workspace, agent.requirements, agent.plan_steps, [])
 
-            agent._step_review_pass(
+            agent.step_review.step_review_pass(
                 step,
                 2,
                 {
@@ -13409,11 +13313,11 @@ assert "ok" in stdout
                 agent.conversation,
                 agent.config,
                 feedback,
-                pinned_context=agent._workflow_memory_snapshot(),
+                pinned_context=agent.runbook.workflow_memory_snapshot(),
                 force=True,
             )
 
-            agent._feedback_chat_with_compact_context(
+            agent.model_turns.feedback_chat_with_compact_context(
                 "STEP_REVIEW_PHASE\n{}",
                 context_note="Use bounded current evidence.",
             )
@@ -13449,7 +13353,7 @@ assert "ok" in stdout
             ]
             agent.active_repair_findings.append("newest finding: validator inspected the wrong artifact")
 
-            snapshot = agent._workflow_memory_snapshot()
+            snapshot = agent.runbook.workflow_memory_snapshot()
 
             self.assertIn("HIGH-PIVOTAL CURRENT STATE", snapshot)
             self.assertIn("MEDIUM-CONTRIBUTORY MEMORY", snapshot)
@@ -13479,7 +13383,7 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            review = agent._extract_json_or_retry(
+            review = agent.response_repair.extract_json_or_retry(
                 "not valid json",
                 phase="STEP_REVIEW_PHASE",
                 contract='{"status":"resolved|needs_rework","required_changes":["specific change"]}',
@@ -13517,7 +13421,7 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            review = agent._extract_json_or_retry(
+            review = agent.response_repair.extract_json_or_retry(
                 json.dumps({
                     "status": "resolved",
                     "summary": "Looks good but omitted required final evidence fields.",
@@ -13547,7 +13451,7 @@ assert "ok" in stdout
             agent = load_test_agent(root, workspace, feedback_responses=[])
             agent.initialize()
 
-            review = agent._normalize_review(agent._extract_json_or_retry(
+            review = agent.decisions.normalize_review(agent.response_repair.extract_json_or_retry(
                 json.dumps({
                     "status": "resolved",
                     "summary": "Final evidence satisfies the request.",
@@ -13576,7 +13480,7 @@ assert "ok" in stdout
             agent = load_test_agent(root, workspace, feedback_responses=[])
             agent.initialize()
 
-            review = agent._normalize_review(agent._extract_json_or_retry(
+            review = agent.decisions.normalize_review(agent.response_repair.extract_json_or_retry(
                 json.dumps({
                     "status": "resolved",
                     "needs_rework": False,
@@ -13611,7 +13515,7 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            review = agent._extract_json_or_retry(
+            review = agent.response_repair.extract_json_or_retry(
                 "not valid json",
                 phase="STEP_REVIEW_PHASE",
                 contract='{"status":"resolved|needs_rework|cannot_resolve","summary":"review summary","required_changes":["specific change"]}',
@@ -13652,7 +13556,7 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            review = agent._extract_json_or_retry(
+            review = agent.response_repair.extract_json_or_retry(
                 "not valid json",
                 phase="STEP_REVIEW_PHASE",
                 contract=(
@@ -13696,7 +13600,7 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            payload = agent._extract_json_or_retry(
+            payload = agent.response_repair.extract_json_or_retry(
                 "not valid json",
                 phase="IMPLEMENT_PLAN_STEP_PHASE",
                 contract=IMPLEMENTATION_CONTRACT,
@@ -13730,7 +13634,7 @@ assert "ok" in stdout
                 "status": "resolved",
             }]
             write_plan_doc(workspace, agent.requirements, agent.plan_steps, [])
-            agent._git_commit_final_review = lambda: {"enabled": False, "committed": False}
+            agent.runbook.git_commit_final_review = lambda: {"enabled": False, "committed": False}
             protocol_failure_review = {
                 "status": "cannot_resolve",
                 "needs_rework": True,
@@ -13756,9 +13660,9 @@ assert "ok" in stdout
                     }],
                 },
             }
-            agent._final_project_review = lambda _attempt, _step_results: protocol_failure_review
+            agent.completion.final_project_review = lambda _attempt, _step_results: protocol_failure_review
 
-            result = agent._final_review_phase([
+            result = agent.completion.final_review_phase([
                 {"step_id": "S1", "status": "resolved", "attempts": []}
             ])
 
@@ -13789,7 +13693,7 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            review = agent._extract_json_or_retry(
+            review = agent.response_repair.extract_json_or_retry(
                 "<think>Manual scratch says wrong total 1782, but this is not JSON.</think>",
                 phase="FINAL_PROJECT_REVIEW_PHASE",
                 contract=(
@@ -13831,7 +13735,7 @@ assert "ok" in stdout
             })
             agent.conversation.append("user", "FEEDBACK_AGENT_RESPONSE:\n" + echoed)
 
-            review = agent._extract_json_or_retry(
+            review = agent.response_repair.extract_json_or_retry(
                 echoed,
                 phase="REQUIREMENTS_REVIEW_PHASE",
                 contract='{"status":"resolved","summary":"review summary","required_changes":[]}',
@@ -13855,7 +13759,7 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            review = agent._extract_json_or_retry(
+            review = agent.response_repair.extract_json_or_retry(
                 json.dumps({
                     "status": "resolved",
                     "needs_rework": False,
@@ -13891,7 +13795,7 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            review = agent._extract_json_or_retry(
+            review = agent.response_repair.extract_json_or_retry(
                 "<think>The plan is feasible, clear, and verifiable. I'll accept.</think>",
                 phase="PLAN_VALIDATION_PHASE",
                 contract='{"status":"resolved|needs_plan_change","required_changes":["specific change"]}',
@@ -13920,7 +13824,7 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            review = agent._extract_json_or_retry(
+            review = agent.response_repair.extract_json_or_retry(
                 "not json",
                 phase="FINAL_PROJECT_REVIEW_PHASE",
                 contract=(
@@ -13948,7 +13852,7 @@ assert "ok" in stdout
             agent = load_test_agent(root, workspace, feedback_responses=[json.dumps(repair)])
             agent.initialize()
 
-            review = agent._extract_json_or_retry(
+            review = agent.response_repair.extract_json_or_retry(
                 '{"status":"resolved","summary":"The plan is acceptable."}',
                 phase="PLAN_VALIDATION_PHASE",
                 contract=(
@@ -13970,7 +13874,7 @@ assert "ok" in stdout
             agent = load_test_agent(root, workspace, feedback_responses=[])
             agent.initialize()
 
-            review = agent._extract_json_or_retry(
+            review = agent.response_repair.extract_json_or_retry(
                 json.dumps({
                     "status": "resolved",
                     "summary": "The plan is feasible, clear, and verifiable.",
@@ -13994,7 +13898,7 @@ assert "ok" in stdout
             agent = load_test_agent(root, workspace, feedback_responses=[])
             agent.initialize()
 
-            review = agent._extract_json_or_retry(
+            review = agent.response_repair.extract_json_or_retry(
                 "<think>The project is complete and meets all requirements. The implementation is solid.</think>",
                 phase="FINAL_PROJECT_REVIEW_PHASE",
                 contract='{"status":"resolved|needs_rework","required_changes":["specific change"]}',
@@ -14018,7 +13922,7 @@ assert "ok" in stdout
                 "All steps resolved.</think>\n"
                 + "Candidate cross-check note. " * 400
             )
-            review = agent._extract_json_or_retry(
+            review = agent.response_repair.extract_json_or_retry(
                 raw,
                 phase="FINAL_PROJECT_REVIEW_PHASE",
                 contract='{"status":"resolved|needs_rework","required_changes":["specific change"]}',
@@ -14046,7 +13950,7 @@ assert "ok" in stdout
                 '```'
             )
 
-            review = agent._extract_json_or_retry(
+            review = agent.response_repair.extract_json_or_retry(
                 raw,
                 phase="STEP_REVIEW_PHASE",
                 contract='{"status":"resolved|needs_rework","required_changes":["specific change"]}',
@@ -14077,7 +13981,7 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            review = agent._extract_json_or_retry(
+            review = agent.response_repair.extract_json_or_retry(
                 '{"status":"resolved"}',
                 phase="FINAL_PROJECT_REVIEW_PHASE",
                 contract=(
@@ -14113,7 +14017,7 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            review = agent._extract_json_or_retry(
+            review = agent.response_repair.extract_json_or_retry(
                 '{"status":"resolved"}',
                 phase="PROBLEM_ANALYSIS_REVIEW_PHASE",
                 contract=ANALYSIS_REVIEW_CONTRACT,
@@ -14145,7 +14049,7 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            payload = agent._extract_json_or_retry(
+            payload = agent.response_repair.extract_json_or_retry(
                 json.dumps({
                     "status": "resolved",
                     "summary": "Review accepted with enough evidence.",
@@ -14154,7 +14058,7 @@ assert "ok" in stdout
                 contract='{"status":"resolved|needs_rework","summary":"review summary","required_changes":["specific change"]}',
                 feedback=True,
             )
-            review = agent._normalize_review(payload)
+            review = agent.decisions.normalize_review(payload)
 
             self.assertEqual(review["status"], "resolved")
             self.assertEqual(review["summary"], "Review accepted with enough evidence.")
@@ -14179,7 +14083,7 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            review = agent._extract_json_or_retry(
+            review = agent.response_repair.extract_json_or_retry(
                 json.dumps({
                     "status": "probably_ok",
                     "summary": "Looks fine.",
@@ -14214,7 +14118,7 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            review = agent._extract_json_or_retry(
+            review = agent.response_repair.extract_json_or_retry(
                 json.dumps({
                     "status": "wait",
                     "decision": "wait",
@@ -14256,7 +14160,7 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            review = agent._extract_json_or_retry(
+            review = agent.response_repair.extract_json_or_retry(
                 json.dumps({
                     "status": "continue",
                     "decision": "continue",
@@ -14300,7 +14204,7 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            review = agent._extract_json_or_retry(
+            review = agent.response_repair.extract_json_or_retry(
                 json.dumps({
                     "status": "approved",
                     "summary": "Safe enough.",
@@ -14343,7 +14247,7 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            review = agent._tool_call_verification_phase(
+            review = agent.tool_review.tool_call_verification_phase(
                 [["python", "-c", "print('ok')"]],
                 source="implementation",
                 context={"purpose": "validate command protocol repair"},
@@ -14382,7 +14286,7 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            review = agent._tool_call_verification_phase(
+            review = agent.tool_review.tool_call_verification_phase(
                 [["python", "-c", "print('ok')"]],
                 source="implementation",
                 context={"purpose": "verify exact response fields"},
@@ -14421,7 +14325,7 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            review = agent._tool_call_verification_phase(
+            review = agent.tool_review.tool_call_verification_phase(
                 [["python", "-c", "print('one')"], ["python", "-c", "print('two')"]],
                 source="implementation",
                 context={"purpose": "verify complete current decisions"},
@@ -14459,7 +14363,7 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            review = agent._tool_call_verification_phase(
+            review = agent.tool_review.tool_call_verification_phase(
                 [["python", "-c", "print('one')"], ["python", "-c", "print('two')"]],
                 source="implementation",
                 context={"purpose": "verify retry cardinality"},
@@ -14540,7 +14444,7 @@ assert "ok" in stdout
                 }
             ]
 
-            review = agent._tool_call_verification_phase(
+            review = agent.tool_review.tool_call_verification_phase(
                 [current_command],
                 source="implementation",
                 context={"step": agent.plan_steps[0], "purpose": "validate watcher"},
@@ -14581,7 +14485,7 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            review = agent._extract_json_or_retry(
+            review = agent.response_repair.extract_json_or_retry(
                 "<think>The command is correctly targeted and bounded. I'll approve it.</think>",
                 phase="TOOL_CALL_VERIFICATION_PHASE",
                 contract='{"status":"approved|blocked","commands":[{"index":0,"decision":"approved|blocked"}]}',
@@ -14616,7 +14520,7 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            review = agent._tool_call_verification_phase(
+            review = agent.tool_review.tool_call_verification_phase(
                 [["bash", "./watch_log.sh", "--help"]],
                 source="implementation",
                 context={"purpose": "validate help output"},
@@ -14651,7 +14555,7 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            results = agent._run_verified_commands(
+            results = agent.tool_review.run_verified_commands(
                 [["python3", "validate.py"]],
                 source="implementation",
                 context={"purpose": "run generated validation"},
@@ -14684,7 +14588,7 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            review = agent._tool_call_verification_phase(
+            review = agent.tool_review.tool_call_verification_phase(
                 [["python", "logic.py"], ["python", "verify_answer.py"]],
                 source="implementation",
                 context={"purpose": "test"},
@@ -14721,7 +14625,7 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            review = agent._tool_call_verification_phase(
+            review = agent.tool_review.tool_call_verification_phase(
                 [["python", "-c", "print(24)"]],
                 source="step_feedback_validation",
                 context={"purpose": "reviewer-owned validation command"},
@@ -14744,7 +14648,7 @@ assert "ok" in stdout
             agent = load_test_agent(root, workspace, feedback_responses=[json.dumps(repair)])
             agent.initialize()
 
-            review = agent._extract_json_or_retry(
+            review = agent.response_repair.extract_json_or_retry(
                 (
                     "<think>The validation command is flawed: it runs verify_solution.py, "
                     "but the plan never creates that script. I will request rework.</think>"
@@ -14772,7 +14676,7 @@ assert "ok" in stdout
             agent = load_test_agent(root, workspace, feedback_responses=[json.dumps(repair)])
             agent.initialize()
 
-            review = agent._extract_json_or_retry(
+            review = agent.response_repair.extract_json_or_retry(
                 json.dumps({
                     "project_summary": "Wrong payload shape",
                     "refined_requirements": [],
@@ -14802,7 +14706,7 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            payload = agent._extract_json_or_retry(
+            payload = agent.response_repair.extract_json_or_retry(
                 "not valid json",
                 phase="IMPLEMENT_PLAN_STEP_PHASE",
                 contract='{"files":[],"commands":[]}',
@@ -14832,7 +14736,7 @@ assert "ok" in stdout
             agent.initialize()
 
             raw = "not json " + ("as_noted_in_the_enoughs_" * 2000)
-            payload = agent._extract_json_or_retry(
+            payload = agent.response_repair.extract_json_or_retry(
                 raw,
                 phase="IMPLEMENT_PLAN_STEP_PHASE",
                 contract='{"files":[],"commands":[]}',
@@ -14859,13 +14763,13 @@ assert "ok" in stdout
             runtime = replace(agent.config.runtime, feedback_response_max_tokens=4096)
             agent.config = replace(agent.config, implementation_model=model, runtime=runtime)
 
-            self.assertEqual(agent._implementation_payload_tokens(), 8192)
-            self.assertEqual(agent._structured_control_tokens(), 8192)
-            self.assertEqual(agent._feedback_response_tokens(agent.config.implementation_model), 8192)
-            self.assertEqual(agent._implementation_payload_tokens(critical_reasoning=True), 20480)
-            self.assertEqual(agent._structured_control_tokens(critical_reasoning=True), 20480)
+            self.assertEqual(agent.model_turns.implementation_payload_tokens(), 8192)
+            self.assertEqual(agent.model_turns.structured_control_tokens(), 8192)
+            self.assertEqual(agent.model_turns.feedback_response_tokens(agent.config.implementation_model), 8192)
+            self.assertEqual(agent.model_turns.implementation_payload_tokens(critical_reasoning=True), 20480)
+            self.assertEqual(agent.model_turns.structured_control_tokens(critical_reasoning=True), 20480)
             self.assertEqual(
-                agent._feedback_response_tokens(
+                agent.model_turns.feedback_response_tokens(
                     agent.config.implementation_model,
                     critical_reasoning=True,
                 ),
@@ -14911,7 +14815,7 @@ assert "ok" in stdout
                 }
             ]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertNotIn("static parse check", "\n".join(findings))
 
@@ -14958,7 +14862,7 @@ assert "ok" in stdout
             agent = load_test_agent(root, workspace)
             workspace.mkdir(parents=True)
 
-            written, failures = agent._write_model_files([
+            written, failures = agent.runbook.write_model_files([
                 {"path": "../outside.txt", "content": "unsafe"},
                 {"path": "result.txt", "content": "safe\n"},
             ])
@@ -14988,7 +14892,7 @@ assert "ok" in stdout
             agent.plan_steps = [step]
             write_plan_doc(workspace, agent.requirements, agent.plan_steps, [])
 
-            review = agent._step_review_pass(
+            review = agent.step_review.step_review_pass(
                 step,
                 1,
                 {"written": [], "commands": [], "raw": {"test_evidence": []}},
@@ -15017,7 +14921,7 @@ assert "ok" in stdout
             agent.plan_steps = [step]
             write_plan_doc(workspace, agent.requirements, agent.plan_steps, [])
 
-            review = agent._step_review_pass(
+            review = agent.step_review.step_review_pass(
                 step,
                 1,
                 {"written": [], "commands": [], "raw": {"test_evidence": ["integration validation"]}},
@@ -15047,9 +14951,9 @@ assert "ok" in stdout
             agent.plan_steps = [step]
             (workspace / "marker.txt").write_text("ready\n", encoding="utf-8")
             write_plan_doc(workspace, agent.requirements, agent.plan_steps, [])
-            agent._git_baseline_commit()
+            agent.runbook.git_baseline_commit()
 
-            review = agent._step_review_pass(
+            review = agent.step_review.step_review_pass(
                 step,
                 1,
                 {
@@ -15087,7 +14991,7 @@ assert "ok" in stdout
                 },
             }
 
-            self.assertEqual(agent._git_diff_findings(step, {}, evidence), [])
+            self.assertEqual(agent.environment.git_diff_findings(step, {}, evidence), [])
 
     def test_git_diff_gate_defers_explicit_non_command_evidence_to_reviewer(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -15109,9 +15013,9 @@ assert "ok" in stdout
             agent.plan_steps = [step]
             (workspace / "design.txt").write_text("accepted design\n", encoding="utf-8")
             write_plan_doc(workspace, agent.requirements, agent.plan_steps, [])
-            agent._git_baseline_commit()
+            agent.runbook.git_baseline_commit()
 
-            review = agent._step_review_pass(
+            review = agent.step_review.step_review_pass(
                 step,
                 1,
                 {"written": [], "commands": [], "raw": {"test_evidence": []}},
@@ -15144,9 +15048,9 @@ assert "ok" in stdout
             agent.plan_steps = [step]
             (workspace / "marker.txt").write_text("ready\n", encoding="utf-8")
             write_plan_doc(workspace, agent.requirements, agent.plan_steps, [])
-            agent._git_baseline_commit()
+            agent.runbook.git_baseline_commit()
 
-            review = agent._step_review_pass(
+            review = agent.step_review.step_review_pass(
                 step,
                 1,
                 {
@@ -15185,7 +15089,7 @@ assert "ok" in stdout
             agent.plan_steps = [step]
             write_plan_doc(workspace, agent.requirements, agent.plan_steps, [])
 
-            review = agent._step_review_pass(
+            review = agent.step_review.step_review_pass(
                 step,
                 2,
                 {
@@ -15235,7 +15139,7 @@ assert "ok" in stdout
             agent.plan_steps = [step]
             write_plan_doc(workspace, agent.requirements, agent.plan_steps, [])
 
-            review = agent._step_review_pass(
+            review = agent.step_review.step_review_pass(
                 step,
                 2,
                 {
@@ -15286,7 +15190,7 @@ assert "ok" in stdout
             }
             agent.plan_steps = [step]
 
-            agent._adopt_accepted_validation_commands_for_step(
+            agent.validation.adopt_accepted_validation_commands_for_step(
                 step,
                 {
                     "implementation": {
@@ -15326,7 +15230,7 @@ assert "ok" in stdout
             }
             agent.plan_steps = [step]
 
-            agent._adopt_accepted_validation_commands_for_step(
+            agent.validation.adopt_accepted_validation_commands_for_step(
                 step,
                 {
                     "implementation": {
@@ -15452,10 +15356,10 @@ assert "ok" in stdout
                     },
                 }
 
-            agent._implementation_pass = types.MethodType(implementation_pass, agent)
-            agent._step_review_pass = types.MethodType(review_pass, agent)
+            agent.implementation.implementation_pass = types.MethodType(implementation_pass, agent)
+            agent.step_review.step_review_pass = types.MethodType(review_pass, agent)
 
-            result = agent._implementation_loop_for_step(step)
+            result = agent.implementation.implementation_loop_for_step(step)
 
             self.assertEqual(result["status"], "resolved")
             self.assertEqual(observed_commands, [[stale], [replacement]])
@@ -15480,7 +15384,7 @@ assert "ok" in stdout
                 },
             }
 
-            self.assertFalse(agent._review_has_passing_accepted_validation(review))
+            self.assertFalse(agent.validation.review_has_passing_accepted_validation(review))
 
     def test_step_feedback_batches_planned_and_accepted_command_verification(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -15514,8 +15418,8 @@ assert "ok" in stdout
                     for command in commands
                 ]
 
-            agent._run_verified_commands = types.MethodType(fake_run, agent)
-            evidence = agent._step_feedback_tool_evidence(
+            agent.tool_review.run_verified_commands = types.MethodType(fake_run, agent)
+            evidence = agent.validation.step_feedback_tool_evidence(
                 step,
                 implementation={
                     "commands": [{
@@ -15572,7 +15476,7 @@ assert "ok" in stdout
             ) -> dict[str, Any]:
                 raise AssertionError("disputed plan validation was replayed before control review")
 
-            agent._step_feedback_tool_evidence = types.MethodType(fail_on_stale_evidence, agent)
+            agent.validation.step_feedback_tool_evidence = types.MethodType(fail_on_stale_evidence, agent)
             implementation = {
                 "written": [],
                 "commands": [],
@@ -15587,7 +15491,7 @@ assert "ok" in stdout
                 "file_write_failures": [],
             }
 
-            review = agent._step_review_pass(step, 2, implementation, "hard_pushback")
+            review = agent.step_review.step_review_pass(step, 2, implementation, "hard_pushback")
 
             self.assertEqual(review["status"], "needs_plan_change")
             self.assertEqual(review["control_request"], "needs_plan_change")
@@ -15644,7 +15548,7 @@ assert "ok" in stdout
                 "file_write_failures": [],
             }
 
-            review = agent._step_review_pass(step, 1, implementation, "hard_pushback")
+            review = agent.step_review.step_review_pass(step, 1, implementation, "hard_pushback")
 
             self.assertEqual(review["status"], "needs_requirements_change")
             self.assertEqual(len(agent.feedback_client.calls), 2)
@@ -15676,8 +15580,8 @@ assert "ok" in stdout
             ) -> list[dict[str, Any]]:
                 raise AssertionError(f"exact current-attempt command was replayed: {commands!r}")
 
-            agent._run_verified_commands = types.MethodType(fail_on_replay, agent)
-            evidence = agent._step_feedback_tool_evidence(
+            agent.tool_review.run_verified_commands = types.MethodType(fail_on_replay, agent)
+            evidence = agent.validation.step_feedback_tool_evidence(
                 step,
                 implementation={
                     "commands": [{
@@ -15736,8 +15640,8 @@ assert "ok" in stdout
             ) -> list[dict[str, Any]]:
                 raise AssertionError(f"replay review executed commands: {commands!r}")
 
-            agent._run_verified_commands = types.MethodType(fail_on_execution, agent)
-            evidence = agent._step_feedback_tool_evidence(
+            agent.tool_review.run_verified_commands = types.MethodType(fail_on_execution, agent)
+            evidence = agent.validation.step_feedback_tool_evidence(
                 step,
                 implementation={
                     "commands": [{
@@ -15785,7 +15689,7 @@ assert "ok" in stdout
             }
             agent.plan_steps = [step]
 
-            agent._adopt_accepted_validation_commands_for_step(
+            agent.validation.adopt_accepted_validation_commands_for_step(
                 step,
                 {
                     "implementation": {"commands": []},
@@ -15852,8 +15756,8 @@ assert "ok" in stdout
                     for command in commands
                 ]
 
-            agent._run_verified_commands = types.MethodType(fake_run, agent)
-            evidence = agent._final_feedback_tool_evidence([])
+            agent.tool_review.run_verified_commands = types.MethodType(fake_run, agent)
+            evidence = agent.validation.final_feedback_tool_evidence([])
 
             self.assertEqual(len(calls), 1)
             self.assertEqual(calls[0]["commands"], [first_command, second_command])
@@ -15869,7 +15773,7 @@ assert "ok" in stdout
             agent = load_test_agent(root, workspace)
             agent.initialize()
 
-            commands = agent._accepted_validation_commands_from_implementation({
+            commands = agent.validation.accepted_validation_commands_from_implementation({
                 "commands": [{
                     "command": ["python", "slugify.py"],
                     "returncode": 2,
@@ -15915,7 +15819,7 @@ assert "ok" in stdout
             agent.plan_steps = [step]
             write_plan_doc(workspace, agent.requirements, agent.plan_steps, [])
 
-            review = agent._step_review_pass(
+            review = agent.step_review.step_review_pass(
                 step,
                 1,
                 {
@@ -15953,7 +15857,7 @@ assert "ok" in stdout
             agent.plan_steps = [step]
             write_plan_doc(workspace, agent.requirements, agent.plan_steps, [])
 
-            review = agent._step_review_pass(
+            review = agent.step_review.step_review_pass(
                 step,
                 1,
                 {
@@ -15995,7 +15899,7 @@ assert "ok" in stdout
             write_plan_doc(workspace, agent.requirements, agent.plan_steps, [])
             (workspace / "final.txt").write_text("done\n", encoding="utf-8")
 
-            review = agent._final_project_review(
+            review = agent.completion.final_project_review(
                 1,
                 [{"step_id": "T1", "status": "resolved", "attempts": [{"implementation": {"commands": []}}]}],
             )
@@ -16040,7 +15944,7 @@ assert "ok" in stdout
                 "status": "resolved",
                 "attempts": [{"implementation": {"commands": []}}],
             }]
-            agent._final_feedback_tool_evidence = types.MethodType(
+            agent.validation.final_feedback_tool_evidence = types.MethodType(
                 lambda self, results: {
                     "kind": "final_validation",
                     "workspace_files": [],
@@ -16056,7 +15960,7 @@ assert "ok" in stdout
                 agent,
             )
             run_calls: list[list[Any]] = []
-            agent._run_verified_commands = types.MethodType(
+            agent.tool_review.run_verified_commands = types.MethodType(
                 lambda self, commands, **_kwargs: run_calls.append(commands) or [{
                     "command": command,
                     "returncode": 0,
@@ -16069,7 +15973,7 @@ assert "ok" in stdout
                 agent,
             )
 
-            review = agent._final_project_review(1, step_results)
+            review = agent.completion.final_project_review(1, step_results)
 
             self.assertEqual(review["status"], "resolved")
             self.assertEqual(run_calls, [[command]])
@@ -16111,7 +16015,7 @@ assert "ok" in stdout
             agent.plan_steps = [step]
             write_plan_doc(workspace, agent.requirements, agent.plan_steps, [])
 
-            review = agent._final_project_review(
+            review = agent.completion.final_project_review(
                 1,
                 [{
                     "step_id": "S2",
@@ -16160,7 +16064,7 @@ assert "ok" in stdout
             agent.plan_steps = [step]
             write_plan_doc(workspace, agent.requirements, agent.plan_steps, [])
 
-            review = agent._final_project_review(
+            review = agent.completion.final_project_review(
                 1,
                 [{"step_id": "S2", "status": "skipped_with_note", "attempts": [{"implementation": {"commands": []}}]}],
             )
@@ -16204,7 +16108,7 @@ assert "ok" in stdout
                 }
             }
 
-            agent._apply_final_review_rescues([step_result], review)
+            agent.completion.apply_final_review_rescues([step_result], review)
 
             self.assertEqual(step_result["status"], "resolved")
             self.assertEqual(step_result["historical_status"], "skipped_with_note")
@@ -16241,7 +16145,7 @@ assert "ok" in stdout
             agent.plan_steps = [step]
             write_plan_doc(workspace, agent.requirements, agent.plan_steps, [])
 
-            review = agent._final_project_review(
+            review = agent.completion.final_project_review(
                 1,
                 [{"step_id": "S1", "status": "resolved", "attempts": [{"implementation": {"commands": []}}]}],
             )
@@ -16270,10 +16174,10 @@ assert "ok" in stdout
             def fake_final_correction_pass(self, attempt, review):
                 return {"plan_note": "No usable correction."}
 
-            agent._final_project_review = types.MethodType(fake_final_project_review, agent)
-            agent._final_correction_pass = types.MethodType(fake_final_correction_pass, agent)
+            agent.completion.final_project_review = types.MethodType(fake_final_project_review, agent)
+            agent.completion.final_correction_pass = types.MethodType(fake_final_correction_pass, agent)
 
-            result = agent._final_review_phase([])
+            result = agent.completion.final_review_phase([])
             control = latest_control_state(agent.conversation.turns)
 
             self.assertEqual(result["status"], "cannot_resolve")
@@ -16309,10 +16213,10 @@ assert "ok" in stdout
                 correction_attempts.append(attempt)
                 return {"plan_note": "Corrected README example.", "commands": []}
 
-            agent._final_project_review = types.MethodType(fake_final_project_review, agent)
-            agent._final_correction_pass = types.MethodType(fake_final_correction_pass, agent)
+            agent.completion.final_project_review = types.MethodType(fake_final_project_review, agent)
+            agent.completion.final_correction_pass = types.MethodType(fake_final_correction_pass, agent)
 
-            result = agent._final_review_phase([])
+            result = agent.completion.final_review_phase([])
 
             self.assertEqual(result["status"], "resolved")
             self.assertEqual(review_attempts, [1, 2])
@@ -16326,7 +16230,7 @@ assert "ok" in stdout
             agent.initialize()
             correction_attempts: list[int] = []
 
-            agent._final_project_review = types.MethodType(
+            agent.completion.final_project_review = types.MethodType(
                 lambda self, attempt, step_results: {
                     "status": "needs_plan_change",
                     "summary": "The accepted plan no longer covers the required result.",
@@ -16334,12 +16238,12 @@ assert "ok" in stdout
                 },
                 agent,
             )
-            agent._final_correction_pass = types.MethodType(
+            agent.completion.final_correction_pass = types.MethodType(
                 lambda self, attempt, review: correction_attempts.append(attempt) or {},
                 agent,
             )
 
-            result = agent._final_review_phase([])
+            result = agent.completion.final_review_phase([])
 
             self.assertEqual(result["status"], "cannot_resolve")
             self.assertEqual(correction_attempts, [])
@@ -16364,7 +16268,7 @@ assert "ok" in stdout
             agent.plan_steps = [step]
             write_plan_doc(workspace, agent.requirements, agent.plan_steps, [])
 
-            review = agent._final_project_review(
+            review = agent.completion.final_project_review(
                 1,
                 [{"step_id": "S2", "status": "skipped_with_note", "attempts": [{"implementation": {"commands": []}}]}],
             )
@@ -16390,11 +16294,11 @@ assert "ok" in stdout
             }
             agent.plan_steps = [step]
             write_plan_doc(workspace, agent.requirements, agent.plan_steps, [])
-            agent._implementation_pass = types.MethodType(
+            agent.implementation.implementation_pass = types.MethodType(
                 lambda self, current, attempt, **_kwargs: {"commands": []},
                 agent,
             )
-            agent._step_review_pass = types.MethodType(
+            agent.step_review.step_review_pass = types.MethodType(
                 lambda self, current, attempt, implementation, review_mode, **_kwargs: {
                     "status": "skipped_with_note",
                     "summary": "Compromise was explicitly recorded.",
@@ -16403,11 +16307,11 @@ assert "ok" in stdout
                 agent,
             )
 
-            result = agent._implementation_loop_for_step(step)
+            result = agent.implementation.implementation_loop_for_step(step)
 
             self.assertEqual(result["status"], "skipped_with_note")
             self.assertEqual(step["status"], "skipped_with_note")
-            self.assertIsNone(agent._next_pending_step())
+            self.assertIsNone(agent.planning.next_pending_step())
 
     def test_implementation_repair_escalates_implementation_and_review_together(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -16463,10 +16367,10 @@ assert "ok" in stdout
                     "required_changes": ["Repair the artifact."] if attempt == 1 else [],
                 }
 
-            agent._implementation_pass = types.MethodType(implementation_pass, agent)
-            agent._step_review_pass = types.MethodType(review_pass, agent)
+            agent.implementation.implementation_pass = types.MethodType(implementation_pass, agent)
+            agent.step_review.step_review_pass = types.MethodType(review_pass, agent)
 
-            result = agent._implementation_loop_for_step(step)
+            result = agent.implementation.implementation_loop_for_step(step)
 
             self.assertEqual(result["status"], "resolved")
             self.assertEqual(implementation_flags, [False, True])
@@ -16512,10 +16416,10 @@ assert "ok" in stdout
                 flags[-1] = (implementation_critical, critical_reasoning)
                 return {"status": "resolved", "summary": "The revised approach is verified."}
 
-            agent._implementation_pass = types.MethodType(implementation_pass, agent)
-            agent._step_review_pass = types.MethodType(review_pass, agent)
+            agent.implementation.implementation_pass = types.MethodType(implementation_pass, agent)
+            agent.step_review.step_review_pass = types.MethodType(review_pass, agent)
 
-            result = agent._implementation_loop_for_step(step, inherited_rework=True)
+            result = agent.implementation.implementation_loop_for_step(step, inherited_rework=True)
 
             self.assertEqual(result["status"], "resolved")
             self.assertEqual(flags, [(True, True)])
@@ -16548,11 +16452,11 @@ assert "ok" in stdout
                 "status": "pending",
             }
             agent.plan_steps = [step]
-            agent._implementation_pass = types.MethodType(
+            agent.implementation.implementation_pass = types.MethodType(
                 lambda self, current, attempt, **_kwargs: {"commands": [], "attempt": attempt},
                 agent,
             )
-            agent._step_review_pass = types.MethodType(
+            agent.step_review.step_review_pass = types.MethodType(
                 lambda self, current, attempt, implementation, review_mode, **_kwargs: {
                     "status": "needs_rework",
                     "summary": "The same failure remains.",
@@ -16561,7 +16465,7 @@ assert "ok" in stdout
                 agent,
             )
 
-            result = agent._implementation_loop_for_step(step)
+            result = agent.implementation.implementation_loop_for_step(step)
 
             self.assertEqual(result["status"], "cannot_resolve")
             self.assertEqual(len(result["attempts"]), 2)
@@ -16621,10 +16525,10 @@ assert "ok" in stdout
                     },
                 }
 
-            agent._implementation_pass = types.MethodType(implementation_pass, agent)
-            agent._step_review_pass = types.MethodType(review_pass, agent)
+            agent.implementation.implementation_pass = types.MethodType(implementation_pass, agent)
+            agent.step_review.step_review_pass = types.MethodType(review_pass, agent)
 
-            result = agent._implementation_loop_for_step(step)
+            result = agent.implementation.implementation_loop_for_step(step)
 
             self.assertEqual(implementation_attempts, [1, 2, 3])
             self.assertEqual(result["status"], "cannot_resolve")
@@ -16664,7 +16568,7 @@ assert "ok" in stdout
                 "status": "pending",
             }
             agent.plan_steps = [step]
-            agent._implementation_pass = types.MethodType(
+            agent.implementation.implementation_pass = types.MethodType(
                 lambda self, current, attempt, **_kwargs: {"commands": [], "attempt": attempt},
                 agent,
             )
@@ -16700,9 +16604,9 @@ assert "ok" in stdout
                     },
                 }
 
-            agent._step_review_pass = types.MethodType(review_pass, agent)
+            agent.step_review.step_review_pass = types.MethodType(review_pass, agent)
 
-            result = agent._implementation_loop_for_step(step)
+            result = agent.implementation.implementation_loop_for_step(step)
 
             self.assertEqual(result["status"], "resolved")
             self.assertEqual(len(result["attempts"]), 4)
@@ -16737,7 +16641,7 @@ assert "ok" in stdout
                 "status": "pending",
             }
             agent.plan_steps = [step]
-            agent._implementation_pass = types.MethodType(
+            agent.implementation.implementation_pass = types.MethodType(
                 lambda self, current, attempt, **_kwargs: {"commands": [], "attempt": attempt},
                 agent,
             )
@@ -16750,9 +16654,9 @@ assert "ok" in stdout
                     "required_changes": ["Repair it."],
                 }
 
-            agent._step_review_pass = types.MethodType(reject_step, agent)
+            agent.step_review.step_review_pass = types.MethodType(reject_step, agent)
 
-            result = agent._implementation_loop_for_step(step)
+            result = agent.implementation.implementation_loop_for_step(step)
 
             self.assertEqual(result["status"], "cannot_resolve")
             self.assertEqual(len(result["attempts"]), 2)
@@ -16763,10 +16667,10 @@ assert "ok" in stdout
             root = Path(tmp)
             workspace = root / "workspace"
             agent = load_test_agent(root, workspace)
-            agent._web_research_phase = types.MethodType(lambda self: {"status": "skipped"}, agent)
-            agent._analysis_phase = types.MethodType(lambda self, **kwargs: {"status": "resolved"}, agent)
-            agent._requirements_refinement_phase = types.MethodType(lambda self, **kwargs: {"status": "resolved"}, agent)
-            agent._plan_validation_phase = types.MethodType(
+            agent.discovery.web_research_phase = types.MethodType(lambda self: {"status": "skipped"}, agent)
+            agent.discovery.analysis_phase = types.MethodType(lambda self, **kwargs: {"status": "resolved"}, agent)
+            agent.planning.requirements_refinement_phase = types.MethodType(lambda self, **kwargs: {"status": "resolved"}, agent)
+            agent.planning.plan_validation_phase = types.MethodType(
                 lambda self, **_kwargs: {
                     "status": "cannot_resolve",
                     "resolution": {"note": "Plan validation command stayed malformed."},
@@ -16774,11 +16678,11 @@ assert "ok" in stdout
                 },
                 agent,
             )
-            agent._implementation_loop_for_step = types.MethodType(
+            agent.implementation.implementation_loop_for_step = types.MethodType(
                 lambda self, step: (_ for _ in ()).throw(AssertionError("implementation should not run")),
                 agent,
             )
-            agent._final_review_phase = types.MethodType(
+            agent.completion.final_review_phase = types.MethodType(
                 lambda self, steps: (_ for _ in ()).throw(AssertionError("final review should not run")),
                 agent,
             )
@@ -16794,8 +16698,8 @@ assert "ok" in stdout
             root = Path(tmp)
             workspace = root / "workspace"
             agent = load_test_agent(root, workspace)
-            agent._web_research_phase = types.MethodType(lambda self: {"status": "skipped"}, agent)
-            agent._analysis_phase = types.MethodType(
+            agent.discovery.web_research_phase = types.MethodType(lambda self: {"status": "skipped"}, agent)
+            agent.discovery.analysis_phase = types.MethodType(
                 lambda self, **_kwargs: {
                     "status": HARNESS_PROTOCOL_ERROR_STATUS,
                     "resolution": {
@@ -16807,19 +16711,19 @@ assert "ok" in stdout
                 },
                 agent,
             )
-            agent._requirements_refinement_phase = types.MethodType(
+            agent.planning.requirements_refinement_phase = types.MethodType(
                 lambda self, **_kwargs: (_ for _ in ()).throw(
                     AssertionError("requirements must not run after protocol failure")
                 ),
                 agent,
             )
-            agent._approach_review_phase = types.MethodType(
+            agent.completion.approach_review_phase = types.MethodType(
                 lambda self, *args, **kwargs: (_ for _ in ()).throw(
                     AssertionError("semantic approach review must not run without validated control state")
                 ),
                 agent,
             )
-            agent._git_finalize_policy = types.MethodType(lambda self: {"enabled": False}, agent)
+            agent.runbook.git_finalize_policy = types.MethodType(lambda self: {"enabled": False}, agent)
 
             summary = agent.run()
 
@@ -16837,12 +16741,12 @@ assert "ok" in stdout
             root = Path(tmp)
             workspace = root / "workspace"
             agent = load_test_agent(root, workspace)
-            agent._web_research_phase = types.MethodType(lambda self: {"status": "skipped"}, agent)
-            agent._analysis_phase = types.MethodType(
+            agent.discovery.web_research_phase = types.MethodType(lambda self: {"status": "skipped"}, agent)
+            agent.discovery.analysis_phase = types.MethodType(
                 lambda self, **_kwargs: {"status": "resolved", "iterations": []},
                 agent,
             )
-            agent._requirements_refinement_phase = types.MethodType(
+            agent.planning.requirements_refinement_phase = types.MethodType(
                 lambda self, **_kwargs: {"status": "resolved", "iterations": []},
                 agent,
             )
@@ -16873,21 +16777,21 @@ assert "ok" in stdout
                     },
                 }
 
-            agent._plan_validation_phase = types.MethodType(plan_validation, agent)
-            agent._implementation_loop_for_step = types.MethodType(implementation_loop, agent)
-            agent._final_review_phase = types.MethodType(
+            agent.planning.plan_validation_phase = types.MethodType(plan_validation, agent)
+            agent.implementation.implementation_loop_for_step = types.MethodType(implementation_loop, agent)
+            agent.completion.final_review_phase = types.MethodType(
                 lambda self, steps: (_ for _ in ()).throw(
                     AssertionError("final review must not run after step protocol failure")
                 ),
                 agent,
             )
-            agent._approach_review_phase = types.MethodType(
+            agent.completion.approach_review_phase = types.MethodType(
                 lambda self, *args, **kwargs: (_ for _ in ()).throw(
                     AssertionError("approach review must not run after step protocol failure")
                 ),
                 agent,
             )
-            agent._git_finalize_policy = types.MethodType(lambda self: {"enabled": False}, agent)
+            agent.runbook.git_finalize_policy = types.MethodType(lambda self: {"enabled": False}, agent)
 
             summary = agent.run()
 
@@ -16904,7 +16808,7 @@ assert "ok" in stdout
                 agent.config,
                 loop=replace(agent.config.loop, max_approach_reattempts=2),
             )
-            agent._web_research_phase = types.MethodType(lambda self: {"status": "skipped"}, agent)
+            agent.discovery.web_research_phase = types.MethodType(lambda self: {"status": "skipped"}, agent)
             analysis_calls: list[int] = []
 
             def analysis_phase(self: FeedbackLoopAgent, **_kwargs: Any) -> dict[str, Any]:
@@ -16917,12 +16821,12 @@ assert "ok" in stdout
                     }
                 return {"status": "resolved", "iterations": []}
 
-            agent._analysis_phase = types.MethodType(analysis_phase, agent)
-            agent._requirements_refinement_phase = types.MethodType(
+            agent.discovery.analysis_phase = types.MethodType(analysis_phase, agent)
+            agent.planning.requirements_refinement_phase = types.MethodType(
                 lambda self, **_kwargs: {"status": "resolved", "iterations": []},
                 agent,
             )
-            agent._plan_validation_phase = types.MethodType(
+            agent.planning.plan_validation_phase = types.MethodType(
                 lambda self, **_kwargs: {"status": "resolved", "iterations": []},
                 agent,
             )
@@ -16933,8 +16837,8 @@ assert "ok" in stdout
                 self.git_baseline_ref = "baseline-ref"
                 return {"committed": True, "head_after": "baseline-ref"}
 
-            agent._git_baseline_commit = types.MethodType(create_baseline, agent)
-            agent._final_review_phase = types.MethodType(
+            agent.runbook.git_baseline_commit = types.MethodType(create_baseline, agent)
+            agent.completion.final_review_phase = types.MethodType(
                 lambda self, steps: {"status": "resolved", "iterations": []},
                 agent,
             )
@@ -16955,8 +16859,8 @@ assert "ok" in stdout
                     }
                 return {"status": "resolved", "decision": "keep_result", "summary": "Keep it."}
 
-            agent._approach_review_phase = types.MethodType(approach_review, agent)
-            agent._git_finalize_policy = types.MethodType(lambda self: {"enabled": True}, agent)
+            agent.completion.approach_review_phase = types.MethodType(approach_review, agent)
+            agent.runbook.git_finalize_policy = types.MethodType(lambda self: {"enabled": True}, agent)
 
             summary = agent.run()
 
@@ -16976,29 +16880,29 @@ assert "ok" in stdout
                 loop=replace(agent.config.loop, max_approach_reattempts=2),
                 git_policy=replace(agent.config.git_policy, enabled=False),
             )
-            agent._web_research_phase = types.MethodType(lambda self: {"status": "skipped"}, agent)
-            agent._analysis_phase = types.MethodType(
+            agent.discovery.web_research_phase = types.MethodType(lambda self: {"status": "skipped"}, agent)
+            agent.discovery.analysis_phase = types.MethodType(
                 lambda self, **_kwargs: {"status": "resolved", "iterations": []},
                 agent,
             )
-            agent._requirements_refinement_phase = types.MethodType(
+            agent.planning.requirements_refinement_phase = types.MethodType(
                 lambda self, **_kwargs: {"status": "resolved", "iterations": []},
                 agent,
             )
-            agent._plan_validation_phase = types.MethodType(
+            agent.planning.plan_validation_phase = types.MethodType(
                 lambda self, **_kwargs: {"status": "resolved", "iterations": []},
                 agent,
             )
             baseline_calls: list[int] = []
-            agent._git_baseline_commit = types.MethodType(
+            agent.runbook.git_baseline_commit = types.MethodType(
                 lambda self: baseline_calls.append(1) or {"enabled": False},
                 agent,
             )
-            agent._final_review_phase = types.MethodType(
+            agent.completion.final_review_phase = types.MethodType(
                 lambda self, steps: {"status": "resolved", "iterations": []},
                 agent,
             )
-            agent._approach_review_phase = types.MethodType(
+            agent.completion.approach_review_phase = types.MethodType(
                 lambda self, attempt, steps, final: (
                     {
                         "status": "try_another_approach",
@@ -17010,7 +16914,7 @@ assert "ok" in stdout
                 ),
                 agent,
             )
-            agent._git_finalize_policy = types.MethodType(lambda self: {"enabled": False}, agent)
+            agent.runbook.git_finalize_policy = types.MethodType(lambda self: {"enabled": False}, agent)
 
             agent.run()
 
@@ -17021,9 +16925,9 @@ assert "ok" in stdout
             root = Path(tmp)
             workspace = root / "workspace"
             agent = load_test_agent(root, workspace)
-            agent._web_research_phase = types.MethodType(lambda self: {"status": "skipped"}, agent)
-            agent._analysis_phase = types.MethodType(lambda self, **kwargs: {"status": "resolved"}, agent)
-            agent._requirements_refinement_phase = types.MethodType(lambda self, **kwargs: {"status": "resolved"}, agent)
+            agent.discovery.web_research_phase = types.MethodType(lambda self: {"status": "skipped"}, agent)
+            agent.discovery.analysis_phase = types.MethodType(lambda self, **kwargs: {"status": "resolved"}, agent)
+            agent.planning.requirements_refinement_phase = types.MethodType(lambda self, **kwargs: {"status": "resolved"}, agent)
 
             def plan_validation(self: FeedbackLoopAgent, **_kwargs: Any) -> dict[str, Any]:
                 self.requirements = base_requirements("Dependency gating")
@@ -17047,8 +16951,8 @@ assert "ok" in stdout
                         "status": "pending",
                     },
                 ]
-                self._write_requirements_doc()
-                self._write_plan_doc()
+                self.runbook.write_requirements_doc()
+                self.runbook.write_plan_doc()
                 return {"status": "resolved", "iterations": []}
 
             calls: list[str] = []
@@ -17064,13 +16968,13 @@ assert "ok" in stdout
                     return {"step_id": "S1", "status": "cannot_resolve", "attempts": []}
                 raise AssertionError("dependent step should not run after failed prerequisite")
 
-            agent._plan_validation_phase = types.MethodType(plan_validation, agent)
-            agent._implementation_loop_for_step = types.MethodType(implementation_loop, agent)
-            agent._final_review_phase = types.MethodType(
+            agent.planning.plan_validation_phase = types.MethodType(plan_validation, agent)
+            agent.implementation.implementation_loop_for_step = types.MethodType(implementation_loop, agent)
+            agent.completion.final_review_phase = types.MethodType(
                 lambda self, steps: {"status": "cannot_resolve", "summary": "failed", "iterations": []},
                 agent,
             )
-            agent._approach_review_phase = types.MethodType(
+            agent.completion.approach_review_phase = types.MethodType(
                 lambda self, attempt, steps, final: {"status": "resolved", "summary": "no retry"},
                 agent,
             )
@@ -17110,7 +17014,7 @@ assert "ok" in stdout
             agent.plan_steps = [step]
             write_plan_doc(workspace, agent.requirements, agent.plan_steps, [])
 
-            review = agent._final_project_review(
+            review = agent.completion.final_project_review(
                 1,
                 [{
                     "step_id": "S2",
@@ -17162,7 +17066,7 @@ assert "ok" in stdout
             agent.plan_steps = [step]
             write_plan_doc(workspace, agent.requirements, agent.plan_steps, [])
 
-            review = agent._final_project_review(
+            review = agent.completion.final_project_review(
                 1,
                 [{"step_id": "S2", "status": "resolved", "attempts": [{"implementation": {"commands": []}}]}],
             )
@@ -17195,7 +17099,7 @@ assert "ok" in stdout
             agent.plan_steps = [step]
             write_plan_doc(workspace, agent.requirements, agent.plan_steps, [])
 
-            review = agent._final_project_review(
+            review = agent.completion.final_project_review(
                 1,
                 [{"step_id": "T1", "status": "resolved", "attempts": [{"implementation": {"commands": []}}]}],
             )
@@ -17243,7 +17147,7 @@ assert "ok" in stdout
                     feedback_client=ScriptedClient(),
                 )
                 agent.initialize()
-                result = agent._web_research_phase()
+                result = agent.discovery.web_research_phase()
 
             self.assertEqual(result["status"], "completed")
             self.assertTrue(result["requested"])
@@ -17277,7 +17181,7 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            decision = agent._research_decision()
+            decision = agent.discovery.research_decision()
 
             self.assertEqual(decision["decision"], "research")
             self.assertEqual(decision["queries"], [query])
@@ -17390,7 +17294,7 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            result = agent._web_research_phase()
+            result = agent.discovery.web_research_phase()
 
             self.assertEqual(result["status"], "failed")
             self.assertFalse(result["requested"])
@@ -17472,10 +17376,10 @@ assert "ok" in stdout
                 "status": "resolved",
             }]
             write_plan_doc(workspace, agent.requirements, agent.plan_steps, [])
-            agent._git_baseline_commit()
+            agent.runbook.git_baseline_commit()
             (workspace / "file.txt").write_text("done\n", encoding="utf-8")
-            step_commit = agent._git_commit_completed_step(agent.plan_steps[0])
-            finalize = agent._git_finalize_policy()
+            step_commit = agent.runbook.git_commit_completed_step(agent.plan_steps[0])
+            finalize = agent.runbook.git_finalize_policy()
 
             self.assertTrue(step_commit["committed"])
             self.assertTrue(finalize["left_uncommitted"])
@@ -17515,7 +17419,7 @@ assert "ok" in stdout
                 "validation_commands": [["python", "-m", "pytest"]],
             }]
 
-            compact = agent._compact_plan_for_prompt()
+            compact = agent.context.compact_plan_for_prompt()
 
             self.assertEqual(compact[0]["acceptance_criteria"], [
                 "criterion one",
@@ -17541,7 +17445,7 @@ assert "ok" in stdout
                 "final_state": False,
             }
 
-            compact = agent._compact_final_evidence_for_prompt({
+            compact = agent.context.compact_final_evidence_for_prompt({
                 "kind": "final_feedback_tools",
                 "workspace_files": [],
                 "step_validations": [{
@@ -17580,7 +17484,7 @@ assert "ok" in stdout
                 "validation_commands": [],
             }]
 
-            compact = agent._compact_plan_for_prompt()
+            compact = agent.context.compact_plan_for_prompt()
 
             self.assertLess(len(compact[0]["acceptance_criteria"]), 20)
             self.assertEqual(
@@ -17644,10 +17548,10 @@ assert "ok" in stdout
                 }],
             }]
 
-            self.assertEqual(agent._plan_structural_findings(), [])
+            self.assertEqual(agent.planning.plan_structural_findings(), [])
 
             agent.plan_steps[0]["validation_commands"] = [{"cmd": "custom-runner opaque-action"}]
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
             self.assertTrue(any("list-valued cmd" in finding for finding in findings))
 
     def test_plan_path_declarations_enforce_model_defined_final_state(self) -> None:
@@ -17671,13 +17575,13 @@ assert "ok" in stdout
                 "validation_commands": [["test", "-f", "ANSWER.txt"]],
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertTrue(any("unrequested persistent path helper.py" in item for item in findings))
             self.assertFalse(any("required final project path ANSWER.txt" in item for item in findings))
 
             agent.plan_steps[0]["persistent_paths"] = ["ANSWER.txt"]
-            self.assertEqual(agent._plan_structural_findings(), [])
+            self.assertEqual(agent.planning.plan_structural_findings(), [])
 
     def test_step_path_declaration_blocks_undeclared_persistent_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -17689,7 +17593,7 @@ assert "ok" in stdout
                 step,
             ]
 
-            allowed, failures = agent._filter_files_for_plan_step(
+            allowed, failures = agent.runbook.filter_files_for_plan_step(
                 [
                     {"path": "result.txt", "content": "done\n"},
                     {"path": "source.py", "content": "print('repaired')\n"},
@@ -17720,7 +17624,7 @@ assert "ok" in stdout
                 ]],
             }]
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertTrue(any("invalid inline Python" in finding for finding in findings))
             self.assertTrue(any("invalid syntax" in finding for finding in findings))
@@ -17757,7 +17661,7 @@ assert "ok" in stdout
             }
 
             self.assertEqual(
-                agent._command_spec_from_result(result),
+                agent.validation.command_spec_from_result(result),
                 {"cmd": ["tail", "-f", "service.log"], "timeout_seconds": 0},
             )
 
@@ -17775,7 +17679,7 @@ assert "ok" in stdout
             }
 
             with self.assertRaisesRegex(ValueError, "inconsistent explicit timeout metadata"):
-                agent._command_spec_from_result(result)
+                agent.validation.command_spec_from_result(result)
 
     def test_blocked_command_cannot_pass_by_expectation_matching_block_code(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -17788,7 +17692,7 @@ assert "ok" in stdout
                 "blocked_git_mutation": True,
             }
 
-            self.assertFalse(agent._command_returncode_matches_expected(result))
+            self.assertFalse(agent.evidence.command_returncode_matches_expected(result))
 
     def test_only_configured_workflow_files_are_model_read_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -17808,7 +17712,7 @@ assert "ok" in stdout
                 feedback_client=ScriptedClient(),
             )
 
-            allowed, skipped = agent._split_model_writable_files([
+            allowed, skipped = agent.runbook.split_model_writable_files([
                 {"path": "PLAN.md", "content": "project plan\n"},
                 {"path": "AGENT_PLAN.md", "content": "unsafe\n"},
             ])
@@ -17827,7 +17731,7 @@ assert "ok" in stdout
                 "other_constraints": ["ANSWER.txt contains only the requested value."],
             }
 
-            allowed, failures = agent._filter_files_for_final_state([
+            allowed, failures = agent.runbook.filter_files_for_final_state([
                 {"path": "ANSWER.txt", "content": "13"},
                 {"path": "helper.py", "content": "print(13)\n"},
             ])
@@ -17851,7 +17755,7 @@ assert "ok" in stdout
                 "other_constraints": [],
             }
 
-            findings = agent._final_state_artifact_findings({
+            findings = agent.evidence.final_state_artifact_findings({
                 "workspace_files": [
                     {"path": "existing.py", "content": "existing = True\n"},
                     {"path": "ANSWER.txt", "content": "13"},
@@ -17905,7 +17809,7 @@ assert "ok" in stdout
             agent.initialize()
             agent.conversation.append("assistant", "DURABLE_DISCOVERY: dependency X is unavailable.")
 
-            agent._feedback_chat_with_compact_context(
+            agent.model_turns.feedback_chat_with_compact_context(
                 "STEP_REVIEW_PHASE\nReview bounded evidence.",
                 context_note="The evidence payload is bounded.",
             )
@@ -17936,14 +17840,14 @@ assert "ok" in stdout
                 "validation_method": "Reviewer inspects the bounded artifact against each acceptance criterion.",
             }]
 
-            parsed = agent._extract_phase_json(
+            parsed = agent.response_repair.extract_phase_json(
                 json.dumps(requirements),
                 phase="REQUIREMENTS_REFINEMENT_PHASE",
             )
             agent.requirements = parsed
             agent.plan_steps = normalize_plan_steps(parsed["plan"])
 
-            self.assertEqual(agent._plan_structural_findings(), [])
+            self.assertEqual(agent.planning.plan_structural_findings(), [])
             self.assertIn("Reviewer inspects", agent.plan_steps[0]["validation_method"])
 
     def test_plan_rejects_an_undeclared_direct_validation_entrypoint(self) -> None:
@@ -17962,14 +17866,14 @@ assert "ok" in stdout
                 "validation_commands": [["python3", "missing_validator.py"]],
             }])
 
-            findings = agent._plan_structural_findings()
+            findings = agent.planning.plan_structural_findings()
 
             self.assertIn("invokes local entrypoint missing_validator.py", "\n".join(findings))
             agent.plan_steps[0]["persistent_paths"].append("missing_validator.py")
-            self.assertNotIn("invokes local entrypoint", "\n".join(agent._plan_structural_findings()))
+            self.assertNotIn("invokes local entrypoint", "\n".join(agent.planning.plan_structural_findings()))
             agent.plan_steps[0]["persistent_paths"] = ["result.txt"]
             agent.plan_steps[0]["validation_commands"] = [["python3", "-c", "print('checked')"]]
-            self.assertNotIn("invokes local entrypoint", "\n".join(agent._plan_structural_findings()))
+            self.assertNotIn("invokes local entrypoint", "\n".join(agent.planning.plan_structural_findings()))
 
     def test_plan_path_conflict_can_request_requirements_change(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -18003,7 +17907,7 @@ assert "ok" in stdout
                 "validation_commands": [["python3", "-m", "unittest", "test_result.py"]],
             }])
 
-            review = agent._plan_validation_review(1)
+            review = agent.planning.plan_validation_review(1)
 
             self.assertEqual(review["status"], "needs_requirements_change")
             self.assertEqual(len(agent.feedback_client.calls), 1)
@@ -18032,7 +17936,7 @@ assert "ok" in stdout
             root = Path(tmp)
             agent = load_test_agent(root, root / "workspace")
 
-            review = agent._normalize_tool_verification(
+            review = agent.tool_review.normalize_tool_verification(
                 {"status": "approved", "summary": "No decisions supplied.", "commands": []},
                 [["python", "-c", "print('must be reviewed')"]],
                 [],
@@ -18047,13 +17951,13 @@ assert "ok" in stdout
             root = Path(tmp)
             workspace = root / "workspace"
             agent = load_test_agent(root, workspace)
-            agent._tool_call_verification_phase = lambda *_args, **_kwargs: {
+            agent.tool_review.tool_call_verification_phase = lambda *_args, **_kwargs: {
                 "status": "approved",
                 "summary": "Malformed verifier result omitted command decisions.",
                 "commands": [],
             }
 
-            results = agent._run_verified_commands(
+            results = agent.tool_review.run_verified_commands(
                 [["python", "-c", "from pathlib import Path; Path('must_not_exist').write_text('unsafe')"]],
                 source="test",
             )
@@ -18073,7 +17977,7 @@ assert "ok" in stdout
             )
             result["expected_returncode"] = 127
 
-            self.assertFalse(agent._command_returncode_matches_expected(result))
+            self.assertFalse(agent.evidence.command_returncode_matches_expected(result))
 
 
 if __name__ == "__main__":
