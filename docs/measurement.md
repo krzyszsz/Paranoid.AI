@@ -71,6 +71,10 @@ was added.
 - Ran a third, unscored file-writing task through the publication launcher.
   Both modes passed an external byte comparison (5.2 seconds zero-shot,
   283.6 seconds Harness). Resuming left both result files byte-identical.
+- Gave the separate local judge two notices with the same two requirements
+  and the same complete internal plan. It passed the complete notice and
+  failed the one missing an instruction, citing the omission. This checks the
+  evidence path, not agreement with human grading across the suite.
 - The Vulkan build is pinned to `bbad387`. Startup probes request a short
   integer reply and inspect draft/acceptance telemetry. These are compatibility
   checks, not throughput comparisons.
@@ -87,11 +91,14 @@ They are not guarantees for long prompts, concurrent tools or discrete GPUs.
 | Preset | Model | GPU allocation delta (GiB) | Server peak (GiB) | Available memory drop (GiB) |
 |---|---|---:|---:|---:|
 | 8 | Qwen2.5 Coder 3B | 2.66 | 0.29 | 1.71 |
+| 12 | Qwen2.5 Coder 7B | 6.35 | 0.12 | 5.59 |
 | 48 | Swift QUASAR | 25.58 | 21.50 | 35.73 |
 
-The 3B model answered 411 instead of 391 for 23 times 17. Swift answered
-correctly. Both identified the output of a short Python expression but added
-quotes or a code block. A successful load is not a recommendation for quality.
+The 3B model answered 411 instead of 391 for 23 times 17. The 7B model and
+Swift answered correctly. For `''.join(sorted(set('data')))`, the 3B model
+and Swift gave the right characters with quotes or a code block. The 7B model
+returned `'data'` instead of `adt`. A successful load is not a recommendation
+for quality.
 
 ## Frozen comparison
 
