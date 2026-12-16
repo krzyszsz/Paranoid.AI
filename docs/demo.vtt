@@ -1,12 +1,12 @@
 WEBVTT
 
 00:00:00.300 --> 00:00:04.600
-Meet Paranoid.AI. A local coding assistant
-that checks its own work.
+Start Paranoid.AI with Docker Compose,
+then open the private link.
 
 00:00:05.300 --> 00:00:09.000
-Choose a model, pick a project,
-and decide what it can access.
+Choose a local model,
+and pick the project it can work on.
 
 00:00:10.200 --> 00:00:12.500
 Direct mode gives you a quick answer.
