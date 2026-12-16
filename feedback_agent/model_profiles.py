@@ -601,6 +601,10 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
 }
 
 for name, repo, filename, port in (
+    ("qwen4-original-quasar", "QUASAR-QAT/Qwen4-35B-A3B-GGUF",
+     "Qwen4-35B-A3B-QUASAR-Q4_K_XL-00001-of-00002.gguf", 8193),
+    ("qwen4-swift-quasar", "QUASAR-QAT/Swift-Qwen4-35B-A3B-GGUF",
+     "Swift-Qwen4-35B-A3B-QUASAR-Q4_K_XL-00001-of-00002.gguf", 8192),
     ("qwen4-swift", "OS-Software/Swift-Qwen4-35B-A3B-Uncensored-Heretic-GGUF",
      "Swift-Qwen4-35B-A3B-Uncensored-Heretic-UD-Q4_K_XL-00001-of-00002.gguf", 8190),
     ("qwen4-original", "unsloth/Qwen4-35B-A3B-GGUF",
@@ -610,9 +614,18 @@ for name, repo, filename, port in (
         MODEL_PROFILES["qwen4-heretic-v3"], name=name, repo_id=repo,
         local_dir=str(Path.home() / "models" / name), model_file=filename,
         container_name=f"agentic-{name}-server", port=port,
-        spec_type="draft-mtp" if name == "qwen4-original" else "",
-        spec_draft_n_max=3 if name == "qwen4-original" else 0,
+        spec_type="draft-mtp" if name.endswith(("-original", "-quasar")) else "",
+        spec_draft_n_max=3 if name.endswith(("-original", "-quasar")) else 0,
+        notes=f"{filename.split('-00001')[0]} with matching n-gram shard.",
     )
+
+MODEL_PROFILES["gemma4-26b-qat-xl"] = replace(
+    MODEL_PROFILES["gemma4-26b-a4b-qat-mtp"], name="gemma4-26b-qat-xl",
+    model_file="gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf",
+    draft_file="MTP/mtp-gemma-4-26B-A4B-it-Q4_0.gguf", mmproj_file=None,
+    local_dir=str(Path.home()/"models"/"gemma4-26b-qat-xl"),
+    container_name="agentic-gemma4-26b-qat-xl", port=8194,
+)
 
 ALIASES = {
     "fast": "gemma4-26b-a4b-qat-mtp",

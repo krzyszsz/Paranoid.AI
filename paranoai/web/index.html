@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ParanoAI</title>
+    <link rel="stylesheet" href="/app.css" />
+    <script defer src="/icons.js"></script>
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <strong><i data-lucide="scan-eye"></i>ParanoAI</strong>
+      <span id="status" role="status">Connecting</span>
+      <button id="theme" title="Switch theme">
+        <i data-lucide="sun-moon"></i>
+      </button>
+      <button id="settings" title="Settings">
+        <i data-lucide="sliders-horizontal"></i>
+      </button>
+    </header>
+    <main>
+      <aside>
+        <label
+          >Project<input
+            id="project"
+            list="projects"
+            value="sandbox"
+            maxlength="80" /></label
+        ><datalist id="projects"></datalist>
+        <button id="path" title="Copy project location">
+          <i data-lucide="folder"></i><span></span><i data-lucide="copy"></i>
+        </button>
+        <label>Preset<select id="preset"></select></label>
+        <label>Model<select id="file"></select></label>
+        <button id="manage">
+          <i data-lucide="package-open"></i> Manage models
+        </button>
+        <h3>Permissions</h3>
+        <label class="check"
+          ><input type="checkbox" id="access" checked /> Project files
+          <button
+            title="Harness can modify files in this project. Off uses temporary storage. Direct only receives your text."
+          >
+            i
+          </button></label
+        >
+        <label class="check"
+          ><input type="checkbox" id="internet" checked /> Internet
+          <button
+            title="Tools may send project contents online. Off disconnects the worker from external networks."
+          >
+            i
+          </button></label
+        >
+        <details>
+          <summary>Advanced</summary>
+          <div id="numbers"></div>
+          <label class="check"
+            ><input type="checkbox" id="mtp" /> Native MTP</label
+          >
+          <label class="check" hidden id="externalRow"
+            ><input type="checkbox" id="external" /> External engine</label
+          >
+          <button id="savePreset">
+            <i data-lucide="bookmark"></i> Save preset
+          </button>
+        </details>
+      </aside>
+      <section>
+        <nav>
+          <select id="history" aria-label="Conversation"></select>
+          <button title="New task" id="new">
+            <i data-lucide="square-pen"></i>
+          </button>
+          <button title="Export conversation" id="export">
+            <i data-lucide="download"></i>
+          </button>
+          <button title="Import conversation" id="import">
+            <i data-lucide="upload"></i>
+          </button>
+          <input type="file" id="archive" accept=".json" hidden />
+        </nav>
+        <article id="output" tabindex="0"></article>
+        <div id="empty">
+          <i data-lucide="scan-eye"></i>
+          <h1>What are we working on?</h1>
+        </div>
+        <footer>
+          <div id="error" role="alert"></div>
+          <div class="composer">
+            <textarea
+              id="prompt"
+              aria-label="Prompt"
+              placeholder="Ask a question or describe a task…"
+              rows="4"
+            ></textarea>
+            <div class="tools">
+              <button title="Attach project image" id="attach">
+                <i data-lucide="paperclip"></i>
+              </button>
+              <input type="file" id="image" accept="image/*" hidden />
+              <div class="mode">
+                <label
+                  ><input
+                    type="radio"
+                    name="mode"
+                    value="direct"
+                    checked
+                  />Direct</label
+                ><label
+                  ><input
+                    type="radio"
+                    name="mode"
+                    value="harness"
+                  />Harness</label
+                >
+              </div>
+              <button
+                title="Direct answers once without file access. Harness can edit files, test, challenge and repair its work. Each task starts a new conversation."
+              >
+                i
+              </button>
+              <button id="stop" hidden title="Stop">
+                <i data-lucide="square"></i>
+              </button>
+              <button id="send" title="Run task">
+                <i data-lucide="arrow-up"></i>
+              </button>
+            </div>
+          </div>
+        </footer>
+      </section>
+    </main>
+    <dialog id="models">
+      <form method="dialog">
+        <button title="Close"><i data-lucide="x"></i></button>
+      </form>
+      <h2>Model library</h2>
+      <label>Hugging Face repository<input id="repo" /></label>
+      <label>File in repository<input id="remote" /></label>
+      <label
+        >Access token (optional, saved locally)<input
+          type="password"
+          id="token"
+          autocomplete="off"
+      /></label>
+      <button class="primary" id="download">
+        <i data-lucide="download"></i> Download
+      </button>
+      <label id="drop"
+        >Drop GGUF files or browse<input
+          type="file"
+          id="gguf"
+          multiple
+          accept=".gguf"
+      /></label>
+      <button id="remove">Remove selected model</button>
+      <p id="notice"></p>
+    </dialog>
+  </body>
+</html>

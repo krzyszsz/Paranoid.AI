@@ -1,0 +1,1 @@
+"""ParanoAI local controller."""

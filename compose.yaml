@@ -1,0 +1,31 @@
+name: paranoai
+services:
+  app:
+    build:
+      context: .
+      dockerfile: docker/controller.Dockerfile
+    depends_on: [worker, engine]
+    ports: ["127.0.0.1:8090:8090"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${PARANO_DATA:-./data}:/data:Z
+    environment:
+      PARANO_DEVICE: ${PARANO_DEVICE:-amd}
+      PARANO_PRESET: ${PARANO_PRESET:-48}
+      PARANO_INSTALL: ${PARANO_INSTALL:-}
+      PARANO_ENDPOINT: ${PARANO_ENDPOINT:-}
+      PARANO_ENGINE: ${PARANO_ENGINE:-paranoai-engine}
+    security_opt: [label=disable]
+    stop_grace_period: 30s
+  worker:
+    image: paranoai-worker
+    build: .
+    scale: 0
+  engine:
+    image: paranoai-engine
+    build:
+      context: .
+      dockerfile: docker/llama-cpp-vulkan.Dockerfile
+      args:
+        LLAMA_CPP_REF: bbad387cf9a58ed19722e3a14ea7bdf35331f067
+    scale: 0

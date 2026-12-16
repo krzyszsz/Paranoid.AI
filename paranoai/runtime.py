@@ -1,0 +1,295 @@
+"""Only trusted, fixed Docker options cross the controller boundary."""
+
+import json
+import os
+import subprocess
+
+from .catalog import check, name, shards
+
+MODEL = "paranoai-inference"
+WORKER = "paranoai-task"
+NETWORK = "paranoai-local"
+HARDEN = [
+    "--cap-drop=ALL",
+    "--security-opt=no-new-privileges",
+    "--security-opt=label=disable",
+    "--pids-limit=512",
+    "--init",
+    "-e",
+    "HOME=/tmp",
+]
+LABEL = "paranoai.managed=1"
+
+
+def docker(*args, required=True):
+    proc = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=60)
+    if required and proc.returncode:
+        raise RuntimeError(proc.stderr.strip()[:1500])
+    return proc.stdout.strip() if not proc.returncode else ""
+
+
+def stop(container):
+    if (
+        docker(
+            "inspect",
+            "-f",
+            '{{index .Config.Labels "paranoai.managed"}}',
+            container,
+            required=False,
+        )
+        == "1"
+    ):
+        docker("rm", "-f", container, required=False)
+
+
+def integer(data, key, low, high):
+    value = data[key]
+    if type(value) is not int or not low <= value <= high:
+        raise ValueError(f"{key} must be an integer between {low} and {high}")
+    return value
+
+
+def configure(data, endpoint):
+    context = integer(data, "context", 8192, 262144)
+    budget = integer(data, "budget", 0, context - 2049)
+    maximum = min(context - 1024, max(context // 2, budget + 1024))
+    prompt = data["prompt"]
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ValueError("Enter a prompt")
+    if data["mode"] not in ("direct", "harness"):
+        raise ValueError("Unknown mode")
+    for key in ("internet", "access", "mtp"):
+        if type(data[key]) is not bool:
+            raise ValueError(f"Expected boolean {key}")
+    temperature = float(data["temperature"])
+    top_p = float(data.get("top_p", 0.95))
+    if not 0 <= temperature <= 2 or not 0 < top_p <= 1:
+        raise ValueError("Invalid sampling settings")
+    return dict(
+        mode=data["mode"],
+        internet=data["internet"],
+        config=dict(
+            project_design=dict(title=name(data["project"]), prompt=prompt),
+            implementation_model=dict(
+                name=data["file"],
+                model="local-gguf",
+                base_url=endpoint,
+                context_window=context,
+                max_tokens=maximum,
+                temperature=temperature,
+                top_k=integer(data, "top_k", 0, 500),
+                top_p=top_p,
+                retry_attempts=2,
+                reasoning_budget_tokens=budget,
+                critical_reasoning_budget_tokens=min(maximum - 1, 4 * budget),
+                send_reasoning_budget=bool(budget),
+            ),
+            runtime=dict(
+                workspace="/project",
+                color_transcript=False,
+                print_transcript=True,
+                live_turn_max_chars=0,
+            ),
+            loop=dict(max_approach_reattempts=integer(data, "retries", 0, 1000000)),
+            git_policy=dict(enabled=False),
+        ),
+    )
+
+
+class External:
+    def __init__(self, endpoint):
+        self.endpoint = endpoint.rstrip("/")
+
+    def start(self, data, log, cancel):
+        if not data["internet"]:
+            raise ValueError("Offline mode requires managed local inference")
+
+
+class Llama:
+    endpoint = f"http://{MODEL}:8080/v1"
+
+    def __init__(self, root, host):
+        self.root, self.host = root, host
+
+    def start(self, data, log, cancel):
+        for file in shards(data["file"]):
+            check(self.root / "models" / file)
+        device = os.getenv("PARANO_DEVICE", "amd")
+        gpu = {
+            "amd": ["--device=/dev/dri/renderD128"],
+            "cpu": [],
+            "nvidia": ["--gpus", "all"],
+        }[device]
+        image = os.getenv("PARANO_ENGINE", "paranoai-engine")
+        args = [
+            "--host",
+            "0.0.0.0",
+            "--port",
+            "8080",
+            "--model",
+            "/models/" + data["file"],
+            "--ctx-size",
+            str(data["context"]),
+            "--parallel",
+            "1",
+            "--threads",
+            "8",
+            "--n-gpu-layers",
+            "0" if device == "cpu" else "999",
+            "--flash-attn",
+            "on",
+            "--ubatch-size",
+            str(integer(data, "batch", 32, 2048)),
+            "--batch-size",
+            "2048",
+            "--cache-ram",
+            str(integer(data, "cache", 0, 8192)),
+            "--cache-prompt",
+            "--cache-idle-slots",
+            "--jinja",
+            "--no-context-shift",
+            "--no-ui",
+            "--no-agent",
+        ]
+        if data["budget"]:
+            args += [
+                "--reasoning",
+                "on",
+                "--reasoning-format",
+                "deepseek",
+                "--reasoning-effort",
+                "high",
+            ]
+        if data["mtp"]:
+            args += ["--spec-type", "draft-mtp", "--spec-draft-n-max", "3"]
+        log("Loading " + data["file"])
+        docker(
+            "run",
+            "-d",
+            "--name",
+            MODEL,
+            "--label",
+            LABEL,
+            "--label",
+            "agentic-feedback.model-server=1",
+            "--network",
+            NETWORK,
+            *HARDEN,
+            *gpu,
+            "--read-only",
+            "--tmpfs",
+            "/tmp:size=1g,exec",
+            "--memory=46g",
+            "--memory-swap=46g",
+            "-v",
+            f"{self.host}/models:/models:ro",
+            image,
+            *args,
+        )
+        for _ in range(240):
+            if cancel.wait(1):
+                return
+            if docker(
+                "exec",
+                MODEL,
+                "curl",
+                "-fs",
+                "--max-time",
+                "2",
+                "http://localhost:8080/health",
+                required=False,
+            ):
+                return
+            if docker("inspect", "-f", "{{.State.Running}}", MODEL) != "true":
+                break
+        logs = subprocess.run(
+            ["docker", "logs", "--tail", "12", MODEL], capture_output=True, text=True
+        )
+        raise RuntimeError(
+            "Inference startup failed: " + (logs.stderr + logs.stdout)[-1600:]
+        )
+
+
+class Runtime:
+    def __init__(self, root):
+        self.root = root
+        mounts = json.loads(
+            docker("inspect", "-f", "{{json .Mounts}}", os.environ["HOSTNAME"])
+        )
+        self.host = next(m["Source"] for m in mounts if m["Destination"] == "/data")
+        self.local = Llama(root, self.host)
+        self.external = os.getenv("PARANO_ENDPOINT", "")
+        if not docker("network", "inspect", NETWORK, required=False):
+            docker("network", "create", "--internal", NETWORK)
+        if docker("network", "inspect", "-f", "{{.Internal}}", NETWORK) != "true":
+            raise RuntimeError("Inference network must be internal")
+
+    def run(self, data, log, cancel):
+        engine = (
+            External(self.external)
+            if data.get("external") and self.external
+            else self.local
+        )
+        job = configure(data, engine.endpoint)
+        if docker("ps", "-q", "--filter", "label=agentic-feedback.model-server=1"):
+            raise RuntimeError("Stop the other model server before running")
+        project = self.root / "projects" / data["project"]
+        owner = self.root.stat()
+        if data["access"]:
+            if project.is_symlink():
+                raise ValueError("Project cannot be a symlink")
+            project.mkdir(exist_ok=True)
+            os.chown(project, owner.st_uid or 1000, owner.st_gid or 1000)
+            mount = ["-v", f"{self.host}/projects/{project.name}:/project"]
+        else:
+            mount = ["--tmpfs", "/project:exec,size=1g,mode=1777"]
+        try:
+            engine.start(data, log, cancel)
+            if cancel.is_set():
+                return
+            log("Running " + data["mode"])
+            docker(
+                "create",
+                "--name",
+                WORKER,
+                "--label",
+                LABEL,
+                "-i",
+                *HARDEN,
+                "--user",
+                f"{owner.st_uid or 1000}:{owner.st_gid or 1000}",
+                "--network",
+                NETWORK,
+                "--memory=5g",
+                "-e",
+                "PARANO_STATS=1",
+                *mount,
+                "--entrypoint",
+                "python",
+                "paranoai-worker",
+                "-u",
+                "-m",
+                "feedback_agent.worker",
+            )
+            if data["internet"]:
+                docker("network", "connect", "bridge", WORKER)
+            if cancel.is_set():
+                return
+            with subprocess.Popen(
+                ["docker", "start", "-ai", WORKER],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+            ) as process:
+                process.stdin.write(json.dumps(job))
+                process.stdin.close()
+                for line in process.stdout:
+                    log(line.rstrip())
+                if process.wait():
+                    raise RuntimeError("Worker exited with an error")
+        finally:
+            stop(WORKER)
+            if engine is self.local:
+                stop(MODEL)

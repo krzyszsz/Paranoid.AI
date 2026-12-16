@@ -1197,12 +1197,16 @@ def _main() -> int:
     parser.add_argument("--max-tokens", type=int, default=32768)
     parser.add_argument("--feedback-response-max-tokens", type=int, default=2048)
     parser.add_argument("--manual-grader-profile", default="")
+    parser.add_argument("--defer-grading", action="store_true",
+                        help="Leave successful open-ended submissions for a separate judge")
     parser.add_argument("--manual-grader-reasoning-budget-tokens", type=int)
     parser.add_argument("--manual-grader-max-tokens", type=int, default=8192)
     parser.add_argument("--task-id", action="append", default=[])
     parser.add_argument("--limit", type=int)
     parser.add_argument("--output-dir", default="")
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--retain-completed", action="store_true",
+                        help="Resume an interrupted matrix without retrying measured failures")
     parser.add_argument("--task-timeout-seconds", type=int, default=0)
     parser.add_argument("--docker-isolation", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--print-transcript", action=argparse.BooleanOptionalAction, default=True)
@@ -1232,7 +1236,7 @@ def _main() -> int:
         critical_reasoning_budget_tokens=run_critical_reasoning_budget,
         max_tokens=args.max_tokens,
         feedback_response_max_tokens=args.feedback_response_max_tokens,
-    ) if args.resume else []
+    ) if args.resume or args.retain_completed else []
     if args.dry_run:
         for task in tasks:
             print(f"{task['id']}\t{task['category']}\t{task.get('grading', 'manual')}\t{task['title']}")
@@ -1279,7 +1283,7 @@ def _main() -> int:
             ),
             None,
         )
-        if should_skip_existing_result(existing_result):
+        if should_skip_existing_result(existing_result) or (args.retain_completed and existing_result is not None):
             print(f"{task['id']}: skipped existing {existing_result['grade']} in {existing_result.get('elapsed_seconds', 0):.1f}s")
             continue
         if existing_result is not None:
@@ -1357,7 +1361,7 @@ def _main() -> int:
             docker_image=docker_image,
             manual_grader_profile=(
                 (args.manual_grader_profile or args.implementation_profile)
-                if returncode == 0
+                if returncode == 0 and not args.defer_grading
                 else None
             ),
             manual_grader_reasoning_budget_tokens=args.manual_grader_reasoning_budget_tokens,
