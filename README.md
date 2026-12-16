@@ -1,8 +1,8 @@
 # Paranoid.AI
 
-[![Paranoid.AI: a model corrects its own test](docs/preview.gif)](https://raw.githubusercontent.com/krzyszsz/agenticFeedbackCoding/paranoai/compose-preview/docs/demo.mp4)
+[![Paranoid.AI: a model corrects its own test](docs/preview.gif)](https://cdn.jsdelivr.net/gh/krzyszsz/agenticFeedbackCoding@5d4cd2f/docs/demo.mp4)
 
-**[Watch with sound (30s MP4)](https://raw.githubusercontent.com/krzyszsz/agenticFeedbackCoding/paranoai/compose-preview/docs/demo.mp4)** · [Local player with captions](http://localhost:8090/watch/) after startup
+**[Watch with sound (30s)](https://cdn.jsdelivr.net/gh/krzyszsz/agenticFeedbackCoding@5d4cd2f/docs/demo.mp4)** · [Download MP4](https://raw.githubusercontent.com/krzyszsz/agenticFeedbackCoding/paranoai/compose-preview/docs/demo.mp4) · [Local player with captions](http://localhost:8090/watch/) after startup
 
 The silent preview replays selected review summaries from a real Swift QUASAR
 run. The narrated version includes synthetic speech and original music.
