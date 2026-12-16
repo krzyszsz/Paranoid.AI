@@ -20,7 +20,7 @@ Browser or CLI → Local controller → Direct  → Answer
 With Docker Engine, Compose v2+, Git and a working AMD Linux GPU driver:
 
 ```bash
-git clone https://github.com/krzyszsz/agenticFeedbackCoding.git ParanoAI && cd ParanoAI && docker compose up --build
+git clone -b paranoai/compose-preview https://github.com/krzyszsz/agenticFeedbackCoding.git ParanoAI && cd ParanoAI && docker compose up --build
 ```
 
 Open the private localhost link printed by the app. Choose **Manage models**
