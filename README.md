@@ -1,8 +1,13 @@
-# ParanoAI
+# Paranoid.AI
 
-[![Watch ParanoAI in action](docs/preview.png)](docs/demo.webm)
+[![Paranoid.AI: a model corrects its own test](docs/preview.gif)](https://raw.githubusercontent.com/krzyszsz/agenticFeedbackCoding/paranoai/compose-preview/docs/demo.mp4)
 
-[Watch the 30-second walkthrough](docs/demo.webm) · Real local inference, loading wait shortened.
+**[Watch with sound (30s MP4)](https://raw.githubusercontent.com/krzyszsz/agenticFeedbackCoding/paranoai/compose-preview/docs/demo.mp4)** · [Local player with captions](http://localhost:8090/watch/) after startup
+
+The silent preview replays selected review summaries from a real Swift QUASAR
+run. The narrated version includes synthetic speech and original music.
+If your browser downloads the MP4, open the downloaded file or use the play
+button in the app.
 
 Ask a local model for a quick answer, or let it work in a project, test its
 changes, challenge its assumptions and repair mistakes. **Direct** is one
@@ -20,7 +25,7 @@ Browser or CLI → Local controller → Direct  → Answer
 With Docker Engine, Compose v2+, Git and a working AMD Linux GPU driver:
 
 ```bash
-git clone -b paranoai/compose-preview https://github.com/krzyszsz/agenticFeedbackCoding.git ParanoAI && cd ParanoAI && docker compose up --build
+git clone -b paranoai/compose-preview https://github.com/krzyszsz/agenticFeedbackCoding.git Paranoid.AI && cd Paranoid.AI && docker compose up --build
 ```
 
 Open the private localhost link printed by the app. Choose **Manage models**
@@ -51,6 +56,11 @@ docker compose exec app python -m paranoai --harness --project myproject --offli
 ```
 
 ## Permissions
+
+**Host review** shows a local terminal command for inspecting a saved run's
+tool proposals. This is read-only. It opens no command listener and grants
+the model no host privileges. Treat even apparently harmless proposals as
+untrusted, especially from models without refusal training.
 
 - Project and internet access default to **on**. Harness tools can modify or
   delete project files and send contents over the network. Direct sends only

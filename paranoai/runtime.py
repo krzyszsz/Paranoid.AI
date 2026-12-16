@@ -50,9 +50,25 @@ def integer(data, key, low, high):
 
 
 def configure(data, endpoint):
+    data = {
+        "critical": 0,
+        "layers": 999,
+        "repairs": 7,
+        "final_reviews": 1,
+        "pushbacks": 3,
+        "compromises": 4,
+        **data,
+    }
     context = integer(data, "context", 8192, 262144)
     budget = integer(data, "budget", 0, context - 2049)
     maximum = min(context - 1024, max(context // 2, budget + 1024))
+    critical = integer(data, "critical", 0, maximum - 1) or min(maximum - 1, 4 * budget)
+    if critical < budget:
+        raise ValueError(
+            "Critical budget cannot be smaller than normal thinking budget"
+        )
+    if not data["pushbacks"] and not data["compromises"]:
+        raise ValueError("Keep at least one step review")
     prompt = data["prompt"]
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("Enter a prompt")
@@ -81,7 +97,7 @@ def configure(data, endpoint):
                 top_p=top_p,
                 retry_attempts=2,
                 reasoning_budget_tokens=budget,
-                critical_reasoning_budget_tokens=min(maximum - 1, 4 * budget),
+                critical_reasoning_budget_tokens=critical,
                 send_reasoning_budget=bool(budget),
             ),
             runtime=dict(
@@ -90,7 +106,15 @@ def configure(data, endpoint):
                 print_transcript=True,
                 live_turn_max_chars=0,
             ),
-            loop=dict(max_approach_reattempts=integer(data, "retries", 0, 1000000)),
+            loop=dict(max_approach_reattempts=integer(data, "retries", 1, 1000000)),
+            phases=dict(
+                implementation=dict(max_iterations=integer(data, "repairs", 1, 1000000))
+            ),
+            review_policy=dict(
+                hard_pushback_iterations=integer(data, "pushbacks", 0, 1000000),
+                compromise_iterations=integer(data, "compromises", 0, 1000000),
+                final_review_iterations=integer(data, "final_reviews", 0, 1000000),
+            ),
             git_policy=dict(enabled=False),
         ),
     )
@@ -135,7 +159,9 @@ class Llama:
             "--threads",
             "8",
             "--n-gpu-layers",
-            "0" if device == "cpu" else "999",
+            "0"
+            if device == "cpu"
+            else str(integer({"layers": 999, **data}, "layers", 0, 999)),
             "--flash-attn",
             "on",
             "--ubatch-size",

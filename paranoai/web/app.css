@@ -1,3 +1,13 @@
+@font-face {
+  font-family: Manrope;
+  src: url(/body.woff2);
+  font-weight: 200 800;
+}
+@font-face {
+  font-family: Jet;
+  src: url(/mono.woff2);
+  font-weight: 100 800;
+}
 :root {
   color-scheme: light;
   --base: #fff;
@@ -11,14 +21,14 @@
 }
 :root.dark {
   color-scheme: dark;
-  --base: #181a1c;
-  --side: #202326;
-  --text: #f3f5f7;
-  --sub: #acb8bd;
-  --line: #383e42;
-  --accent: #71e3bf;
-  --muted: #173a31;
-  --think: #f2bf74;
+  --base: #101113;
+  --side: #17181c;
+  --text: #f7f4f1;
+  --sub: #aaaab6;
+  --line: #303137;
+  --accent: #ffb068;
+  --muted: #38291e;
+  --think: #c6b7fd;
 }
 * {
   box-sizing: border-box;
@@ -28,7 +38,7 @@ body {
   background: var(--base);
   color: var(--text);
   font:
-    14px/1.5 system-ui,
+    14px/1.5 Manrope,
     sans-serif;
   height: 100dvh;
 }
@@ -66,7 +76,7 @@ strong svg {
 }
 main {
   display: grid;
-  grid-template-columns: 284px minmax(0, 1fr);
+  grid-template-columns: 300px minmax(0, 1fr);
   height: calc(100% - 60px);
 }
 aside {
@@ -164,6 +174,7 @@ summary {
   height: 16px;
 }
 section {
+  min-width: 0;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -198,26 +209,29 @@ article b {
 article .thinking {
   color: var(--think);
 }
+section:has(#empty:not([hidden])) article {
+  display: none;
+}
 #empty {
-  position: absolute;
-  top: 32%;
+  margin-top: auto;
   width: 100%;
   text-align: center;
   pointer-events: none;
 }
-#empty svg {
-  width: 44px;
-  height: 44px;
-  color: var(--accent);
+#eye {
+  width: min(530px, 92%);
+  height: auto;
+  max-height: 22dvh;
 }
 h1 {
-  font-size: 25px;
-  margin: 10px;
+  font-size: 34px;
+  margin: 16px 14px 22px;
+  font-weight: 650;
 }
 footer {
   width: min(100%, 890px);
   padding: 16px 24px 28px;
-  margin: auto;
+  margin: 0 auto;
 }
 .composer {
   border: 1px solid var(--line);
@@ -310,9 +324,14 @@ h2 {
 #settings {
   display: none;
 }
+#watch {
+  color: var(--accent);
+  display: flex;
+  padding: 7px;
+}
 @media (max-width: 740px) {
   main {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   aside {
     display: none;
@@ -349,8 +368,286 @@ h2 {
     padding: 7px;
   }
 }
-@media (max-height: 540px) {
-  #empty {
+section:has(#empty:not([hidden])) footer {
+  margin-bottom: auto;
+}
+strong em {
+  color: var(--accent);
+  font-style: normal;
+}
+strong {
+  font-weight: 800;
+  gap: 11px;
+  font-size: 21px;
+}
+header {
+  height: 64px;
+  padding: 0 24px;
+}
+main {
+  height: calc(100dvh - 64px);
+}
+#status {
+  color: var(--sub);
+  font: 12px Jet;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-right: 12px;
+}
+#status:before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  background: #48ce9b;
+  border-radius: 50%;
+}
+aside {
+  padding: 12px 22px 24px;
+}
+aside h3,
+aside summary {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 15px;
+  padding: 18px 0 6px;
+  font-weight: 700;
+}
+aside h3:first-child {
+  margin: 0;
+  border: none;
+  padding-top: 9px;
+}
+aside summary:after {
+  content: "+";
+  margin-left: auto;
+}
+aside details[open] summary:after {
+  content: "−";
+}
+aside h3 svg {
+  color: var(--accent);
+}
+aside label {
+  font-weight: 550;
+}
+aside input,
+aside select {
+  font-weight: 500;
+}
+#path {
+  justify-content: flex-start;
+  font: 11px Jet;
+}
+#path svg:last-child {
+  margin-left: auto;
+}
+#manage,
+#hostReview {
+  font-size: 13px;
+  font-weight: 600;
+  margin-top: 8px;
+}
+#hostReview {
+  color: var(--sub);
+}
+.check {
+  gap: 7px;
+  margin: 15px 0;
+}
+.check input {
+  appearance: none;
+  cursor: pointer;
+  order: 2;
+  margin-left: auto;
+  width: 34px;
+  height: 19px;
+  border-radius: 16px;
+  background: var(--line);
+  padding: 3px;
+}
+.check input:checked {
+  background: var(--accent);
+}
+.check input:before {
+  display: block;
+  content: "";
+  border-radius: 50%;
+  background: var(--sub);
+  height: 13px;
+  width: 13px;
+}
+.check input:checked:before {
+  transform: translateX(15px);
+  background: var(--base);
+}
+button[title]:not(:has(svg)) {
+  font-size: 11px;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  color: var(--sub);
+}
+nav {
+  padding: 12px 24px;
+  color: var(--sub);
+}
+nav select {
+  font-weight: 600;
+  font-size: 14px;
+  min-width: 0;
+  max-width: min(480px, calc(100% - 165px));
+  text-overflow: ellipsis;
+}
+.composer {
+  background: var(--side);
+  box-shadow: 0 8px 35px #0001;
+  padding: 15px 16px;
+  border-color: color-mix(in srgb, var(--text) 22%, transparent);
+  border-radius: 16px;
+}
+.composer:focus-within {
+  box-shadow: 0 0 0 3px var(--muted);
+}
+textarea {
+  font-weight: 500;
+  resize: none;
+}
+textarea::placeholder {
+  color: var(--sub);
+}
+.mode {
+  background: var(--base);
+  border: 1px solid var(--line);
+}
+.mode label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  position: relative;
+  padding: 6px 14px;
+}
+.mode svg {
+  width: 15px;
+  height: 15px;
+}
+.mode input {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  cursor: pointer;
+}
+#meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 12px 6px;
+  color: var(--sub);
+  font: 11px Jet;
+}
+#modelLabel {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#stats {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+article {
+  font-size: 15px;
+}
+article summary {
+  color: var(--think);
+  padding: 12px 0;
+}
+article .turn,
+article details {
+  padding-bottom: 15px;
+}
+article b {
+  font: 600 14px Manrope;
+}
+article pre,
+dialog code {
+  display: block;
+  font: 13px/1.7 Jet;
+  background: var(--side);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 16px;
+  overflow: auto;
+}
+dialog code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 740px) {
+  header {
+    padding: 0 12px;
+  }
+  strong {
+    font-size: 17px;
+    gap: 6px;
+  }
+  aside {
+    top: 64px;
+  }
+  nav {
+    padding: 8px 12px;
+  }
+  footer {
+    padding: 10px;
+  }
+  .composer {
+    padding: 10px;
+  }
+  h1 {
+    font-size: 23px;
+  }
+  .mode label {
+    padding: 6px 8px;
+    font-size: 12px;
+  }
+  #status {
+    margin-right: 0;
+    font-size: 11px;
+  }
+}
+@media (max-width: 375px) {
+  .mode svg {
     display: none;
+  }
+  .tools {
+    gap: 5px;
+  }
+  #status {
+    font-size: 0;
+  }
+  #meta {
+    font-size: 10px;
+  }
+}
+@media (max-height: 610px) {
+  #eye {
+    display: none;
+  }
+  h1 {
+    font-size: 19px;
+    margin: 4px;
+  }
+  textarea {
+    height: 64px;
+  }
+}
+@media (max-height: 400px) {
+  #empty,
+  #meta {
+    display: none;
+  }
+  textarea {
+    height: 42px;
   }
 }

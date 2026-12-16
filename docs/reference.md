@@ -1,13 +1,17 @@
 # CLI and benchmark reference
 
-## Quick Start
+## Legacy standalone launcher
+
+For the Paranoid.AI web app and its CLI, use the [Compose instructions](../README.md#start).
+This standalone launcher is for existing installations with the original
+Gemma filenames. The current upstream 26B QAT filenames differ.
 
 Clone the repository, create a local model cache, and run the
 Ubuntu bootstrap for the default Gemma 4 26B A4B QAT MTP profile:
 
 ```bash
-git clone https://github.com/krzyszsz/agenticFeedbackCoding.git
-cd agenticFeedbackCoding
+git clone -b paranoai/compose-preview https://github.com/krzyszsz/agenticFeedbackCoding.git Paranoid.AI
+cd Paranoid.AI
 
 sudo install -d -o "$USER" -g "$(id -gn)" /mnt/hf/models
 

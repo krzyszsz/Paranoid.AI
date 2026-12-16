@@ -42,6 +42,27 @@ const fields = {
     "Prompt cache (MiB)",
     "RAM available for returning to previous prompts.",
   ],
+  layers: [
+    "GPU layers",
+    "999 offloads all eligible layers. Reduce to trade GPU memory for CPU work.",
+  ],
+  critical: [
+    "Critical thinking tokens",
+    "Zero uses four times the regular budget, bounded by the output limit.",
+  ],
+  repairs: [
+    "Implementation attempts",
+    "Maximum attempts per step, including the first.",
+  ],
+  pushbacks: ["Strict reviews", "Reviews before considering compromise."],
+  compromises: [
+    "Compromise reviews",
+    "Additional reviews that can accept a documented limitation.",
+  ],
+  final_reviews: [
+    "Final reviews",
+    "How many times to review the complete result.",
+  ],
   batch: ["Microbatch", "Tokens processed together during prompt evaluation."],
   retries: [
     "Alternative approaches",
@@ -64,7 +85,7 @@ for (const [id, [label, hint]] of Object.entries(fields)) {
 }
 document.querySelectorAll("button[title]").forEach((btn) => {
   btn.setAttribute("aria-label", btn.title);
-  if (btn.textContent === "i")
+  if (btn.textContent.trim() === "i")
     btn.onclick = (e) => {
       e.preventDefault();
       alert(btn.title);
@@ -76,6 +97,12 @@ class Settings {
       top_k: 20,
       top_p: 0.95,
       retries: 1,
+      critical: 0,
+      layers: 999,
+      repairs: 7,
+      pushbacks: 3,
+      compromises: 4,
+      final_reviews: 1,
       ...this.profiles[$("preset").value],
     };
     for (const k of Object.keys(fields)) $(k).value = p[k];
@@ -122,7 +149,10 @@ class Settings {
   }
   path() {
     $("path").querySelector("span").textContent =
-      this.state.host + "/projects/" + $("project").value;
+      "projects/" + $("project").value;
+    $("path").title =
+      "Copy " + this.state.host + "/projects/" + $("project").value;
+    modelLabel();
   }
 }
 class Conversation {
@@ -135,6 +165,9 @@ class Conversation {
     this.offset = 0;
     this.text = "";
     $("output").replaceChildren();
+    $("stats").textContent = "";
+    this.current = null;
+    $("export").disabled = true;
     $("empty").hidden = !!id;
     $("history").value = id;
   }
@@ -143,13 +176,70 @@ class Conversation {
       bottom = el.scrollHeight - el.scrollTop - el.clientHeight < 70;
     this.text += text;
     for (const part of text.split(/(^===== .*? =====$)/gm)) {
-      if (part.startsWith("===== ")) {
-        const b = document.createElement("b");
-        b.textContent = part.replaceAll("=====", "").trim();
-        if (/reason|thinking/i.test(part)) b.className = "thinking";
-        el.append(b);
-      } else el.append(document.createTextNode(part));
+      if (/^===== .* =====$/.test(part)) {
+        const title = part.slice(6, -6);
+        if (title === "END TURN") {
+          if (this.current?.dataset.review) {
+            try {
+              const record = JSON.parse(
+                this.current.textContent.slice(
+                  this.current.textContent.indexOf("{"),
+                ),
+              );
+              if (record.phase && record.summary) {
+                const summary = document.createElement("div");
+                summary.className = "turn";
+                const heading = document.createElement("b");
+                heading.textContent =
+                  String(record.phase).replaceAll("_", " ") +
+                  " · " +
+                  (record.status || record.decision || "");
+                summary.append(
+                  heading,
+                  document.createTextNode(record.summary),
+                );
+                this.current.parentElement.before(summary);
+              }
+            } catch {
+              /* Always retain the original text even for partial receipts. */
+            }
+          }
+          this.current = null;
+          continue;
+        }
+        const fold =
+          /reason|thinking|system|usage|context|REQUEST|RESPONSE|VALIDATED|EFFECTIVE|^USER$/i.test(
+            title,
+          );
+        const box = document.createElement(fold ? "details" : "div");
+        const heading = document.createElement(fold ? "summary" : "b");
+        heading.textContent = title;
+        box.className = fold ? "thinking" : "turn";
+        this.current = document.createElement("div");
+        if (
+          ["VALIDATED FEEDBACK DECISION", "HARNESS EFFECTIVE REVIEW"].includes(
+            title,
+          )
+        )
+          this.current.dataset.review = "1";
+        box.append(heading, this.current);
+        el.append(box);
+      } else if (part.trim()) {
+        const target = this.current || el;
+        for (const segment of part.split(/(```[^\n]*\n[\s\S]*?```)/g)) {
+          if (segment.startsWith("```")) {
+            const code = document.createElement("pre");
+            code.textContent = segment
+              .replace(/^```[^\n]*\n/, "")
+              .replace(/```$/, "")
+              .trimEnd();
+            target.append(code);
+          } else target.append(document.createTextNode(segment));
+        }
+      }
     }
+    const rate = text.match(/[\d.]+ tokens\/s/g)?.at(-1);
+    if (rate) $("stats").textContent = rate;
     if (bottom) el.scrollTop = el.scrollHeight;
   }
   async poll() {
@@ -165,7 +255,10 @@ class Conversation {
         settings.refresh(info);
         options(
           "history",
-          [["", "New task"], ...info.history.map((k) => [k, k])],
+          [
+            ["", "New task"],
+            ...info.history.map((k) => [k, info.titles[k] || k]),
+          ],
           this.id,
         );
         if (!this.id && info.active) this.select(info.active);
@@ -174,10 +267,15 @@ class Conversation {
       $("send").hidden = !!info.active;
       $("stop").hidden = !info.active;
       if (this.id) {
-        const id = this.id,
-          offset = this.offset;
-        const event = await api("events?id=" + id + "&offset=" + offset);
-        if (id === this.id && offset === this.offset && event.size) {
+        const id = this.id;
+        let more = true;
+        while (more && this.id === id) {
+          const offset = this.offset;
+          const event = await api("events?id=" + id + "&offset=" + offset);
+          if (id !== this.id || offset !== this.offset) break;
+          more = event.more;
+          $("export").disabled = more || info.active === id;
+          if (!event.size) break;
           this.offset += event.size;
           this.append(event.text);
         }
@@ -201,15 +299,37 @@ const settings = new Settings(),
 bind("theme", () => {
   localStorage.dark = document.documentElement.classList.toggle("dark");
 });
-document.documentElement.classList.toggle("dark", localStorage.dark === "true");
+document.documentElement.classList.toggle(
+  "dark",
+  localStorage.dark !== "false",
+);
+function modelLabel() {
+  const file = $("file").value;
+  $("modelLabel").textContent =
+    file.replace(/-00001-of-\d{5}/, "").replace(".gguf", "") +
+    ($("mtp").checked ? " · MTP" : "");
+  $("file").title = file;
+}
+bind("mtp", modelLabel, "change");
+bind("hostReview", () => {
+  $("reviewCommand").textContent = chat.id
+    ? "python3 -m paranoai.review " + chat.id
+    : "Select a run first.";
+  $("review").showModal();
+});
 bind("settings", () =>
   document.querySelector("aside").classList.toggle("show"),
 );
 bind("project", () => settings.path(), "input");
-bind("path", () =>
-  navigator.clipboard.writeText($("path").querySelector("span").textContent),
+bind("path", () => navigator.clipboard.writeText($("path").title.slice(5)));
+bind(
+  "preset",
+  () => {
+    settings.apply();
+    modelLabel();
+  },
+  "change",
 );
-bind("preset", () => settings.apply(), "change");
 bind("savePreset", async () => {
   const name = prompt("Preset name");
   if (!name) return;
@@ -256,6 +376,7 @@ bind(
     );
     $("mtp").checked = known?.mtp ?? false;
     if (!known) $("budget").value = 0;
+    modelLabel();
   },
   "change",
 );
@@ -345,5 +466,43 @@ bind(
   },
   "change",
 );
+// Draw an iris from fine traces. The wave envelope follows the outline of an eye.
+function iris() {
+  const ctx = $("eye").getContext("2d");
+  ctx.clearRect(0, 0, 1080, 310);
+  const dark = document.documentElement.classList.contains("dark");
+  ctx.strokeStyle = dark ? "#ffb56b" : "#ad4500";
+  ctx.save();
+  ctx.translate(540, 155);
+  for (let i = -25; i <= 25; i++) {
+    ctx.globalAlpha = 0.25 + 0.6 * Math.abs(i / 25);
+    ctx.beginPath();
+    for (let x = -530; x <= 530; x += 2) {
+      const u = Math.abs(x);
+      const y =
+        i * 5.35 * Math.exp(-(u * u) / 42600) +
+        Math.sin(u / 65 + i * 0.09) * 42 * Math.sin((Math.PI * u) / 530);
+      ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = dark ? "#101113" : "#fff";
+  ctx.beginPath();
+  ctx.arc(0, 0, 99, 0, Math.PI * 2);
+  ctx.fill();
+  for (let i = 0; i < 222; i++) {
+    ctx.rotate((Math.PI * 2) / 222);
+    ctx.lineWidth = 1.8;
+    ctx.globalAlpha = 0.5 + 0.5 * Math.cos(i * 13) ** 2;
+    ctx.beginPath();
+    ctx.moveTo(41 + 10 * Math.sin(i * 19) ** 2, 0);
+    ctx.lineTo(79 + 17 * Math.cos(i * 7) ** 2, 0);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+iris();
+bind("theme", iris);
 chat.poll();
 setInterval(() => chat.poll(), 1100);

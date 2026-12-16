@@ -1,4 +1,4 @@
-# ParanoAI design
+# Paranoid.AI design
 
 Goal: start with one Compose command, choose a model and work in one project.
 A normal user never needs to edit a JSON configuration or install Python.

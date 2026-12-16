@@ -28,13 +28,23 @@ class Controller:
         self.status = "Ready"
 
     def info(self):
+        history = sorted(self.history.glob("*.log"), reverse=True)
+
+        def title(file):
+            with file.open(errors="replace") as stream:
+                first = stream.readline(140).strip()
+                if first == "===== You =====":
+                    first = stream.readline(100).strip()
+                return first or file.stem
+
         return dict(
             models=self.catalog.installed(),
             presets=PRESETS,
             custom=json.loads(self.presets.read_text())
             if self.presets.exists()
             else {},
-            history=sorted([p.stem for p in self.history.glob("*.log")], reverse=True),
+            history=[p.stem for p in history],
+            titles={p.stem: title(p) for p in history[:100]},
             projects=sorted(p.name for p in self.projects.iterdir() if p.is_dir()),
             host=self.runtime.host,
             external=bool(self.runtime.external),
@@ -178,11 +188,15 @@ class API(BaseHTTPRequestHandler):
         app = self.server.app
         url = urlparse(self.path)
         params = parse_qs(url.query)
+        if self.command == "GET" and url.path.startswith("/watch/"):
+            return self.player(url.path[7:] or "index.html")
         assets = {
             "/": ("index.html", "text/html; charset=utf-8"),
             "/app.js": ("app.js", "text/javascript"),
             "/app.css": ("app.css", "text/css"),
             "/icons.js": ("icons.js", "text/javascript"),
+            "/body.woff2": ("body.woff2", "font/woff2"),
+            "/mono.woff2": ("mono.woff2", "font/woff2"),
         }
         if url.path in assets and self.command == "GET":
             file, mime = assets[url.path]
@@ -218,9 +232,47 @@ class API(BaseHTTPRequestHandler):
             raise ValueError("Request too large")
         return self.reply(app.action(url.path[1:], json.loads(self.rfile.read(size))))
 
+    def player(self, file):
+        media = {
+            "index.html": "text/html; charset=utf-8",
+            "player.css": "text/css",
+            "demo.mp4": "video/mp4",
+            "demo.webm": "video/webm",
+            "preview.png": "image/png",
+            "demo.vtt": "text/vtt",
+        }
+        if file not in media:
+            return self.reply({}, 404)
+        path = Path(__file__).resolve().parents[1] / "docs" / file
+        size = path.stat().st_size
+        start, end = 0, size - 1
+        span = self.headers.get("Range")
+        if span:
+            import re
+
+            match = re.fullmatch(r"bytes=(\d+)-(\d*)", span)
+            if not match:
+                return self.reply({}, 416)
+            start = int(match[1])
+            end = min(end, int(match[2] or end))
+            if start > end:
+                return self.reply({}, 416)
+        self.send_response(206 if span else 200)
+        if span:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(end - start + 1))
+        self.send_header("Content-Type", media[file])
+        self.end_headers()
+        with path.open("rb") as stream:
+            stream.seek(start)
+            self.wfile.write(stream.read(end - start + 1))
+
     def handle_api(self):
         try:
             self.route()
+        except (ConnectionResetError, BrokenPipeError):
+            return
         except (ValueError, KeyError, TypeError, OSError) as exc:
             self.reply(dict(error=str(exc)), 400)
 

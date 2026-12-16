@@ -1,4 +1,4 @@
-# Measuring ParanoAI
+# Measuring Paranoid.AI
 
 The chat UI and the benchmark have different Direct output contracts. The
 benchmark requests a file bundle in one shot. The UI displays a chat answer.

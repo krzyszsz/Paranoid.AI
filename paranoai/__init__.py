@@ -1,1 +1,1 @@
-"""ParanoAI local controller."""
+"""Paranoid.AI local controller."""

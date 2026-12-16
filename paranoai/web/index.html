@@ -1,17 +1,28 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>ParanoAI</title>
+    <title>Paranoid.AI</title>
     <link rel="stylesheet" href="/app.css" />
     <script defer src="/icons.js"></script>
     <script defer src="/app.js"></script>
   </head>
   <body>
     <header>
-      <strong><i data-lucide="scan-eye"></i>ParanoAI</strong>
+      <strong
+        ><i data-lucide="scan-eye"></i><span>Paranoid<em>.AI</em></span></strong
+      >
       <span id="status" role="status">Connecting</span>
+      <a
+        id="watch"
+        href="/watch/"
+        target="_blank"
+        rel="noopener"
+        title="Watch walkthrough"
+        aria-label="Watch walkthrough"
+        ><i data-lucide="play"></i
+      ></a>
       <button id="theme" title="Switch theme">
         <i data-lucide="sun-moon"></i>
       </button>
@@ -21,6 +32,7 @@
     </header>
     <main>
       <aside>
+        <h3><i data-lucide="folder-open"></i>Workspace</h3>
         <label
           >Project<input
             id="project"
@@ -31,12 +43,13 @@
         <button id="path" title="Copy project location">
           <i data-lucide="folder"></i><span></span><i data-lucide="copy"></i>
         </button>
+        <h3><i data-lucide="cpu"></i>Inference</h3>
         <label>Preset<select id="preset"></select></label>
         <label>Model<select id="file"></select></label>
         <button id="manage">
           <i data-lucide="package-open"></i> Manage models
         </button>
-        <h3>Permissions</h3>
+        <h3><i data-lucide="shield-check"></i>Permissions</h3>
         <label class="check"
           ><input type="checkbox" id="access" checked /> Project files
           <button
@@ -66,10 +79,14 @@
             <i data-lucide="bookmark"></i> Save preset
           </button>
         </details>
+        <button id="hostReview">
+          <i data-lucide="terminal"></i>Host review
+        </button>
       </aside>
       <section>
         <nav>
-          <select id="history" aria-label="Conversation"></select>
+          <i data-lucide="history"></i
+          ><select id="history" aria-label="Conversation"></select>
           <button title="New task" id="new">
             <i data-lucide="square-pen"></i>
           </button>
@@ -83,8 +100,13 @@
         </nav>
         <article id="output" tabindex="0"></article>
         <div id="empty">
-          <i data-lucide="scan-eye"></i>
-          <h1>What are we working on?</h1>
+          <canvas
+            id="eye"
+            width="1080"
+            height="310"
+            aria-hidden="true"
+          ></canvas>
+          <h1>What are we building today?</h1>
         </div>
         <footer>
           <div id="error" role="alert"></div>
@@ -102,18 +124,15 @@
               <input type="file" id="image" accept="image/*" hidden />
               <div class="mode">
                 <label
-                  ><input
-                    type="radio"
-                    name="mode"
-                    value="direct"
-                    checked
-                  />Direct</label
+                  ><input type="radio" name="mode" value="direct" checked /><i
+                    data-lucide="zap"
+                  ></i
+                  >Direct</label
                 ><label
-                  ><input
-                    type="radio"
-                    name="mode"
-                    value="harness"
-                  />Harness</label
+                  ><input type="radio" name="mode" value="harness" /><i
+                    data-lucide="layers"
+                  ></i
+                  >Harness</label
                 >
               </div>
               <button
@@ -129,9 +148,28 @@
               </button>
             </div>
           </div>
+          <div id="meta">
+            <span id="modelLabel"></span><span id="stats"></span>
+          </div>
         </footer>
       </section>
     </main>
+    <dialog id="review">
+      <form method="dialog">
+        <button title="Close"><i data-lucide="x"></i></button>
+      </form>
+      <h2>Host review</h2>
+      <p>
+        Model output is untrusted. Host commands can expose private data or
+        destroy files. Review each proposal independently, especially with
+        unrestricted models.
+      </p>
+      <p>
+        Open a saved run and start the local reviewer in your terminal. It
+        displays proposed commands for inspection, never executes them.
+      </p>
+      <code id="reviewCommand"></code>
+    </dialog>
     <dialog id="models">
       <form method="dialog">
         <button title="Close"><i data-lucide="x"></i></button>
