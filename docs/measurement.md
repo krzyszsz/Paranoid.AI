@@ -81,7 +81,8 @@ was added.
 
 ## Memory checks
 
-Run only one inference server on the Radeon 8060S at a time. Start from an
+Run only one inference server on the Radeon 8060S at a time. Managed Direct
+and Harness use the same `min_p=0` sampling floor. Start from an
 unloaded baseline, load each preset and make two short Direct requests in
 Docker. Sample the increase in AMD GTT plus VRAM and the fall in Linux
 `MemAvailable` every 200 ms; read the server's cgroup v2 `memory.peak` before
@@ -90,13 +91,13 @@ They are not guarantees for long prompts, concurrent tools or discrete GPUs.
 
 | Preset | Model | GPU allocation delta (GiB) | Server peak (GiB) | Available memory drop (GiB) |
 |---|---|---:|---:|---:|
-| 8 | Qwen2.5 Coder 3B | 2.66 | 0.29 | 1.71 |
-| 12 | Qwen2.5 Coder 7B | 6.35 | 0.12 | 5.59 |
-| 48 | Swift QUASAR | 25.58 | 21.50 | 35.73 |
+| 8 | Qwen2.5 Coder 3B | 2.66 | 0.11 | 2.20 |
+| 12 | Qwen2.5 Coder 7B | 6.35 | 0.21 | 5.28 |
+| 48 | Swift QUASAR | 25.58 | 29.18 | 34.73 |
 
 The 3B model answered 411 instead of 391 for 23 times 17. The 7B model and
 Swift answered correctly. For `''.join(sorted(set('data')))`, the 3B model
-and Swift gave the right characters with quotes or a code block. The 7B model
+added quotes around the right characters and Swift returned `adt`. The 7B model
 returned `'data'` instead of `adt`. A successful load is not a recommendation
 for quality.
 

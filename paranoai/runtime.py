@@ -178,6 +178,8 @@ class Llama:
             str(data["context"]),
             "--parallel",
             "1",
+            "--min-p",
+            "0",
             "--threads",
             "8",
             "--n-gpu-layers",

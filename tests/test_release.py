@@ -121,6 +121,10 @@ def test_container_limits_and_no_browser_publication(monkeypatch, tmp_path, key)
     engine = Llama(tmp_path, tmp_path)
     engine.start({**preset, "local_api_key": "ignored"}, print, Mock())
     args = seen.call_args.args
+    assert (
+        float(args[args.index("--min-p") + 1])
+        == DEFAULT_CONFIG["implementation_model"]["min_p"]
+    )
     assert f"--memory={min(46, int(key))}g" in args
     assert "--publish" not in args
     assert ("draft-mtp" in args) == preset["mtp"]
