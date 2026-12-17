@@ -8,6 +8,8 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from .catalog import HERETIC
+
 
 def call(route, data=None):
     key = os.environ.get("PARANOID_KEY")
@@ -47,7 +49,7 @@ def main():
     )
     parser.add_argument(
         "--project",
-        default="sandbox",
+        default=None,
         help="Folder under data/projects (default: sandbox)",
     )
     parser.add_argument(
@@ -85,11 +87,11 @@ def main():
     options = dict(top_k=20, retries=1)
     options.update(preset)
     options.update(
-        project=args.project,
+        project=args.project or "sandbox",
         prompt=args.prompt,
         mode="harness" if args.harness else "direct",
-        internet=not args.offline,
-        access=not args.scratch,
+        internet=not args.offline and preset["file"] != HERETIC,
+        access=not args.scratch and (preset["file"] != HERETIC or bool(args.project)),
     )
     if args.download:
         if preset["file"] in state["models"]:

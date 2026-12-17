@@ -10,10 +10,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from .catalog import PRESETS, Catalog, check, name, shards
+from .catalog import HEAD_OWNERS, PRESETS, Catalog, check, model_files, name
 from .handoff import prepare
 from .hub_token import HubAccessError
 from .runtime import Runtime, model_settings
+from .stats import RunStats
 
 
 def storage_error(exc):
@@ -47,7 +48,30 @@ class Controller:
         self.status = "Ready"
         self.error = ""
         self.default = os.getenv("PARANOID_PRESET") or "48"
-        self.download_issue = None
+        self.pending_download = root / ".download.json"
+        self.download_issue = self.interrupted_download()
+        self.stats = None
+
+    def interrupted_download(self):
+        try:
+            if self.pending_download.is_symlink():
+                return None
+            pending = json.loads(self.pending_download.read_text())
+            ident = name(pending["id"])
+            repo, file = pending["repo"], pending["file"]
+            if not isinstance(repo, str) or not isinstance(file, str):
+                return None
+            if not (self.history / (ident + ".log")).is_file():
+                return None
+            return dict(
+                id=ident,
+                repo=repo,
+                file=file,
+                access=False,
+                message="Previous download did not finish. Review the model and retry to resume.",
+            )
+        except (ValueError, TypeError, KeyError, OSError):
+            return None
 
     def setup(self, install):
         installed = self.catalog.installed()
@@ -58,7 +82,8 @@ class Controller:
                 (k for k, p in PRESETS.items() if p["file"] in installed), "48"
             )
         if install == "none" or (
-            install == "auto" and (installed or self.runtime.external)
+            install == "auto"
+            and (installed or self.runtime.external or self.download_issue)
         ):
             return
         preset = PRESETS[self.default]
@@ -87,6 +112,7 @@ class Controller:
             ) from None
 
     def info(self):
+        stats = self.stats
         history = sorted(self.history.glob("*.log"), reverse=True)
         warning = ""
         try:
@@ -111,6 +137,7 @@ class Controller:
             network_access=os.getenv("PARANOID_BIND") == "0.0.0.0",
             unfinished=self.catalog.unfinished(installed),
             presets=PRESETS,
+            device=os.getenv("PARANOID_DEVICE", "amd"),
             custom=saved,
             warning=warning,
             error=self.error,
@@ -122,6 +149,7 @@ class Controller:
             default=self.default,
             active=self.active,
             status=self.status,
+            stats=stats.snapshot() if stats else None,
         )
 
     def start(self, kind, data):
@@ -155,11 +183,25 @@ class Controller:
 
                 try:
                     if kind == "run":
+                        self.stats = RunStats(data, os.getenv("PARANOID_DEVICE", "amd"))
+                        self.runtime.telemetry = self.stats.record
                         log("===== You =====")
                         log(data["prompt"])
                         self.runtime.run(data, log, self.cancel)
                     else:
+                        # Reopen the same download after a reboot, without persisting
+                        # form credentials or automatically repeating a network request.
+                        pending = self.pending_download.with_suffix(".tmp")
+                        pending.unlink(missing_ok=True)
+                        with pending.open("x") as stream:
+                            json.dump(
+                                dict(id=ident, repo=data["repo"], file=data["file"]),
+                                stream,
+                            )
+                        pending.replace(self.pending_download)
                         self.catalog.download(data, log, self.cancel)
+                        if not self.cancel.is_set():
+                            self.pending_download.unlink(missing_ok=True)
                     status = "Finished"
                 except Exception as exc:
                     if isinstance(exc, HubAccessError):
@@ -183,7 +225,17 @@ class Controller:
         except OSError as exc:
             status, error = "Error", storage_error(exc)
         finally:
+            if self.stats:
+                try:
+                    (self.history / (ident + ".stats.json")).write_text(
+                        json.dumps(self.stats.snapshot(finished=True))
+                    )
+                except OSError:
+                    # Diagnostics must not change the outcome of a completed task.
+                    pass
+                self.runtime.telemetry = None
             with self.lock:
+                self.stats = None
                 if kind == "download" and status in ("Error", "Stopped"):
                     self.download_issue = dict(
                         id=ident,
@@ -208,7 +260,14 @@ class Controller:
                 raise ValueError(
                     "Install the selected local model before preparing a host task."
                 )
-            return {"id": prepare(self.root, data["prompt"], settings)}
+            return {
+                "id": prepare(
+                    self.root,
+                    data["prompt"],
+                    settings,
+                    unattended=data.get("unattended", False),
+                )
+            }
         if kind in ("run", "download"):
             if kind == "run":
                 self.runtime.validate(data)
@@ -234,10 +293,14 @@ class Controller:
             with self.lock:
                 if self.active:
                     raise ValueError("Wait until the current task finishes")
-                for file in shards(data["file"]):
+                for file in model_files(data["file"]):
                     path = self.catalog.models / file
                     path.unlink(missing_ok=True)
                     path.with_suffix(".partial").unlink(missing_ok=True)
+                issue = self.download_issue or self.interrupted_download()
+                if issue and Path(issue["file"]).name == data["file"]:
+                    self.pending_download.unlink(missing_ok=True)
+                    self.download_issue = None
         elif kind == "preset":
             key = name(data["name"])
             with self.lock:
@@ -306,7 +369,7 @@ class Controller:
             tmp.replace(dest)
         finally:
             tmp.unlink(missing_ok=True)
-        return dict(file=file)
+        return dict(file=HEAD_OWNERS.get(file, file))
 
 
 class API(BaseHTTPRequestHandler):
@@ -358,7 +421,8 @@ class API(BaseHTTPRequestHandler):
             if url.path == "/info":
                 return self.reply(app.info())
             if url.path == "/events":
-                file = app.history / (name(params["id"][0]) + ".log")
+                ident = name(params["id"][0])
+                file = app.history / (ident + ".log")
                 with file.open("rb") as f:
                     f.seek(int(params["offset"][0]))
                     block = f.read(256 * 1024)
@@ -366,11 +430,20 @@ class API(BaseHTTPRequestHandler):
                     # An offset counts source bytes, never re-encoded characters.
                     # Leave a split UTF-8 character for the next page.
                     text, consumed = codecs.utf_8_decode(block, "replace", not more)
+                    stats = None
+                    if not more and ident != app.active:
+                        try:
+                            stats = json.loads(
+                                (app.history / (ident + ".stats.json")).read_text()
+                            )
+                        except (ValueError, OSError):
+                            pass
                     return self.reply(
                         dict(
                             text=text,
                             size=consumed,
                             more=more,
+                            stats=stats,
                         )
                     )
             return self.reply({}, 404)

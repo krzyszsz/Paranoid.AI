@@ -12,7 +12,7 @@ from web_support import Fake
 
 from paranoid_ai import __main__ as cli
 from paranoid_ai import hub_token
-from paranoid_ai.catalog import PRESETS, name, shards
+from paranoid_ai.catalog import GEMMA, MTP_HEADS, PRESETS, model_files, name, shards
 from paranoid_ai.runtime import configure
 from paranoid_ai.server import Controller
 
@@ -31,7 +31,7 @@ def test_shards():
 
 @pytest.mark.parametrize(
     "install,selected",
-    [("auto", "48"), ("8", "8"), ("Original", "Original"), ("none", None)],
+    [("auto", "48"), ("none", None), *((key, key) for key in PRESETS)],
 )
 def test_first_launch_and_restart(tmp_path, install, selected):
     app = Controller(tmp_path, Fake())
@@ -45,13 +45,44 @@ def test_first_launch_and_restart(tmp_path, install, selected):
             "download",
             {"repo": preset["repo"], "file": preset.get("folder", "") + preset["file"]},
         )
-        for part in shards(preset["file"]):
+        for part in model_files(preset["file"]):
             (app.catalog.models / part).touch()
         app.start.reset_mock()
         app.setup(install)
         app.setup("auto")
         assert app.info()["default"] == selected
     app.start.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "args, access",
+    [
+        ([], False),
+        (["--project", "example"], True),
+        (["--project", "example", "--scratch"], False),
+    ],
+)
+def test_uncensored_cli_needs_explicit_project_and_stays_offline(
+    args, access, monkeypatch
+):
+    state = dict(
+        presets=PRESETS, custom={}, default="Heretic", active="", status="Finished"
+    )
+    api = Mock(
+        side_effect=[
+            state,
+            {"id": "task"},
+            state,
+            {"text": "", "size": 0, "more": False},
+        ]
+    )
+    monkeypatch.setattr(sys, "argv", ["paranoid_ai", "--harness", *args, "Inspect"])
+    monkeypatch.setattr(cli, "call", api)
+    assert cli.main() == 0
+    route, data = api.call_args_list[1].args
+    assert route == "run"
+    assert not data["internet"]
+    assert data["access"] is access
 
 
 @pytest.mark.parametrize(
@@ -117,7 +148,33 @@ def test_invalid_replacement_does_not_leak_or_overwrite_token(
     for secret in ("hf_bad", "hf_existing"):
         assert secret not in json.dumps(app.info())
         assert secret not in (app.history / "rejected.log").read_text()
+        assert secret not in app.pending_download.read_text()
     fetch.assert_not_called()
+
+
+def test_unfinished_download_restore_and_removal(tmp_path):
+    app = Controller(tmp_path, Fake())
+    partial = app.catalog.models / "test.partial"
+
+    def interrupted(data, log, cancel):
+        partial.write_bytes(b"GGUF")
+        cancel.set()
+
+    app.catalog.download = interrupted
+    app.execute(
+        "download",
+        dict(repo="one/two", file="Q4/test.gguf", token="hf_neverPersist"),
+        "interrupted",
+    )
+    assert app.status == "Stopped"
+    restarted = Controller(tmp_path, Fake())
+    assert restarted.download_issue["file"] == "Q4/test.gguf"
+    assert "hf_neverPersist" not in app.pending_download.read_text()
+    restarted.action("remove", {"file": "test.gguf"})
+    assert not partial.exists() and not restarted.download_issue
+    assert not Controller(tmp_path, Fake()).download_issue
+    app.pending_download.write_text("{")
+    assert not Controller(tmp_path, Fake()).download_issue
 
 
 def test_revoked_saved_token_requires_replacement_not_restart(tmp_path, verified_hub):
@@ -256,8 +313,7 @@ def test_config(preset, tmp_path):
 
     job = configure(
         dict(
-            **preset,
-            top_k=20,
+            **{"top_k": 20, **preset},
             retries=1,
             prompt="Example",
             mode="harness",
@@ -272,6 +328,46 @@ def test_config(preset, tmp_path):
     config = load_config(path, repo_root=tmp_path)
     assert not config.git_policy.enabled
     assert config.implementation_model.reasoning_budget_tokens == preset["budget"]
+    assert config.implementation_model.top_k == preset.get("top_k", 20)
+
+
+def test_gemma_bundle_does_not_publish_head_as_a_model(service, monkeypatch):
+    from hashlib import sha256
+
+    app, _ = service
+    weights = {GEMMA: b"GGUF" + bytes(32), MTP_HEADS[GEMMA]: b"GGUF" + bytes(36)}
+    metadata = Mock(ok=True)
+    metadata.json.return_value = {
+        "sha": "hash",
+        "siblings": [
+            {
+                "rfilename": key,
+                "lfs": {"size": len(payload), "sha256": sha256(payload).hexdigest()},
+            }
+            for key, payload in weights.items()
+        ],
+    }
+
+    def response(url, **kwargs):
+        if "/api/models/" in url:
+            return metadata
+        file = url.split("resolve/hash/")[1]
+        if file == MTP_HEADS[GEMMA]:
+            assert (
+                GEMMA not in app.info()["models"] and GEMMA in app.info()["unfinished"]
+            )
+        reply = MagicMock(ok=True, status_code=200)
+        reply.__enter__.return_value = reply
+        reply.iter_content.return_value = [weights[file]]
+        return reply
+
+    monkeypatch.setattr(requests, "get", response)
+    app.catalog.download(PRESETS["Gemma"], print, app.cancel)
+    assert GEMMA in app.info()["models"]
+    assert model_files(GEMMA)[1] not in app.info()["models"]
+    app.action("remove", {"file": GEMMA})
+    assert not any((app.catalog.models / file).exists() for file in model_files(GEMMA))
+    assert not app.info()["unfinished"]
 
 
 def test_review_bounds():

@@ -1,6 +1,7 @@
 """Interactive, single-task host harness. Never invoked by the controller."""
 
 import argparse
+import json
 import os
 import secrets
 import sys
@@ -16,7 +17,20 @@ from .handoff import review
 from .runtime import Llama, configure
 
 
-def host_agent(task, workspace, preset, endpoint, key):
+class HostDeclined(KeyboardInterrupt):
+    """Stop the whole workflow. A refusal is not a failed tool to retry."""
+
+
+def approve_action(action, details):
+    # Escape control characters, including terminal escapes and bidi overrides.
+    print(f"\nParanoid.AI | {action} as your user (no sandbox)")
+    print(json.dumps(details, ensure_ascii=True, indent=2))
+    code = secrets.token_hex(2)
+    if input(f"Type {code} to allow this action, or Enter to stop: ").strip() != code:
+        raise HostDeclined("Host action declined. No later actions were started.")
+
+
+def host_agent(task, workspace, preset, endpoint, key, *, unattended=False):
     if any(
         os.getenv(k)
         for k in (
@@ -46,7 +60,11 @@ def host_agent(task, workspace, preset, endpoint, key):
         if (workspace / settings["runtime"][field]).is_symlink():
             raise ValueError("Host runbook cannot be a symlink")
     settings["implementation_model"]["api_key"] = key
-    return FeedbackLoopAgent(config_from_dict(settings, workspace), host_session=True)
+    return FeedbackLoopAgent(
+        config_from_dict(settings, workspace),
+        host_session=True,
+        approve_action=None if unattended else approve_action,
+    )
 
 
 def main():
@@ -61,6 +79,11 @@ def main():
         help="Installed local model preset (default: 48)",
     )
     source.add_argument("--request", help="Single-use task ID from Paranoid.AI")
+    parser.add_argument(
+        "--unattended",
+        action="store_true",
+        help="Allow all reviewed commands and writes after one terminal confirmation",
+    )
     parser.add_argument(
         "--workspace",
         type=Path,
@@ -78,12 +101,17 @@ def main():
         parser.error("Choose a working directory, not the filesystem root")
     preset = PRESETS[args.preset]
     if args.request:
-        file, task, preset = review(root, args.request)
+        file, task, preset = review(root, args.request, unattended=args.unattended)
     print("Paranoid.AI | HOST EXECUTION / NO SANDBOX")
     print(
-        "Commands run as you, without per-command confirmation. They can read, "
+        "Commands run as you. They can read, "
         "delete or transmit files outside the working directory and change services. "
         "Model review is not protection. Do not use untrusted models or inputs."
+    )
+    print(
+        "Unattended: no further confirmation."
+        if args.unattended
+        else "Confirm each model command and file write here. An approved command can start other processes."
     )
     print("Model:", preset["file"], "\nWorking directory:", repr(str(workspace)))
     print("The harness writes workflow files and logs there. One task only.")
@@ -97,14 +125,20 @@ def main():
     assert_no_model_server_running()
     if args.request:
         # Exactly one consenting terminal may claim this request.
-        review(root, args.request)
+        review(root, args.request, unattended=args.unattended)
         file.unlink()
     key = secrets.token_urlsafe(32)
     model = Llama(root, root, local_api_key=key)
     try:
         model.start(preset, print, threading.Event())
-        agent = host_agent(task, workspace, preset, model.endpoint, key)
-        summary = agent.run()
+        agent = host_agent(
+            task, workspace, preset, model.endpoint, key, unattended=args.unattended
+        )
+        try:
+            summary = agent.run()
+        except HostDeclined as exc:
+            print(str(exc))
+            return 1
         print("Result:", summary["final_status"])
         return (
             0

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import secrets
-from typing import Any
+from typing import Any, Callable
 
 from .command_checks import CommandChecks
 from .completion import Completion
@@ -49,10 +49,12 @@ class FeedbackLoopAgent:
         implementation_client: Any | None = None,
         feedback_client: Any | None = None,
         host_session: bool = False,
+        approve_action: Callable[[str, dict[str, Any]], None] | None = None,
     ):
         if host_session and config.runtime.docker_isolation:
             raise ValueError("Host commands require a separate local session")
         self.host_session = host_session
+        self.approve_action = approve_action
         self.config = config
         self.workspace = config.runtime.workspace
         self.state_dir = self.workspace / ".agent_state"

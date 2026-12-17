@@ -7,6 +7,10 @@ from .hub_token import HubAccessError, HubToken
 
 SWIFT = "Swift-Qwen4-35B-A3B-QUASAR-Q4_K_XL-00001-of-00002.gguf"
 ORIGINAL = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+HERETIC = "Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00001-of-00002.gguf"
+GEMMA = "gemma-4-31B-it-qat-UD-Q4_K_XL.gguf"
+MTP_HEADS = {GEMMA: "MTP/mtp-gemma-4-31B-it-Q4_0.gguf"}
+HEAD_OWNERS = {Path(path).name: model for model, path in MTP_HEADS.items()}
 PRESETS = {
     "48": dict(
         label="Swift 35B",
@@ -32,19 +36,65 @@ PRESETS = {
         batch=2048,
     ),
 }
-for size, params in [(8, 3), (12, 7), (24, 14)]:
-    PRESETS[str(size)] = dict(
-        label=f"Coder {params}B",
-        memory=size,
-        file=f"qwen2.5-coder-{params}b-instruct-q4_k_m.gguf",
-        repo=f"Qwen/Qwen2.5-Coder-{params}B-Instruct-GGUF",
-        context=16384 if size == 8 else 32768,
-        budget=0,
-        temperature=0.2,
-        mtp=False,
-        cache=512,
-        batch=512,
-    )
+PRESETS.update(
+    {
+        "Heretic": dict(
+            PRESETS["48"],
+            label="Heretic v3 35B",
+            file=HERETIC,
+            isolated=True,
+            repo="OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF",
+        ),
+        "Gemma": dict(
+            label="Gemma 4 31B QAT",
+            memory=40,
+            file=GEMMA,
+            repo="unsloth/gemma-4-31B-it-qat-GGUF",
+            context=65536,
+            budget=4096,
+            mtp=True,
+            temperature=1,
+            top_k=64,
+            cache=2048,
+            batch=512,
+        ),
+        "24": dict(
+            PRESETS["48"],
+            label="Swift 35B Q3 · SSD",
+            memory=24,
+            file=SWIFT.replace("Q4_K_XL", "Q3_K_XL"),
+            lazy=True,
+            context=32768,
+            budget=2048,
+            cache=512,
+            batch=256,
+        ),
+        "12": dict(
+            label="Qwen3.5 9B",
+            memory=12,
+            file="Qwen3.5-9B-UD-Q4_K_XL.gguf",
+            repo="unsloth/Qwen3.5-9B-GGUF",
+            context=32768,
+            budget=2048,
+            mtp=False,
+            temperature=0.6,
+            cache=512,
+            batch=512,
+        ),
+        "8": dict(
+            label="Coder 3B",
+            memory=8,
+            file="qwen2.5-coder-3b-instruct-q4_k_m.gguf",
+            repo="Qwen/Qwen2.5-Coder-3B-Instruct-GGUF",
+            context=16384,
+            budget=0,
+            temperature=0.2,
+            mtp=False,
+            cache=512,
+            batch=512,
+        ),
+    }
+)
 
 
 def name(value):
@@ -68,6 +118,14 @@ def shards(file):
         file[: match.start()] + f"-{i:05}-of-{count:05}.gguf"
         for i in range(1, count + 1)
     ]
+
+
+def model_files(file):
+    """Local files that make up one library entry, including a separate MTP head."""
+    parts = shards(file)
+    if file in MTP_HEADS:
+        parts.append(Path(MTP_HEADS[file]).name)
+    return parts
 
 
 def check(file):
@@ -118,7 +176,7 @@ class Catalog:
         installed = []
         for file in sorted(files):
             try:
-                if files.issuperset(shards(file)):
+                if file not in HEAD_OWNERS and files.issuperset(model_files(file)):
                     installed.append(file)
             except ValueError:
                 continue
@@ -134,10 +192,11 @@ class Catalog:
             ):
                 continue
             first = re.sub(r"-\d{5}-of-", "-00001-of-", p.with_suffix(".gguf").name)
+            first = HEAD_OWNERS.get(first, first)
             try:
-                if first not in installed and p.with_suffix(".gguf").name in shards(
-                    first
-                ):
+                if first not in installed and p.with_suffix(
+                    ".gguf"
+                ).name in model_files(first):
                     partial.add(first)
             except ValueError:
                 continue
@@ -152,7 +211,11 @@ class Catalog:
         path = Path(data["file"])
         if path.is_absolute() or ".." in path.parts:
             raise ValueError("Invalid path")
-        parts = shards(path.name)
+        if path.name in HEAD_OWNERS:
+            raise ValueError(
+                "Choose the main model. Its MTP head downloads automatically."
+            )
+        parts = model_files(path.name)
         token = self.token.verified(data.get("token"))
         headers = {"Authorization": "Bearer " + token} if token else {}
         metadata = requests.get(
@@ -166,7 +229,11 @@ class Catalog:
             item["rfilename"]: item.get("lfs") or {} for item in info["siblings"]
         }
         for part in parts:
-            remote = str(path.with_name(part))
+            remote = (
+                MTP_HEADS[path.name]
+                if part in HEAD_OWNERS
+                else str(path.with_name(part))
+            )
             entry = entries.get(remote, {})
             expected = entry.get("sha256")
             if not expected:

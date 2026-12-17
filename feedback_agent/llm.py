@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
 import threading
 import time
@@ -10,8 +9,8 @@ import urllib.request
 from collections.abc import Callable
 from typing import TextIO
 
+from . import telemetry
 from .config import ModelConfig
-
 
 MIN_MODEL_RESPONSE_BYTES = 1_000_000
 MAX_MODEL_RESPONSE_BYTES = 64 * 1024 * 1024
@@ -324,13 +323,9 @@ class OpenAICompatClient:
             choice = body["choices"][0]
             self.last_response_finish_reason = str(choice.get("finish_reason") or "")
             usage = body.get("usage")
+            telemetry.response(body)
             if isinstance(usage, dict):
                 self.last_response_usage = dict(usage)
-                if os.environ.get("PARANOID_STATS") == "1":
-                    speed = (body.get("timings") or {}).get("predicted_per_second")
-                    rate = f", {speed:.1f} tokens/s" if isinstance(speed, (float, int)) else ""
-                    print(f"[usage] {usage.get('prompt_tokens', '?')} input, "
-                          f"{usage.get('completion_tokens', '?')} output{rate}", flush=True)
             msg = choice["message"]
             return format_assistant_message(msg, preserve_reasoning=self.cfg.preserve_reasoning)
 

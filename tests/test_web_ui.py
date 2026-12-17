@@ -142,7 +142,8 @@ def test_preset_project_and_tab_have_distinct_lifetimes(service, page):
     page.uncheck("#internet")
     page.select_option("#preset", "12")
     page.click("aside summary")
-    page.check("#external")
+    expect(page.locator("#engine option[value=external]")).to_be_enabled()
+    page.select_option("#engine", "external")
     values = {
         "cache": "0",
         "layers": "0",
@@ -168,7 +169,8 @@ def test_preset_project_and_tab_have_distinct_lifetimes(service, page):
     expect(page.locator("#preset")).to_have_value("my-settings")
     expect(page.locator("#prompt")).to_have_value("")
     expect(page.locator("html")).not_to_have_class("dark")
-    for field in ("external", "access", "internet"):
+    expect(page.locator("#engine")).to_have_value("local")
+    for field in ("access", "internet"):
         expect(page.locator("#" + field)).not_to_be_checked()
     for field, value in values.items():
         expect(page.locator("#" + field)).to_have_value(value)
@@ -190,6 +192,10 @@ def test_preset_project_and_tab_have_distinct_lifetimes(service, page):
     expect(fresh.locator("html")).not_to_have_class("dark")
     fresh.select_option("#preset", "my-settings")
     expect(fresh.locator("#temperature")).to_have_value("0.45")
+    fresh.click("#theme")
+    expect(page.locator("html")).to_have_class("dark")
+    expect(page.locator("#project")).to_have_value("case-42")
+    expect(page.locator("#access")).not_to_be_checked()
     fresh.close()
     app.presets.write_text("{")
     page.reload()
@@ -228,7 +234,8 @@ def test_all_model_controls_have_accessible_help(service, page, monkeypatch):
         mtp="Multi-token",
         access="temporary",
         internet="model downloads",
-        external="endpoint",
+        engine="engine",
+        lazy="SSD",
         project="folder",
     )
 
@@ -248,7 +255,7 @@ def test_all_model_controls_have_accessible_help(service, page, monkeypatch):
     for field, hint in hints.items():
         check_help(f"label[for='{field}'] + .help button", hint)
     expect(page.locator("#preset option[value='12']")).to_have_text(
-        "12 GB RAM · Coder 7B"
+        "12 GiB RAM · Qwen3.5 9B"
     )
     expect(page.locator("#webAccess")).to_contain_text("localhost only")
     check_help("#webAccess button", "PARANOID_BIND=0.0.0.0")
@@ -267,9 +274,9 @@ def test_all_model_controls_have_accessible_help(service, page, monkeypatch):
 
 
 def test_interrupted_public_model_resumes_from_correct_byte_after_reload(
-    service, page, monkeypatch, verified_hub
+    service, page, monkeypatch, verified_hub, http_server
 ):
-    app, _ = service
+    app, url = service
     payload = b"GGUF" + bytes(range(100))
     path = "Q4/example.gguf"
     metadata = Mock(ok=True)
@@ -304,8 +311,24 @@ def test_interrupted_public_model_resumes_from_correct_byte_after_reload(
     page.click("#download")
     expect(page.locator("#output")).to_contain_text("Incomplete download")
     expect(page.locator("#models")).not_to_be_visible()
-    page.reload()
+    assert not app.active
+    pending = json.loads(app.pending_download.read_text())
+    assert pending == {
+        "id": page.input_value("#history"),
+        "repo": "owner/repo",
+        "file": path,
+    }
+    for part in app.catalog.models.glob("*.gguf"):
+        part.unlink()
+    app = http_server.app = Controller(app.root, Fake())
+    app.setup("auto")
+    assert not app.active and fetch.call_count == 2
+    expect(page.locator("#error")).to_contain_text("latest private link")
+    page.goto(url + "/#" + app.key)
+    expect(page.locator("#status")).to_have_text("Ready")
+    assert page.url == url + "/"
     page.click("#retryDownload")
+    expect(page.locator("#token")).to_have_value("")
     expect(page.locator("#repo")).to_have_value("owner/repo")
     expect(page.locator("#remote")).to_have_value(path)
     expect(page.locator("#download")).to_contain_text("Resume")
@@ -314,6 +337,7 @@ def test_interrupted_public_model_resumes_from_correct_byte_after_reload(
     assert fetch.call_args.kwargs["headers"] == {"Range": "bytes=37-"}
     verified_hub.assert_not_called()
     assert not app.info()["unfinished"] and not app.info()["download_issue"]
+    assert not app.pending_download.exists()
     assert (app.catalog.models / "example.gguf").read_bytes() == payload
     page.click("aside summary")
     page.once("dialog", lambda d: d.accept("custom-weights"))
@@ -326,6 +350,48 @@ def test_interrupted_public_model_resumes_from_correct_byte_after_reload(
     page.click("#manage")
     expect(page.locator("#remote")).to_have_value(path)
     expect(page.locator("#repo")).to_have_value("owner/repo")
+
+
+def test_first_install_with_revoked_token_can_return_to_anonymous_download(
+    service, page, monkeypatch, verified_hub
+):
+    from urllib.error import HTTPError
+
+    app, _ = service
+    app.catalog.token.save("hf_revokedTest")
+    verified_hub.side_effect = HTTPError(
+        "https://huggingface.co/api/whoami-v2", 401, "invalid", {}, None
+    )
+    file = PRESETS["12"]["file"]
+    gguf = b"GGUF" + bytes(42)
+    metadata = Mock(ok=True)
+    metadata.json.return_value = {
+        "sha": "revision",
+        "siblings": [{"rfilename": file, "lfs": {"sha256": sha256(gguf).hexdigest()}}],
+    }
+    content = MagicMock(status_code=200, ok=True)
+    content.__enter__.return_value = content
+    content.iter_content.return_value = [gguf]
+    get = Mock(side_effect=[metadata, content])
+    monkeypatch.setattr(requests, "get", get)
+    page.select_option("#preset", "12")
+    page.click("#manage")
+    page.click("#download")
+    expect(page.locator("#retryReason")).to_contain_text("rejected")
+    expect(page.locator("#token")).to_be_focused()
+    assert "hf_revokedTest" not in app.pending_download.read_text()
+    assert not get.called
+    page.once("dialog", lambda d: d.accept())
+    page.click("#forgetToken")
+    expect(page.locator("#notice")).to_contain_text("Token removed")
+    page.click("#download")
+    expect(page.locator("#status")).to_have_text("Finished")
+    assert verified_hub.call_count == 1 and get.call_count == 2
+    assert all(
+        "Authorization" not in call.kwargs["headers"] for call in get.call_args_list
+    )
+    assert not app.catalog.token.path.exists()
+    assert (app.catalog.models / file).read_bytes() == gguf
 
 
 def test_bad_upload_can_be_corrected_and_split_model_completed(service, page):
@@ -518,6 +584,170 @@ def test_model_library_and_image_permissions(service, page, monkeypatch):
     page.evaluate(paste)
     expect(page.locator("#prompt")).not_to_have_value("")
     assert len(list((app.projects / "sandbox").glob("*.png"))) == 1
+
+
+@pytest.mark.parametrize("head_first", [True, False])
+def test_gemma_local_upload_selects_the_main_model(page, service, head_first):
+    from paranoid_ai.catalog import GEMMA, model_files
+
+    app, _ = service
+    page.click("#manage")
+    files = [
+        dict(name=f, mimeType="application/octet-stream", buffer=b"GGUF" + bytes(32))
+        for f in model_files(GEMMA)
+    ]
+    page.locator("#gguf").set_input_files(files[::-1] if head_first else files)
+    expect(page.locator("#file")).to_have_value(GEMMA)
+    expect(page.locator("#preset")).to_have_value("Gemma")
+    expect(page.locator("#mtp")).to_be_checked()
+    assert not app.info()["unfinished"]
+
+
+def test_host_mode_requires_separate_explicit_consent_and_exact_command(page, service):
+    from paranoid_ai.handoff import review
+
+    app, _ = service
+    page.fill("#prompt", "Check a file")
+    page.click("#hostReview")
+    expect(page.locator("#reviewEach")).to_be_checked()
+    page.check("#hostConsent")
+    page.fill("#hostTask", "Check a file again")
+    expect(page.locator("#hostConsent")).not_to_be_checked()
+    page.check("#hostConsent")
+    page.check("#unattended")
+    expect(page.locator("#hostConsent")).not_to_be_checked()
+    expect(page.locator("#prepareHost")).to_be_disabled()
+    expect(page.locator("#review")).to_contain_text("No further prompts")
+    page.check("#hostConsent")
+    page.click("#prepareHost")
+    command = page.locator("#reviewCommand")
+    expect(command).to_have_text(
+        re.compile(
+            r"^python3 -m paranoid_ai\.host --request [a-f0-9]{64} --unattended$"
+        )
+    )
+    ident = command.inner_text().split()[-2]
+    with pytest.raises(ValueError, match="mode"):
+        review(app.root, ident)
+    assert review(app.root, ident, unattended=True)[1] == "Check a file again"
+    assert not hasattr(app.runtime, "data")
+    page.keyboard.press("Escape")
+    page.click("#hostReview")
+    expect(page.locator("#reviewEach")).to_be_checked()
+    expect(page.locator("#hostConsent")).not_to_be_checked()
+
+
+def test_engine_selection_layer_offload_and_isolated_preset(page, service):
+    app, _ = service
+    page.click("aside summary")
+    expect(page.locator("#engine option[value=local]")).to_contain_text("Vulkan")
+    expect(page.locator("#engine option[value=external]")).to_be_disabled()
+    page.select_option("#preset", "24")
+    expect(page.locator("#lazy")).to_be_checked()
+    expect(page.locator("#memory")).to_have_value("24")
+    expect(page.locator("#context")).to_have_value("32768")
+    page.fill("#layers", "23")
+    page.once("dialog", lambda dialog: dialog.accept("partial-gpu"))
+    page.click("#savePreset")
+    expect(page.locator("#preset")).to_have_value("partial-gpu")
+    page.reload()
+    expect(page.locator("#layers")).to_have_value("23")
+    expect(page.locator("#lazy")).to_be_checked()
+    page.select_option("#preset", "Gemma")
+    expect(page.locator("#top_k")).to_have_value("64")
+    expect(page.locator("#mtp")).to_be_checked()
+    page.select_option("#preset", "Heretic")
+    for field in ("access", "internet"):
+        expect(page.locator("#" + field)).not_to_be_checked()
+    expect(page.locator(".riskNote")).to_contain_text("Uncensored")
+    page.reload()
+    expect(page.locator("#access")).not_to_be_checked()
+    page.select_option("#preset", "48")
+    app.runtime.external = True
+    page.check("#internet")
+    page.click("aside summary")
+    expect(page.locator("#engine option[value=external]")).to_be_enabled()
+    page.select_option("#engine", "external")
+    page.fill("#prompt", "test")
+    page.click("#send")
+    expect(page.locator("#status")).to_have_text("Finished")
+    assert app.runtime.data["external"] is True
+
+
+def test_stats_live_history_and_untrusted_chat(page, service):
+    app, _ = service
+    finish = threading.Event()
+
+    def run(data, log, cancel):
+        app.runtime.telemetry(
+            {
+                "kind": "live",
+                "generated": 21,
+                "context": 72,
+                "processed": 51,
+                "speed": 31.25,
+            }
+        )
+        log("9999 tokens/s")
+        finish.wait(15)
+        for i in (1, 2):
+            app.runtime.telemetry(
+                {
+                    "kind": "call",
+                    "input": 100,
+                    "output": 50,
+                    "cached": 25,
+                    "speed": 40 * i,
+                    "processed": 75,
+                    "decode_ms": 1000 / i,
+                    "prefill_ms": 500,
+                    "accepted": 30,
+                    "draft": 40,
+                }
+            )
+
+    app.runtime.run = run
+    page.fill("#prompt", "stats test")
+    page.click("#send")
+    try:
+        expect(page.locator("#stats")).to_contain_text("31.3 tok/s")
+        page.click("#stats")
+        expect(page.locator("#runDetails")).to_contain_text("21 generated")
+        expect(page.locator("#runDetails")).to_contain_text("72 / 65,536")
+        page.keyboard.press("Escape")
+    finally:
+        finish.set()
+    expect(page.locator("#stats")).to_contain_text("80.0 tok/s")
+    page.reload()
+    for width, height in [(1280, 850), (390, 844), (320, 568), (844, 390)]:
+        page.set_viewport_size({"width": width, "height": height})
+        expect(page.locator("#stats")).to_contain_text("80.0 tok/s")
+        page.click("#stats")
+        for value in ("53.3 tok/s", "150.0 tok/s", "75.0%", "25.0%", "200", "100"):
+            expect(page.locator("#runDetails")).to_contain_text(value)
+        assert page.locator("#runDetails").evaluate(
+            "el=>el.scrollWidth<=el.clientWidth"
+        )
+        page.keyboard.press("Escape")
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    ident = page.input_value("#history")
+    (app.history / (ident + ".stats.json")).write_text('{"model":{},"calls":2}')
+    page.reload()
+    expect(page.locator("#output")).to_contain_text("stats test")
+    expect(page.locator("#stats")).to_have_count(0)
+    page.click("#new")
+    expect(page.locator("#stats")).to_have_count(0)
+    page.locator("#archive").set_input_files(
+        dict(
+            name="import.json",
+            mimeType="application/json",
+            buffer=json.dumps(
+                {"version": 1, "text": "9999 tokens/s", "stats": {"speed": 9999}}
+            ).encode(),
+        )
+    )
+    expect(page.locator("#output")).to_contain_text("9999")
+    expect(page.locator("#stats")).to_have_count(0)
 
 
 def test_browser(service, page, tmp_path):

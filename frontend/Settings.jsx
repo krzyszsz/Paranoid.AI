@@ -56,13 +56,13 @@ const fields = {
   ],
   batch: [
     "Microbatch",
-    "How much input to process at once. Reduce this if loading a long prompt runs out of memory.",
+    "Tokens processed together when reading a prompt. Smaller batches use less working memory but can slow down long prompts.",
     32,
     2048,
   ],
   layers: [
     "GPU layers",
-    "Parts of the model to run on the graphics card. 999 uses all eligible layers. Lower this to save GPU memory by using the slower CPU.",
+    "999 runs all eligible layers on the GPU. Zero moves them to the CPU. Fewer GPU layers can save graphics memory, but still need system RAM and may be slower.",
     0,
     999,
   ],
@@ -151,6 +151,7 @@ export function Host({ api, options, info, prompt, close }) {
   const dialog = useRef(null);
   const [task, setTask] = useState(prompt);
   const [enabled, enable] = useState(false);
+  const [unattended, setUnattended] = useState(false);
   const [command, setCommand] = useState("");
   const [error, report] = useState("");
   const [busy, setBusy] = useState(false);
@@ -164,9 +165,14 @@ export function Host({ api, options, info, prompt, close }) {
       const { id } = await api.request("host-request", {
         prompt: task,
         settings: options,
+        unattended,
       });
       if (!/^[0-9a-f]{64}$/.test(id)) throw Error("Invalid request ID");
-      setCommand("python3 -m paranoid_ai.host --request " + id);
+      setCommand(
+        "python3 -m paranoid_ai.host --request " +
+          id +
+          (unattended ? " --unattended" : ""),
+      );
     } catch (err) {
       report(err.message);
     } finally {
@@ -176,14 +182,16 @@ export function Host({ api, options, info, prompt, close }) {
   return (
     <dialog id="review" ref={dialog} onClose={close}>
       <Close />
-      <h2>Host execution</h2>
+      <h2>
+        <Terminal /> Host execution
+      </h2>
       <p class="danger">
-        No sandbox. Commands run as your user, without asking again.
+        No sandbox. Commands run with your account's full access.
       </p>
       <p>
         Harness can change services, delete files or send secrets online.
-        Browser permissions do not apply. Only use trusted models, tasks and
-        projects.
+        Project and Internet switches do not apply. Never use untrusted or
+        uncensored models on the host.
       </p>
       <p class="hostModel">Local model: {modelName(options.file)}</p>
       {!installed ? (
@@ -191,8 +199,9 @@ export function Host({ api, options, info, prompt, close }) {
       ) : command ? (
         <>
           <p>
-            Run from the checkout in a Linux terminal within 10 minutes. Check
-            the task and folder before confirming. The command works once.
+            Start this separate process in a Linux terminal from the app folder
+            within 10 minutes. Review the task and working folder before
+            confirming. The command works once.
           </p>
           <code id="reviewCommand">{command}</code>
           <button
@@ -212,23 +221,63 @@ export function Host({ api, options, info, prompt, close }) {
         </>
       ) : (
         <>
+          <fieldset id="approvalMode">
+            <legend>Terminal approval</legend>
+            {[
+              [
+                false,
+                "Ask every time",
+                "Review each model command and file write. A command can start other processes.",
+              ],
+              [
+                true,
+                "Unattended",
+                "Approve once for the entire task. No further prompts.",
+              ],
+            ].map(([value, title, detail]) => (
+              <label key={title}>
+                <input
+                  type="radio"
+                  name="approval"
+                  id={value ? "unattended" : "reviewEach"}
+                  checked={unattended === value}
+                  disabled={busy}
+                  onChange={() => {
+                    setUnattended(value);
+                    enable(false);
+                  }}
+                />
+                <span>
+                  <b>{title}</b>
+                  {detail}
+                </span>
+              </label>
+            ))}
+          </fieldset>
           <label for="hostTask">
             One task in host-work (Linux, Python 3.11+)
           </label>
           <textarea
             id="hostTask"
             rows="4"
+            disabled={busy}
             value={task}
-            onInput={(e) => setTask(e.target.value)}
+            onInput={(e) => {
+              setTask(e.target.value);
+              enable(false);
+            }}
           />
           <label class="ack">
             <input
               id="hostConsent"
+              disabled={busy}
               type="checkbox"
               checked={enabled}
               onChange={(e) => enable(e.target.checked)}
             />{" "}
-            Allow host access for this task after terminal confirmation
+            {unattended
+              ? "Allow unattended host access for this task"
+              : "Allow host access with approval for each action"}
           </label>
           <button
             id="prepareHost"
@@ -267,6 +316,8 @@ export function Sidebar({
   const select = (id, p) => {
     setPreset(id);
     setOptions(p);
+    if (info.presets.Heretic?.file === p.file)
+      setPermissions({ access: false, internet: false, external: false });
   };
   const location = info.host + "/projects/" + project;
   const [copied, copy] = useState(false);
@@ -329,7 +380,7 @@ export function Sidebar({
       </h3>
       <div class="field">
         <label for="preset">Memory preset</label>
-        <Help text="GB is the memory budget you can spare for inference, not a download size. B means billions of model parameters. Leave room for the system and other apps. A preset selects the model and its settings." />
+        <Help text="GiB is the memory budget you can spare for inference, not a download size. B means billions of model parameters. Leave room for the system and other apps. A preset selects the model and its settings." />
         <select
           id="preset"
           value={preset}
@@ -338,12 +389,14 @@ export function Sidebar({
           }
         >
           {!preset && <option value="">Custom</option>}
-          <optgroup label="Available memory">
-            {Object.entries(info.presets).map(([k, p]) => (
-              <option key={k} value={k}>
-                {p.memory || 48} GB RAM · {p.label}
-              </option>
-            ))}
+          <optgroup label="Available RAM for inference">
+            {Object.entries(info.presets)
+              .sort(([, a], [, b]) => (a.memory ?? 48) - (b.memory ?? 48))
+              .map(([k, p]) => (
+                <option key={k} value={k}>
+                  {p.memory || 48} GiB RAM · {p.label}
+                </option>
+              ))}
           </optgroup>
           {Object.keys(info.custom).length > 0 && (
             <optgroup label="Saved presets">
@@ -386,6 +439,12 @@ export function Sidebar({
         <ShieldCheck />
         Permissions
       </h3>
+      {options.file === info.presets.Heretic?.file && (
+        <p class="riskNote">
+          Uncensored model. Keep files and Internet off for a disposable
+          workspace.
+        </p>
+      )}
       <Toggle
         id="access"
         checked={permissions.access}
@@ -402,6 +461,32 @@ export function Sidebar({
       />
       <details>
         <summary>Advanced</summary>
+        <div class="field">
+          <label for="engine">Inference engine</label>
+          <Help text="Local llama.cpp uses the device selected at startup. External sends prompts to the engine set by PARANOID_ENDPOINT. It needs networking and ignores local loading settings." />
+          <select
+            id="engine"
+            value={permissions.external ? "external" : "local"}
+            onChange={(e) =>
+              permission("external")(e.target.value === "external")
+            }
+          >
+            <option value="local">
+              llama.cpp ·{" "}
+              {{ amd: "Vulkan", nvidia: "CUDA", cpu: "CPU" }[info.device]}
+            </option>
+            <option value="external" disabled={!info.external}>
+              External {info.external ? "endpoint" : "(not configured)"}
+            </option>
+          </select>
+        </div>
+        <Toggle
+          id="lazy"
+          label="On-demand weights"
+          checked={options.lazy}
+          onChange={(v) => set("lazy", v)}
+          help="Use memory mapping and read supported embedding rows from disk as needed. Qwen4 benefits most on a fast SSD. This does not stream every weight or cap GPU use."
+        />
         <div id="numbers">
           {Object.entries(fields).map(([k, [label, hint, min, max, step]]) => (
             <div key={k}>
@@ -428,15 +513,6 @@ export function Sidebar({
           label="Native MTP"
           help="Multi-token prediction can speed up replies by drafting several tokens at once. Turn it off unless both model and engine support it."
         />
-        {info.external && (
-          <Toggle
-            id="external"
-            checked={permissions.external}
-            onChange={permission("external")}
-            label="External engine"
-            help="Use the administrator-configured inference endpoint instead of local loading. Requires internet access."
-          />
-        )}
         <button id="savePreset" onClick={save}>
           <Bookmark />
           Save preset
@@ -498,12 +574,14 @@ export function Library({
       throw Error(
         "Wait for the current task to finish or stop it before uploading.",
       );
+    let model;
     for (const f of files) {
       report("Uploading " + f.name);
-      await api.upload(f);
+      const name = await api.upload(f);
+      model ??= name;
     }
     const state = await refresh();
-    const first = files[0].name.replace(
+    const first = model.replace(
       /-\d{5}-of-(\d{5})\.gguf$/,
       "-00001-of-$1.gguf",
     );
@@ -563,7 +641,7 @@ export function Library({
           </label>
           <p id="tokenHint">
             {info.token_saved
-              ? "Leave blank to use your saved token."
+              ? "Leave blank to reuse your saved token. Private or gated models require access from that account. Forget the token for anonymous downloads."
               : "Public models usually need no token. For private or gated models, paste a read token with access. Saved locally after a successful download."}
           </p>
           <input

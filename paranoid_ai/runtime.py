@@ -3,10 +3,11 @@
 import json
 import os
 import re
+import secrets
 import subprocess
 from typing import Protocol
 
-from .catalog import check, name, shards
+from .catalog import HEAD_OWNERS, MTP_HEADS, check, name, shards
 
 MODEL = "paranoid-ai-inference"
 WORKER = "paranoid-ai-task"
@@ -51,6 +52,27 @@ def stop(container):
         docker("rm", "-f", container, required=False)
 
 
+def create_container(name, *args):
+    """A host restart can leave our fixed names attached to exited containers."""
+    command = ("create", "--name", name, "--label", LABEL, *args)
+    try:
+        return docker(*command)
+    except RuntimeError:
+        previous = docker(
+            "container",
+            "inspect",
+            "-f",
+            '{{.Id}} {{.State.Status}} {{index .Config.Labels "paranoid-ai.managed"}}',
+            name,
+            required=False,
+        ).split()
+        if len(previous) != 3 or previous[1:] != ["exited", "1"]:
+            raise
+        # Use the inspected ID and never force removal if it was restarted.
+        docker("rm", previous[0])
+        return docker(*command)
+
+
 def integer(data, key, low, high):
     value = data[key]
     if type(value) is not int or not low <= value <= high:
@@ -77,6 +99,7 @@ def model_settings(data):
                 "top_k",
                 "top_p",
                 "mtp",
+                "lazy",
                 "layers",
                 "memory",
                 "batch",
@@ -91,6 +114,10 @@ def model_settings(data):
         }
     )
     shards(settings["file"])
+    if settings["file"] in HEAD_OWNERS:
+        raise ValueError("Choose the main model, not its MTP head.")
+    if type(settings.get("lazy", False)) is not bool:
+        raise ValueError("Expected a boolean for on-demand loading")
     integer(settings, "batch", 32, 2048)
     integer(settings, "cache", 0, 8192)
     integer({"layers": 999, **settings}, "layers", 0, 999)
@@ -265,6 +292,15 @@ class Llama:
             "--no-ui",
             "--no-agent",
         ]
+        if data.get("lazy"):
+            args += [
+                "--load-mode",
+                "mmap",
+                "--lazy-mode",
+                "on",
+                "--ctx-checkpoints",
+                "2",
+            ]
         if data["budget"]:
             args += [
                 "--reasoning",
@@ -276,6 +312,10 @@ class Llama:
             ]
         if data["mtp"]:
             args += ["--spec-type", "draft-mtp", "--spec-draft-n-max", "3"]
+            if data["file"] in MTP_HEADS:
+                head = MTP_HEADS[data["file"]].split("/")[-1]
+                check(self.root / "models" / head)
+                args += ["--model-draft", "/models/" + head]
         network = ["--network", NETWORK]
         if self.local_api_key:
             # Only the interactive terminal launcher can publish inference.
@@ -283,12 +323,8 @@ class Llama:
             args += ["--api-key", self.local_api_key]
         limit = min(46, integer({"memory": 48, **data}, "memory", 4, 48))
         log("Loading " + data["file"])
-        self.container = docker(
-            "create",
-            "--name",
+        self.container = create_container(
             MODEL,
-            "--label",
-            LABEL,
             "--label",
             "agentic-feedback.model-server=1",
             *network,
@@ -352,6 +388,7 @@ class Llama:
 
 class Runtime:
     def __init__(self, root):
+        self.telemetry = None
         self.worker = None
         self.root = root
         mounts = json.loads(
@@ -397,6 +434,8 @@ class Runtime:
             else self.local
         )
         job = configure(data, engine.endpoint)
+        tag = "[metrics:" + secrets.token_hex(16) + "]"
+        job.update(telemetry=tag, watch_slot=engine is self.local)
         if docker("ps", "-q", "--filter", "label=agentic-feedback.model-server=1"):
             raise RuntimeError("Stop the other model server before running")
         project = self.root / "projects" / data["project"]
@@ -414,12 +453,8 @@ class Runtime:
             if cancel.is_set():
                 return
             log("Running " + data["mode"])
-            self.worker = docker(
-                "create",
-                "--name",
+            self.worker = create_container(
                 WORKER,
-                "--label",
-                LABEL,
                 "-i",
                 *HARDEN,
                 "--user",
@@ -427,8 +462,6 @@ class Runtime:
                 "--network",
                 NETWORK,
                 "--memory=5g",
-                "-e",
-                "PARANOID_STATS=1",
                 *mount,
                 "--entrypoint",
                 "python",
@@ -452,6 +485,13 @@ class Runtime:
                 process.stdin.write(json.dumps(job))
                 process.stdin.close()
                 for line in process.stdout:
+                    if line.startswith(tag):
+                        if self.telemetry:
+                            try:
+                                self.telemetry(json.loads(line[len(tag) :]))
+                            except ValueError:
+                                pass
+                        continue
                     log(line.rstrip())
                 code = process.wait()
                 if code == 3 and job["mode"] == "harness":

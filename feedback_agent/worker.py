@@ -6,6 +6,7 @@ from pathlib import Path
 
 import requests
 
+from . import telemetry
 from .cli import main
 
 
@@ -40,6 +41,7 @@ def direct(config):
         raise ValueError(
             "Cannot reach inference. Check the engine, network and available memory."
         ) from None
+    telemetry.response(result)
     if message.get("reasoning_content"):
         print("===== Reasoning =====")
         print(message["reasoning_content"])
@@ -48,7 +50,10 @@ def direct(config):
     timing = result.get("timings") or {}
     print("===== Usage =====")
     print(json.dumps(result.get("usage", {})))
-    if timing.get("predicted_per_second"):
+    if isinstance(timing, dict) and type(timing.get("predicted_per_second")) in (
+        int,
+        float,
+    ):
         print(f"{timing['predicted_per_second']:.1f} tokens/s")
     if choice.get("finish_reason") == "length":
         raise ValueError(
@@ -63,6 +68,10 @@ def direct(config):
 if __name__ == "__main__":
     job = json.load(sys.stdin)
     config = job["config"]
+    telemetry.start(
+        job.get("telemetry", ""),
+        config["implementation_model"]["base_url"] if job.get("watch_slot") else None,
+    )
     if job["mode"] == "direct":
         try:
             direct(config)

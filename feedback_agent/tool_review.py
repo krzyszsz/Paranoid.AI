@@ -60,6 +60,7 @@ class ToolReview(WorkflowComponent):
                 progress_interval_seconds=self.agent.config.runtime.command_progress_review_interval_seconds,
                 progress_min_interval_seconds=self.agent.config.runtime.command_progress_review_min_interval_seconds,
                 progress_max_interval_seconds=self.agent.config.runtime.command_progress_review_max_interval_seconds,
+                approve_action=self.agent.approve_action,
             )
             for index, command, result in zip(runnable_indexes, runnable, executed):
                 result["tool_verification"] = decisions[index]

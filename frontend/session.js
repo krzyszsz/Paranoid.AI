@@ -44,6 +44,12 @@ export class Session {
         "events?id=" + encodeURIComponent(this.id) + "&offset=" + this.offset,
       );
       this.offset += event.size;
+      // A damaged optional sidecar must not prevent reading a saved conversation.
+      if (
+        typeof event.stats?.model === "string" &&
+        Number.isInteger(event.stats.calls)
+      )
+        this.stats = event.stats;
       this.text += event.text;
       this.more = event.more && event.size > 0;
     } while (this.more);
@@ -66,17 +72,19 @@ export function restoreWorkspace(info, saved) {
   const options = profile(profiles[preset]);
   const choice = saved?.file;
   const custom = !saved?.preset && info.models.includes(choice);
+  const selected = custom ? chooseModel(profiles, options, choice)[1] : options;
+  const isolated = info.presets.Heretic?.file === selected.file;
   return {
     preset: custom ? "" : preset,
-    options: custom ? chooseModel(profiles, options, choice)[1] : options,
+    options: selected,
     project:
       typeof saved?.project === "string" &&
       /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(saved.project)
         ? saved.project
         : "sandbox",
     permissions: {
-      access: saved?.access !== false,
-      internet: saved?.internet !== false,
+      access: !isolated && saved?.access !== false,
+      internet: !isolated && saved?.internet !== false,
       external: false,
     },
     session: new Session(
@@ -156,6 +164,7 @@ export function profile(settings) {
     retries: 1,
     critical: 0,
     layers: 999,
+    lazy: false,
     repairs: 7,
     pushbacks: 3,
     compromises: 4,
@@ -176,6 +185,8 @@ export function chooseModel(profiles, current, file) {
       repo: "",
       folder: "",
       mtp: false,
+      lazy: false,
+      isolated: false,
       budget: 0,
       critical: 0,
     },

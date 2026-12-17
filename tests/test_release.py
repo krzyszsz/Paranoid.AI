@@ -66,8 +66,9 @@ def test_host_rejects_casual_confirmation(monkeypatch, terminal):
     terminal.assert_not_called()
 
 
+@pytest.mark.parametrize("unattended", [False, True])
 def test_browser_handoff_is_scoped_to_one_terminal_task(
-    terminal, tmp_path, monkeypatch
+    terminal, tmp_path, monkeypatch, unattended
 ):
     from paranoid_ai.handoff import prepare, review
 
@@ -81,8 +82,10 @@ def test_browser_handoff_is_scoped_to_one_terminal_task(
         token="private",
     )
     prompt = "Inspect the local workspace\nCheck the changes."
-    request = prepare(tmp_path, prompt, settings)
-    path, task, selected = review(tmp_path, request)
+    request = prepare(tmp_path, prompt, settings, unattended=unattended)
+    with pytest.raises(ValueError, match="Approval mode"):
+        review(tmp_path, request, unattended=not unattended)
+    path, task, selected = review(tmp_path, request, unattended=unattended)
     assert path.stat().st_mode & 0o777 == 0o600
     assert task == prompt
     assert not {"endpoint", "token", "workspace"}.intersection(selected)
@@ -90,7 +93,8 @@ def test_browser_handoff_is_scoped_to_one_terminal_task(
     monkeypatch.setattr(
         sys,
         "argv",
-        ["host", "--request", request, "--workspace", str(tmp_path / "local")],
+        ["host", "--request", request, "--workspace", str(tmp_path / "local")]
+        + (["--unattended"] if unattended else []),
     )
     monkeypatch.setattr("builtins.input", lambda _: "no")
     assert host.main() == 1
@@ -101,6 +105,7 @@ def test_browser_handoff_is_scoped_to_one_terminal_task(
     monkeypatch.setattr(host, "host_agent", agent)
     assert host.main() == 0
     assert agent.call_args.args[:3] == (prompt, tmp_path / "local", selected)
+    assert agent.call_args.kwargs["unattended"] is unattended
     terminal.return_value.close.assert_called_once()
     with pytest.raises(ValueError, match="already used"):
         host.main()
@@ -170,7 +175,7 @@ def test_host_rejects_redirected_state(tmp_path, filename):
         )
 
 
-@pytest.mark.parametrize("key", ["8", "12", "24", "48"])
+@pytest.mark.parametrize("key", PRESETS)
 def test_container_limits_and_no_browser_publication(monkeypatch, tmp_path, key):
     preset = PRESETS[key]
     seen = Mock(return_value="id")
@@ -184,7 +189,8 @@ def test_container_limits_and_no_browser_publication(monkeypatch, tmp_path, key)
         float(args[args.index("--min-p") + 1])
         == DEFAULT_CONFIG["implementation_model"]["min_p"]
     )
-    assert f"--memory={min(46, int(key))}g" in args
+    assert f"--memory={min(46, preset.get('memory', 48))}g" in args
+    assert f"--memory-swap={min(46, preset.get('memory', 48))}g" in args
     assert "--publish" not in args
     assert ("draft-mtp" in args) == preset["mtp"]
 

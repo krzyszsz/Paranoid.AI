@@ -172,7 +172,7 @@ class Runbook(WorkflowComponent):
         for item in files:
             path = str(item.get("path", "<missing path>")) if isinstance(item, dict) else "<invalid item>"
             try:
-                written.extend(write_files(self.agent.workspace, [item]))
+                written.extend(write_files(self.agent.workspace, [item], approve_action=self.agent.approve_action))
             except (KeyError, OSError, TypeError, ValueError) as exc:
                 failures.append({"path": path, "error": str(exc)})
         return written, failures

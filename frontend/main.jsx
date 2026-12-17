@@ -26,11 +26,13 @@ class Workspace extends Component {
   };
   componentDidMount() {
     this.setTheme(this.state.dark);
+    window.addEventListener("storage", this.syncTheme);
     this.poll();
     this.timer = setInterval(this.poll, 1100);
   }
   componentWillUnmount() {
     clearInterval(this.timer);
+    window.removeEventListener("storage", this.syncTheme);
   }
   componentDidUpdate(_, previous) {
     const state = this.state;
@@ -45,9 +47,13 @@ class Workspace extends Component {
       sessionStorage.setItem("paranoid.workspace", rememberWorkspace(state));
     }
   }
-  setTheme = (dark) => {
+  syncTheme = (event) => {
+    if (event.storageArea === localStorage && event.key === "dark")
+      this.setTheme(event.newValue !== "false", false);
+  };
+  setTheme = (dark, persist = true) => {
     document.documentElement.classList.toggle("dark", dark);
-    localStorage.dark = dark;
+    if (persist) localStorage.dark = dark;
     this.setState({ dark });
   };
   act = (fn) => async (e) => {
@@ -156,6 +162,9 @@ class Workspace extends Component {
     this.setState({
       preset,
       options: !preset && source ? { ...options, ...source } : options,
+      ...(options.isolated
+        ? { permissions: { external: false, access: false, internet: false } }
+        : {}),
     });
   };
   set = (key) => (value) =>
@@ -247,6 +256,10 @@ class Workspace extends Component {
 if (location.hash)
   sessionStorage.setItem("paranoid.session", location.hash.slice(1));
 history.replaceState(null, "", location.pathname);
+// A new private link in an existing tab changes only the fragment.
+window.addEventListener("hashchange", () => {
+  if (location.hash) location.reload();
+});
 render(
   <Workspace
     api={new LocalApi(sessionStorage.getItem("paranoid.session") || "")}

@@ -13,7 +13,9 @@ LIFETIME = 600
 MAX_BYTES = 1024 * 1024
 
 
-def prepare(root, prompt, settings):
+def prepare(root, prompt, settings, *, unattended=False):
+    if type(unattended) is not bool:
+        raise ValueError("Choose a host approval mode")
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("Write a host task first")
     data = json.dumps(
@@ -21,6 +23,7 @@ def prepare(root, prompt, settings):
             "issued": time.time(),
             "nonce": secrets.token_hex(16),
             "prompt": prompt,
+            "unattended": unattended,
             "settings": model_settings(settings),
         }
     ).encode()
@@ -48,7 +51,7 @@ def prepare(root, prompt, settings):
     return ident
 
 
-def review(root, ident):
+def review(root, ident, *, unattended=False):
     if not re.fullmatch("[a-f0-9]{64}", ident):
         raise ValueError("Invalid host request ID")
     file = root / "host-requests" / (ident + ".json")
@@ -59,6 +62,10 @@ def review(root, ident):
     if len(data) > MAX_BYTES or hashlib.sha256(data).hexdigest() != ident:
         raise ValueError("Host request changed. Prepare a new one.")
     request = json.loads(data)
+    if request.get("unattended", False) is not unattended:
+        raise ValueError(
+            "Approval mode does not match the request. Use the exact command from Paranoid.AI."
+        )
     if not 0 <= time.time() - request["issued"] <= LIFETIME:
         file.unlink(missing_ok=True)
         raise ValueError("Host request expired. Prepare a new one.")

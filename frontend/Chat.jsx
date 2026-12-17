@@ -14,6 +14,7 @@ import {
 import { Help } from "./Settings.jsx";
 import { modelName, transcript } from "./session.js";
 import { Iris } from "./Iris.jsx";
+import { RunStats } from "./RunStats.jsx";
 
 function Message({ body }) {
   return body
@@ -83,7 +84,8 @@ export function Chat({
   const [mode, setMode] = useState("direct");
   const [uploading, setUploading] = useState(false);
   const text = session.text;
-  const stats = useMemo(() => text.match(/[\d.]+ tokens\/s/g)?.at(-1), [text]);
+  const stats =
+    info.active && info.active === session.id ? info.stats : session.stats;
   const submit = act(async () => {
     if (!prompt.trim()) return document.querySelector("#prompt").focus();
     if (!info.models.includes(options.file) && !permissions.external)
@@ -191,6 +193,13 @@ export function Chat({
           })}
         />
       </nav>
+      {stats && (
+        <RunStats
+          key={session.id}
+          data={stats}
+          active={info.active === session.id}
+        />
+      )}
       <Transcript id={session.id} text={text} />
       {!session.id && (
         <div id="empty">
@@ -307,11 +316,12 @@ export function Chat({
               : ""}
             {options.mtp && !permissions.external ? " · MTP" : ""}
           </span>
-          <span id="stats">
-            {stats ||
-              (!permissions.external && options.context
-                ? Number(options.context).toLocaleString("en-US") + " ctx"
-                : "")}
+          <span id="modelConfig">
+            {permissions.external
+              ? "External"
+              : (options.lazy ? "SSD · " : "") +
+                Number(options.context).toLocaleString("en-US") +
+                " ctx"}
           </span>
         </div>
       </footer>

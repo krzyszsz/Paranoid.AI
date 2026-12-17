@@ -22,6 +22,33 @@ test("paging uses server byte counts and exports verbatim", async () => {
   assert.equal(calls[1], "events?id=one&offset=3");
   assert.deepEqual(JSON.parse(s.export()), { version: 1, text: "\u20ac!" });
 });
+test("a failed page retries from its last successful byte without duplicating previous text", async () => {
+  const s = new Session("large");
+  const calls = [];
+  const api = {
+    request: async (path) => {
+      calls.push(path);
+      if (calls.length === 1) return { text: "abc", size: 3, more: true };
+      if (calls.length === 2) throw Error("interrupted");
+      return {
+        text: "end",
+        size: 3,
+        more: false,
+        stats: { model: "local", calls: 2 },
+      };
+    },
+  };
+  await assert.rejects(s.read(api), /interrupted/);
+  await s.read(api);
+  assert.deepEqual(calls, [
+    "events?id=large&offset=0",
+    "events?id=large&offset=3",
+    "events?id=large&offset=3",
+  ]);
+  assert.equal(s.text, "abcend");
+  assert.equal(s.stats.calls, 2);
+  assert.deepEqual(JSON.parse(s.export()), { version: 1, text: s.text });
+});
 test("reviews remain auditable even when malformed", () => {
   const text = "===== VALIDATED FEEDBACK DECISION =====\nReceipt:\n";
   assert.equal(transcript(text + "{")[0].body, "Receipt:\n{");

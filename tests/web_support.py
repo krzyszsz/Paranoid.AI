@@ -41,7 +41,7 @@ def verified_hub(monkeypatch):
 
 
 @pytest.fixture
-def service(tmp_path):
+def http_server(tmp_path):
     server = ThreadingHTTPServer(("127.0.0.1", 0), API)
     app = server.app = Controller(tmp_path, Fake())
     for part in shards(PRESETS["48"]["file"]):
@@ -49,8 +49,13 @@ def service(tmp_path):
     thread = threading.Thread(target=server.serve_forever)
     thread.start()
     try:
-        yield app, "http://127.0.0.1:" + str(server.server_port)
+        yield server
     finally:
         server.shutdown()
         thread.join()
         server.server_close()
+
+
+@pytest.fixture
+def service(http_server):
+    return http_server.app, "http://127.0.0.1:" + str(http_server.server_port)

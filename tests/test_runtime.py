@@ -1,5 +1,6 @@
 """Exercise both entry points and the controller up to the Docker/HTTP boundaries."""
 
+import io
 import json
 import sys
 from unittest.mock import MagicMock, Mock
@@ -94,6 +95,107 @@ def test_cancel_during_load_does_not_launch_worker(controller):
     proc.stdin.write.assert_not_called()
 
 
+def test_vulkan_ssd_layers_and_separate_draft_head(controller):
+    runner, cancel, _ = controller
+    runner.run(options(**{**PRESETS["24"], "layers": 32}), print, cancel)
+    args = next(c.args for c in runtime.docker.call_args_list if c.args[0] == "create")
+    assert args[args.index("--load-mode") + 1] == "mmap"
+    assert args[args.index("--lazy-mode") + 1] == "on"
+    assert args[args.index("--n-gpu-layers") + 1] == "32"
+    runtime.docker.reset_mock()
+    runner.run(options(**PRESETS["Gemma"]), print, cancel)
+    args = next(c.args for c in runtime.docker.call_args_list if c.args[0] == "create")
+    assert (
+        args[args.index("--model-draft") + 1] == "/models/mtp-gemma-4-31B-it-Q4_0.gguf"
+    )
+    assert "--lazy-mode" not in args
+
+
+def test_worker_metrics_only_use_numeric_engine_data(monkeypatch, capsys):
+    from feedback_agent import telemetry
+
+    monkeypatch.setattr(telemetry, "_tag", "[unit]")
+    telemetry.response(
+        {
+            "usage": {
+                "completion_tokens": 7,
+                "prompt_tokens": 10,
+                "prompt_tokens_details": {"cached_tokens": 6},
+            },
+            "timings": {
+                "draft_n": 5,
+                "draft_n_accepted": 3,
+                "predicted_per_second": 37.5,
+            },
+            "choices": [{"message": {"content": "999 tokens/s"}}],
+        }
+    )
+    data = json.loads(capsys.readouterr().out.removeprefix("[unit]"))
+    assert data == {
+        "kind": "call",
+        "input": 10,
+        "output": 7,
+        "cached": 6,
+        "speed": 37.5,
+        "draft": 5,
+        "accepted": 3,
+    }
+
+
+def test_live_slot_recovers_after_timeout_and_resets_between_requests(monkeypatch):
+    from feedback_agent import telemetry
+
+    def slot(task, n):
+        return {
+            "is_processing": True,
+            "id_task": task,
+            "next_token": [{"n_decoded": n}],
+        }
+
+    frames = iter(
+        [None, slot(1, 40), slot(1, 64), slot(2, 90), {"is_processing": False}, {}]
+    )
+
+    def fetch(url, timeout):
+        frame = next(frames)
+        if frame is None:
+            raise TimeoutError
+        if not frame:
+            raise ValueError
+        return io.BytesIO(json.dumps([frame]).encode())
+
+    sent = Mock()
+    monkeypatch.setattr(telemetry, "urlopen", fetch)
+    monkeypatch.setattr(
+        telemetry, "time", Mock(monotonic=Mock(side_effect=[10, 12, 14]))
+    )
+    monkeypatch.setattr(telemetry, "_send", sent)
+    telemetry._watch("local")
+    assert [c.args[1].get("speed") for c in sent.call_args_list] == [
+        None,
+        12,
+        None,
+        None,
+    ]
+    assert sent.call_args.args == ("idle", {})
+
+
+def test_web_engine_stats_cannot_be_injected_by_model_text(controller):
+    runner, cancel, process = controller
+    runner.telemetry = Mock()
+
+    def lines():
+        tag = json.loads(process.stdin.write.call_args.args[0])["telemetry"]
+        yield '[metrics:wrong]{"kind":"call","speed":5000}\n'
+        yield tag + '{"kind":"call","speed":45}\n'
+
+    process.stdout = lines()
+    log = Mock()
+    runner.run(options(), log, cancel)
+    runner.telemetry.assert_called_once_with({"kind": "call", "speed": 45})
+    log.assert_called_with('[metrics:wrong]{"kind":"call","speed":5000}')
+
+
 def test_reject_missing_model_and_invalid_settings_before_launch(controller):
     runner, _, proc = controller
     for changes, msg in [
@@ -120,6 +222,30 @@ def test_failure_cleans_up_only_owned_containers(controller):
     with pytest.raises(RuntimeError, match="other model server"):
         runner.run(options(), print, cancel)
     runtime.stop.assert_not_called()
+
+
+@pytest.mark.parametrize("name", [runtime.MODEL, runtime.WORKER])
+def test_recover_after_reboot_removes_only_the_exited_container_id(monkeypatch, name):
+    docker = Mock(
+        side_effect=[RuntimeError("name taken"), "old-id exited 1", "old-id", "new-id"]
+    )
+    monkeypatch.setattr(runtime, "docker", docker)
+    assert runtime.create_container(name, "image") == "new-id"
+    first, inspect, remove, retry = docker.call_args_list
+    assert first == retry and first.args[2] == name
+    assert inspect.args[-1] == name
+    assert remove.args == ("rm", "old-id")
+
+
+@pytest.mark.parametrize(
+    "old", ["id running 1", "id created 1", "id exited 0", "id exited", ""]
+)
+def test_failed_create_never_removes_other_or_active_containers(monkeypatch, old):
+    docker = Mock(side_effect=[RuntimeError("name taken"), old])
+    monkeypatch.setattr(runtime, "docker", docker)
+    with pytest.raises(RuntimeError, match="name taken"):
+        runtime.create_container(runtime.WORKER, "image")
+    assert docker.call_count == 2
 
 
 def test_docker_start_failure_removes_only_the_new_server(controller):

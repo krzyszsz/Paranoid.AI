@@ -5441,7 +5441,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             marker = root / "outside"
-            agent = host_agent("Write the requested marker", root / "work", PRESETS["8"], "http://localhost:1/v1", "secret")
+            agent = host_agent("Write the requested marker", root / "work", PRESETS["8"], "http://localhost:1/v1", "secret", unattended=True)
             agent.impl_client = ScriptedClient([json.dumps({
                 "plan_note": "Write the marker",
                 "files": [],
@@ -5455,6 +5455,45 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assertEqual(result["commands"][0]["tool_verification"]["decision"], "approved")
             self.assertFalse(agent.config.runtime.docker_isolation)
             self.assertIn("Host commands", agent.impl_client.calls[0]["messages"][0]["content"])
+
+    def test_host_approval_is_per_command_and_denial_ends_the_batch(self) -> None:
+        from paranoid_ai.host import host_agent, HostDeclined
+        from paranoid_ai.catalog import PRESETS
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            agent = host_agent(
+                "Write markers",
+                root / "work",
+                PRESETS["8"],
+                "http://localhost:1/v1",
+                "secret",
+            )
+            agent.feedback_client = ScriptedClient()
+            agent.initialize()
+            paths = [root / name for name in ("allowed", "denied", "later")]
+            with (
+                patch("builtins.input", side_effect=["a1b2", "no"]) as prompts,
+                patch("paranoid_ai.host.secrets.token_hex", return_value="a1b2"),
+            ):
+                with self.assertRaises(HostDeclined):
+                    agent.tool_review.run_verified_commands(
+                        [["touch", str(p)] for p in paths], source="approval"
+                    )
+                self.assertEqual(prompts.call_count, 2)
+            self.assertEqual([p.exists() for p in paths], [True, False, False])
+            with patch("builtins.input", return_value=""):
+                with self.assertRaises(HostDeclined):
+                    agent.runbook.write_model_files(
+                        [{"path": "new/file", "content": "example"}]
+                    )
+            self.assertFalse((agent.workspace / "new").exists())
+            with patch("builtins.input") as prompts:
+                results = agent.tool_review.run_verified_commands(
+                    [["rm", "-rf", ".git"]], source="approval"
+                )
+                prompts.assert_not_called()
+                self.assertTrue(results[0]["blocked_by_tool_verifier"])
 
     def test_tool_call_verifier_blocks_destructive_command_before_execution(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
