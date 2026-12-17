@@ -28,7 +28,7 @@ if [[ $1 == qwen4-original ]]; then url="$url/UD-Q4_K_XL"; fi
 fetch() {
   local file="$1" expected="$2" target="$MODEL_LOCAL_DIR/$1"
   if [[ ! -f "$target" ]]; then
-    curl -fsSL --retry 5 -C - -o "$target.partial" "$url/$file"
+    python3 -m paranoid_ai.hub_token "$url/$file" "$target.partial"
     echo "$expected  $target.partial" | sha256sum --check
     mv "$target.partial" "$target"
   else

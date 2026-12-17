@@ -9,6 +9,7 @@ import {
   Bookmark,
   Terminal,
   Info,
+  ExternalLink,
   X,
   Download,
   Trash2,
@@ -443,6 +444,7 @@ export function Library({
   installed,
 }) {
   const unfinished = info.unfinished.includes(options.file);
+  const tokenInput = useRef(null);
   const [notice, report] = useState("");
   const [busy, setBusy] = useState(false);
   const guarded = (fn) => async (e) => {
@@ -476,17 +478,59 @@ export function Library({
     report("Installed");
   });
   return (
-    <dialog id="models">
+    <dialog
+      id="models"
+      aria-labelledby="libraryTitle"
+      onClose={() => {
+        tokenInput.current.value = "";
+        report("");
+      }}
+    >
       <Close />
-      <h2>Model library</h2>
+      <h2 id="libraryTitle">Model library</h2>
       <form
         class="download"
+        method="post"
         onSubmit={guarded(async (e) => {
           const data = Object.fromEntries(new FormData(e.target));
           e.target.elements.token.value = "";
           await start("download", data);
         })}
       >
+        <div class="hubAccess">
+          <label for="token">
+            {info.token_saved
+              ? "Hugging Face token saved"
+              : "Hugging Face read token required"}
+          </label>
+          <p id="tokenHint">
+            {info.token_saved
+              ? "Leave blank to use your saved token."
+              : "Saved locally in data/.huggingface for future downloads."}
+          </p>
+          <input
+            ref={tokenInput}
+            type="password"
+            name="token"
+            id="token"
+            aria-describedby="tokenHint"
+            required={!info.token_saved}
+            placeholder={info.token_saved ? "Replace token" : "hf_..."}
+            autocomplete="off"
+            spellcheck={false}
+            maxlength="1024"
+          />
+          <a
+            href="https://huggingface.co/settings/tokens"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Create a read token <ExternalLink />
+          </a>
+        </div>
+        <p id="notice" role="status">
+          {notice}
+        </p>
         <label>
           Hugging Face repository
           <Help text="The owner and repository name on huggingface.co, for example Qwen/Qwen2.5-Coder-3B-Instruct-GGUF. The preset fills this in for you." />
@@ -507,18 +551,13 @@ export function Library({
             defaultValue={(options.folder || "") + options.file}
           />
         </label>
-        <label>
-          Access token (optional, saved locally)
-          <Help text="Public models normally need no token. For restricted models use a Hugging Face read token. It is stored in data/.huggingface. Leave blank to reuse it." />
-          <input type="password" name="token" id="token" autocomplete="off" />
-        </label>
         <button class="primary" id="download" disabled={busy}>
           <Download />
           {unfinished ? "Resume download" : "Download"}
         </button>
       </form>
       <label id="drop" onDragOver={(e) => e.preventDefault()} onDrop={upload}>
-        Drop GGUF files or browse
+        Drop GGUF files or browse (no token needed)
         <input
           type="file"
           id="gguf"
@@ -541,9 +580,6 @@ export function Library({
         <Trash2 />
         {unfinished ? "Remove incomplete files" : "Remove selected model"}
       </button>
-      <p id="notice" role="status">
-        {notice}
-      </p>
     </dialog>
   );
 }

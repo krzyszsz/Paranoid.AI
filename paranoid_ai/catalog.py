@@ -3,6 +3,8 @@ import re
 import shutil
 from pathlib import Path
 
+from .hub_token import HubToken
+
 SWIFT = "Swift-Qwen4-35B-A3B-QUASAR-Q4_K_XL-00001-of-00002.gguf"
 ORIGINAL = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
 PRESETS = {
@@ -77,8 +79,12 @@ def check_response(response):
     if response.ok:
         return
     status = response.status_code
-    if status in (401, 403):
-        advice = "Check the repository name, access token and model license."
+    if status == 401:
+        advice = (
+            "Check the repository name and replace your read token in Manage models."
+        )
+    elif status == 403:
+        advice = "Check token permissions and accept the model license on Hugging Face."
     elif status == 404:
         advice = "Check the repository and exact filename, including subfolders."
     elif status == 429:
@@ -89,12 +95,12 @@ def check_response(response):
 
 
 class Catalog:
-    def __init__(self, root):
+    def __init__(self, root, host=None):
         self.models = root / "models"
         if self.models.is_symlink():
             raise ValueError("Model library cannot be a symlink")
         self.models.mkdir(exist_ok=True)
-        self.key = root / ".huggingface"
+        self.token = HubToken(root, host)
 
     def installed(self):
         files = {
@@ -139,23 +145,9 @@ class Catalog:
         path = Path(data["file"])
         if path.is_absolute() or ".." in path.parts:
             raise ValueError("Invalid path")
-        if self.key.is_symlink():
-            raise ValueError("Unexpected credential link")
-        if data.get("token"):
-            if (
-                not isinstance(data["token"], str)
-                or not data["token"].strip().isascii()
-                or any(not 33 <= ord(c) <= 126 for c in data["token"].strip())
-            ):
-                raise ValueError("Invalid Hugging Face token")
-            self.key.touch(mode=0o600, exist_ok=True)
-            self.key.chmod(0o600)
-            self.key.write_text(data["token"].strip())
-        headers = (
-            {"Authorization": "Bearer " + self.key.read_text()}
-            if self.key.exists()
-            else {}
-        )
+        parts = shards(path.name)
+        token = self.token.verified(data.get("token"))
+        headers = {"Authorization": "Bearer " + token}
         metadata = requests.get(
             f"https://huggingface.co/api/models/{repo}?blobs=true",
             headers=headers,
@@ -163,10 +155,12 @@ class Catalog:
         )
         check_response(metadata)
         info = metadata.json()
+        if data.get("token"):
+            self.token.save(token)
         entries = {
             item["rfilename"]: item.get("lfs") or {} for item in info["siblings"]
         }
-        for part in shards(path.name):
+        for part in parts:
             remote = str(path.with_name(part))
             entry = entries.get(remote, {})
             expected = entry.get("sha256")

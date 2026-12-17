@@ -23,4 +23,5 @@ __pycache__
 *.partial
 .env
 hf.key
+**/.huggingface
 *.key

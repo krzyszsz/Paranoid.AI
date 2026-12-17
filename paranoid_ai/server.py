@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlparse
 
 from .catalog import PRESETS, Catalog, check, name, shards
 from .handoff import prepare
+from .hub_token import TokenRequired
 from .runtime import Runtime, model_settings
 
 
@@ -25,7 +26,7 @@ def storage_error(exc):
 class Controller:
     def __init__(self, root, runtime):
         self.root, self.runtime = root, runtime
-        self.catalog = Catalog(root)
+        self.catalog = Catalog(root, runtime.host)
         self.history = root / "history"
         self.projects = root / "projects"
         for folder in (self.history, self.projects):
@@ -45,6 +46,7 @@ class Controller:
         self.status = "Ready"
         self.error = ""
         self.default = os.getenv("PARANOID_PRESET") or "48"
+        self.startup_download = False
 
     def setup(self, install):
         installed = self.catalog.installed()
@@ -60,6 +62,9 @@ class Controller:
             return
         preset = PRESETS[self.default]
         if preset["file"] not in installed:
+            self.startup_download = True
+            if not self.catalog.token.saved():
+                return
             self.start(
                 "download",
                 {
@@ -99,8 +104,16 @@ class Controller:
                 return first or file.stem
 
         installed = self.catalog.installed()
+        saved_token = self.catalog.token.saved()
         return dict(
             models=installed,
+            token_saved=saved_token,
+            prompt_for_token=(
+                self.startup_download
+                and not saved_token
+                and not self.active
+                and PRESETS[self.default]["file"] not in installed
+            ),
             unfinished=self.catalog.unfinished(installed),
             presets=PRESETS,
             custom=saved,
@@ -152,6 +165,8 @@ class Controller:
                         self.catalog.download(data, log, self.cancel)
                     status = "Finished"
                 except Exception as exc:
+                    if isinstance(exc, TokenRequired):
+                        print(str(exc), flush=True)
                     if isinstance(exc, OSError) and exc.errno:
                         error = storage_error(exc)
                     elif kind == "download" and not isinstance(exc, ValueError):
@@ -188,7 +203,15 @@ class Controller:
             return {"id": prepare(self.root, data["prompt"], settings)}
         if kind in ("run", "download"):
             if kind == "run":
+                if (
+                    not data.get("external")
+                    and data.get("file")
+                    and data["file"] not in self.catalog.installed()
+                ):
+                    self.catalog.token.require()
                 self.runtime.validate(data)
+            else:
+                self.catalog.token.require(data.get("token"))
             return self.start(kind, data)
         if kind == "stop":
             with self.lock:
@@ -418,7 +441,9 @@ def main():
         + "/#"
         + app.key
     )
-    if app.active:
+    if app.startup_download and not app.catalog.token.saved():
+        print(app.catalog.token.instructions)
+    elif app.active:
         print(
             "Downloading "
             + PRESETS[app.default]["file"]

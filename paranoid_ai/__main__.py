@@ -39,7 +39,12 @@ def main():
         prog="python -m paranoid_ai",
         description="Run a task in Paranoid.AI. Direct gives one answer without tools.",
     )
-    parser.add_argument("prompt", help="Question or task, in quotes")
+    parser.add_argument("prompt", nargs="?", help="Question or task, in quotes")
+    parser.add_argument(
+        "--download",
+        action="store_true",
+        help="Download the selected preset using the saved Hugging Face read token, then exit",
+    )
     parser.add_argument(
         "--project",
         default="sandbox",
@@ -64,6 +69,13 @@ def main():
         help="Use temporary storage instead of a project folder",
     )
     args = parser.parse_args()
+    if args.download:
+        if args.prompt or args.offline or args.harness or args.scratch:
+            parser.error(
+                "Use --download with just --preset NAME, without a task or execution options."
+            )
+    elif not args.prompt:
+        parser.error("Enter a prompt or use --download.")
     state = call("info")
     profiles = state["presets"] | state["custom"]
     chosen = args.preset or state["default"]
@@ -79,7 +91,23 @@ def main():
         internet=not args.offline,
         access=not args.scratch,
     )
-    ident = call("run", options)["id"]
+    if args.download:
+        if preset["file"] in state["models"]:
+            print("Already installed:", preset["file"])
+            return 0
+        if not preset.get("repo"):
+            parser.error(
+                "No Hugging Face repository for this preset. Use Manage models."
+            )
+        ident = call(
+            "download",
+            {
+                "repo": preset["repo"],
+                "file": preset.get("folder", "") + preset["file"],
+            },
+        )["id"]
+    else:
+        ident = call("run", options)["id"]
     offset = 0
     while True:
         state = call("info")

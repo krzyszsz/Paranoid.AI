@@ -51,7 +51,9 @@ class Workspace extends Component {
       initial.preset = preset;
       initial.session = new Session(info.active);
     }
-    this.setState({ info, connection: "", ...initial });
+    this.setState({ info, connection: "", ...initial }, () => {
+      if (initial.options && info.prompt_for_token) this.manage();
+    });
     if (
       this.install &&
       info.history.includes(this.install.id) &&
@@ -102,7 +104,11 @@ class Workspace extends Component {
     this.setState({ visible: false });
     this.open(result.id);
   };
-  manage = () => document.querySelector("#models").showModal();
+  manage = () => {
+    const library = document.querySelector("#models");
+    library.showModal();
+    library.querySelector("#token:required")?.focus();
+  };
   selectFile = (file, info) => {
     const [preset, options] = chooseModel(
       { ...info.presets, ...info.custom },
@@ -196,9 +202,12 @@ class Workspace extends Component {
     );
   }
 }
-if (location.hash) sessionStorage.key = location.hash.slice(1);
+if (location.hash)
+  sessionStorage.setItem("paranoid.session", location.hash.slice(1));
 history.replaceState(null, "", location.pathname);
 render(
-  <Workspace api={new LocalApi(sessionStorage.key || "")} />,
+  <Workspace
+    api={new LocalApi(sessionStorage.getItem("paranoid.session") || "")}
+  />,
   document.body,
 );

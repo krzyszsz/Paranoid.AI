@@ -23,4 +23,5 @@ __pycache__/
 # Local secrets/config
 .env
 hf.key
+.huggingface
 *.key

@@ -5,7 +5,7 @@ fetch() {
   local file="$1" hash="$2" target="$MODEL_LOCAL_DIR/$1"
   mkdir -p "$(dirname "$target")"
   if [[ ! -f $target ]]; then
-    curl -fsSL --retry 6 -C - -o "$target.partial" "https://huggingface.co/$MODEL_REPO_ID/resolve/$revision/$file"
+    python3 -m paranoid_ai.hub_token "https://huggingface.co/$MODEL_REPO_ID/resolve/$revision/$file" "$target.partial"
     echo "$hash  $target.partial" | sha256sum -c
     mv "$target.partial" "$target"
   else

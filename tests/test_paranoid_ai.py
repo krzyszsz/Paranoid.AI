@@ -1,12 +1,17 @@
 import errno
 import json
+import sys
 import threading
 from http.server import ThreadingHTTPServer
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
+from urllib.error import HTTPError
+from urllib.request import Request
 
 import pytest
 import requests
 
+from paranoid_ai import __main__ as cli
+from paranoid_ai import hub_token
 from paranoid_ai.catalog import PRESETS, name, shards
 from paranoid_ai.runtime import configure
 from paranoid_ai.server import API, Controller
@@ -29,6 +34,17 @@ class Fake:
         log("<script>alert(1)</script>")
         if data["prompt"] == "pause":
             cancel.wait(5)
+
+
+@pytest.fixture
+def verified_hub(monkeypatch):
+    response = MagicMock()
+    response.__enter__.return_value = response
+    response.status = 200
+    response.url = "https://huggingface.co/api/whoami-v2"
+    verify = Mock(return_value=response)
+    monkeypatch.setattr(hub_token, "urlopen", verify)
+    return verify
 
 
 @pytest.fixture
@@ -67,6 +83,12 @@ def test_first_launch_and_restart(tmp_path, install, selected):
     app = Controller(tmp_path, Fake())
     app.start = Mock()
     app.setup(install)
+    app.start.assert_not_called()
+    assert app.info()["prompt_for_token"] is bool(selected)
+    assert not app.info()["token_saved"] and not app.info()["history"]
+    app.catalog.token.path.write_text("hf_example\n")
+    app.setup(install)
+    assert not app.info()["prompt_for_token"]
     if selected:
         preset = PRESETS[selected]
         assert app.info()["default"] == selected
@@ -81,6 +103,123 @@ def test_first_launch_and_restart(tmp_path, install, selected):
         app.setup("auto")
         assert app.info()["default"] == selected
     app.start.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [None, "", "  ", "hf_first\nhf_second", "HF_TOKEN=hf_test", '"hf_token"', "hf_"],
+)
+def test_token_is_required_before_network_or_job_creation(
+    tmp_path, contents, verified_hub, monkeypatch
+):
+    app = Controller(tmp_path, Fake())
+    if contents is not None:
+        app.catalog.token.path.write_text(contents)
+    fetch = Mock()
+    monkeypatch.setattr(requests, "get", fetch)
+    with pytest.raises(
+        hub_token.TokenRequired, match=r"/data/\.huggingface.*one line.*hf_"
+    ):
+        app.action("download", PRESETS["48"])
+    with pytest.raises(hub_token.TokenRequired):
+        app.catalog.download(PRESETS["48"], print, threading.Event())
+    assert not app.info()["token_saved"] and not app.info()["history"]
+    verified_hub.assert_not_called()
+    fetch.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "args", [["--download", "--preset", "12"], ["--preset", "12", "A task"]]
+)
+def test_cli_missing_credentials_fails_without_prompting(service, monkeypatch, args):
+    app, url = service
+    monkeypatch.setenv("PARANOID_KEY", app.key)
+    monkeypatch.setattr(sys, "argv", ["paranoid_ai", *args])
+    monkeypatch.setattr(
+        cli,
+        "Request",
+        lambda endpoint, **kwargs: Request(
+            endpoint.replace("http://localhost:8090", url), **kwargs
+        ),
+    )
+    with pytest.raises(SystemExit, match=r"/data/\.huggingface.*one line.*hf_"):
+        cli.main()
+    assert not app.active and not app.info()["history"]
+
+
+def test_invalid_replacement_does_not_leak_or_overwrite_token(
+    tmp_path, monkeypatch, verified_hub
+):
+    app = Controller(tmp_path, Fake())
+    app.catalog.token.path.write_text("hf_existing\n")
+    verified_hub.side_effect = HTTPError(
+        "https://huggingface.co/api/whoami-v2", 401, "invalid", {}, None
+    )
+    fetch = Mock()
+    monkeypatch.setattr(requests, "get", fetch)
+    app.execute("download", dict(PRESETS["8"], token="hf_bad"), "rejected")
+    assert app.status == "Error" and "rejected" in app.error
+    assert app.catalog.token.require() == "hf_existing"
+    for secret in ("hf_bad", "hf_existing"):
+        assert secret not in json.dumps(app.info())
+        assert secret not in (app.history / "rejected.log").read_text()
+    fetch.assert_not_called()
+
+
+def test_revoked_saved_token_requires_replacement_not_restart(tmp_path, verified_hub):
+    app = Controller(tmp_path, Fake())
+    app.catalog.token.path.write_text("hf_revoked")
+    app.start = Mock()
+    app.setup("auto")
+    verified_hub.side_effect = HTTPError(
+        "https://huggingface.co/api/whoami-v2", 401, "invalid", {}, None
+    )
+    app.execute("download", PRESETS["8"], "rejected")
+    assert app.info()["prompt_for_token"] and not app.info()["token_saved"]
+    assert (
+        verified_hub.call_args.args[0].get_header("Authorization")
+        == "Bearer hf_revoked"
+    )
+    app.catalog.token.path.write_text("hf_new\n")
+    assert app.info()["token_saved"] and not app.info()["prompt_for_token"]
+
+
+def test_cli_download_uses_preset_without_sending_a_prompt_or_secret(monkeypatch):
+    state = dict(presets=PRESETS, custom={}, default="48", models=[])
+    call = Mock(
+        side_effect=[
+            state,
+            {"id": "download"},
+            {"active": "", "status": "Finished"},
+            {"text": "installed", "size": 9, "more": False},
+        ]
+    )
+    monkeypatch.setattr(cli, "call", call)
+    monkeypatch.setattr(
+        sys, "argv", ["paranoid_ai", "--download", "--preset", "Original"]
+    )
+    assert cli.main() == 0
+    original = PRESETS["Original"]
+    assert call.call_args_list[1].args == (
+        "download",
+        {"repo": original["repo"], "file": original["folder"] + original["file"]},
+    )
+
+
+def test_helper_uses_saved_token_without_exposing_it_in_process_list(
+    tmp_path, monkeypatch, verified_hub
+):
+    monkeypatch.setenv("PARANOID_DATA", str(tmp_path))
+    curl = Mock()
+    monkeypatch.setattr(hub_token.subprocess, "run", curl)
+    url = "https://huggingface.co/owner/repo/resolve/main/file.gguf"
+    with pytest.raises(hub_token.TokenRequired):
+        hub_token.download(url, "file.partial")
+    curl.assert_not_called()
+    (tmp_path / ".huggingface").write_text("hf_local\n")
+    hub_token.download(url, "file.partial")
+    assert "hf_local" not in str(curl.call_args.args)
+    assert curl.call_args.kwargs["input"] == "Authorization: Bearer hf_local\n"
 
 
 def test_recovery_after_disk_failure(tmp_path, monkeypatch):
@@ -117,17 +256,19 @@ def test_invalid_presets_do_not_block_startup_or_get_overwritten(tmp_path, conte
         (503, "retry"),
     ],
 )
-def test_download_instructions_match_http_failure(tmp_path, monkeypatch, status, hint):
+def test_download_instructions_match_http_failure(
+    tmp_path, monkeypatch, status, hint, verified_hub
+):
     app = Controller(tmp_path, Fake())
     response = Mock(ok=False, status_code=status)
     monkeypatch.setattr(requests, "get", Mock(return_value=response))
-    app.execute("download", dict(PRESETS["8"], token="sensitive"), "download")
+    app.execute("download", dict(PRESETS["8"], token="hf_sensitive"), "download")
     assert app.status == "Error" and hint in app.error and str(status) in app.error
     assert "sensitive" not in (app.history / "download.log").read_text()
 
 
 def test_restart_after_last_byte_rechecks_hash_without_fetching_again(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, verified_hub
 ):
     from hashlib import sha256
 
@@ -147,7 +288,9 @@ def test_restart_after_last_byte_rechecks_hash_without_fetching_again(
     fetch = Mock(return_value=metadata)
     monkeypatch.setattr(requests, "get", fetch)
     app.execute(
-        "download", {"repo": "local/example", "file": "example.gguf"}, "complete"
+        "download",
+        {"repo": "local/example", "file": "example.gguf", "token": "hf_local"},
+        "complete",
     )
     fetch.assert_called_once()
     assert app.status == "Finished" and app.catalog.installed() == ["example.gguf"]
@@ -215,9 +358,8 @@ def test_paginated_history_preserves_multibyte_text(service):
     assert not second["more"] and first["text"] + second["text"] == text
 
 
-def test_model_install_verifies_before_publishing(tmp_path, monkeypatch):
+def test_model_install_verifies_before_publishing(tmp_path, monkeypatch, verified_hub):
     import hashlib
-    from unittest.mock import MagicMock
 
     from paranoid_ai.catalog import Catalog
 
@@ -238,6 +380,7 @@ def test_model_install_verifies_before_publishing(tmp_path, monkeypatch):
     response.status_code = 200
 
     def fetch(url, **kw):
+        assert kw["headers"]["Authorization"] == "Bearer hf_user"
         if "/api/models/" in url:
             return metadata
         assert "/resolve/revision/sample.gguf" in url
@@ -245,7 +388,7 @@ def test_model_install_verifies_before_publishing(tmp_path, monkeypatch):
 
     monkeypatch.setattr(requests, "get", fetch)
     args = (
-        {"repo": "owner/model", "file": "sample.gguf"},
+        {"repo": "owner/model", "file": "sample.gguf", "token": "hf_user"},
         lambda _: None,
         threading.Event(),
     )
@@ -253,6 +396,9 @@ def test_model_install_verifies_before_publishing(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="Checksum"):
         catalog.download(*args)
     assert not catalog.installed()
+    assert catalog.token.path.stat().st_mode & 0o777 == 0o600
+    assert catalog.token.path.read_text() == "hf_user"
+    args[0].pop("token")
     response.iter_content.return_value = [payload]
     catalog.download(*args)
     assert catalog.installed() == ["sample.gguf"]
@@ -294,6 +440,70 @@ def test_api(service):
     app.cancel.set()
 
 
+def test_first_download_prompts_once_and_reuses_token(
+    service, monkeypatch, verified_hub
+):
+    import hashlib
+
+    from playwright.sync_api import expect, sync_playwright
+
+    app, url = service
+    app.setup("8")
+    payload = b"GGUF" + bytes(32)
+    file = PRESETS["8"]["file"]
+    metadata = Mock(ok=True)
+    metadata.json.return_value = {
+        "sha": "revision",
+        "siblings": [
+            {"rfilename": file, "lfs": {"sha256": hashlib.sha256(payload).hexdigest()}}
+        ],
+    }
+    content = MagicMock(status_code=200, ok=True)
+    content.__enter__.return_value = content
+    content.iter_content.return_value = [payload]
+    get = Mock(side_effect=[metadata, content, metadata, content])
+    monkeypatch.setattr(requests, "get", get)
+    with sync_playwright() as p:
+        browser = p.chromium.launch(args=["--no-sandbox"])
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        page.goto(url + "/#" + app.key)
+        expect(page.locator("#models")).to_be_visible()
+        expect(page.locator("#token")).to_be_focused()
+        expect(page.locator("#remote")).to_have_value(file)
+        page.click("#download")
+        assert not app.active and not app.info()["history"]
+        page.fill("#token", "wrong")
+        page.click("#download")
+        expect(page.locator("#notice")).to_contain_text("hf_")
+        verified_hub.assert_not_called()
+        page.fill("#token", "hf_privateTestValue")
+        page.click("#download")
+        expect(page.locator("#status")).to_have_text("Finished")
+        assert app.info()["token_saved"] and file in app.info()["models"]
+        assert "hf_privateTestValue" not in json.dumps(app.info())
+        page.reload()
+        expect(page.locator("#status")).to_have_text("Finished")
+        page.click("#settings")
+        expect(page.locator("#models")).not_to_be_visible()
+        page.click("#manage")
+        expect(page.locator("#token")).to_have_value("")
+        expect(page.locator("#models")).to_contain_text("token saved")
+        page.once("dialog", lambda d: d.accept())
+        page.click("#remove")
+        expect(page.locator("#notice")).to_have_text("Removed")
+        page.click("#download")
+        expect(page.locator("#remove")).to_be_enabled()
+        assert get.call_count == 4
+        assert verified_hub.call_count == 2
+        for call in get.call_args_list:
+            assert (
+                call.kwargs["headers"]["Authorization"] == "Bearer hf_privateTestValue"
+            )
+        for log in app.history.glob("*.log"):
+            assert "hf_privateTestValue" not in log.read_text()
+        browser.close()
+
+
 def test_model_library_and_image_permissions(service, monkeypatch):
     from playwright.sync_api import expect, sync_playwright
 
@@ -322,6 +532,7 @@ def test_model_library_and_image_permissions(service, monkeypatch):
         page.click("#manage")
         expect(page.locator("#repo")).to_have_value(PRESETS["48"]["repo"])
         page.fill("#remote", "custom.gguf")
+        page.fill("#token", "hf_example")
         page.click("#download")
         expect(page.locator("#file")).to_have_value("custom.gguf")
         expect(page.locator("#mtp")).not_to_be_checked()

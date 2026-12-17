@@ -318,6 +318,37 @@ form[method="dialog"] {
 h2 {
   margin: 0;
 }
+.hubAccess {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.hubAccess label {
+  font-weight: 700;
+  color: var(--text);
+  margin-top: 0;
+}
+.hubAccess p {
+  font-size: 13px;
+  color: var(--sub);
+  margin: 4px 0 8px;
+}
+.hubAccess a {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  color: var(--accent);
+  margin-top: 8px;
+}
+.hubAccess svg {
+  width: 14px;
+}
+#models .help {
+  margin-left: 6px;
+}
+#notice:empty {
+  display: none;
+}
 #drop {
   padding: 20px;
   border: 1px dashed var(--sub);
