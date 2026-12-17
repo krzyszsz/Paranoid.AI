@@ -171,6 +171,5 @@ with optional `--workspace PATH` (default `host-work`) and `--preset 8`.
 | Docker cleanup failed | Check the Docker daemon, then run `docker compose restart app`. New tasks are blocked until the controller can remove its remaining containers. Keep `data/.active-task` for recovery. |
 
 [Watch the demo with captions](http://localhost:8090/watch/) on the default
-port after startup. The video replays a real review with shortened waits and
-synthetic narration. It shows switching from Direct to Harness; new workspaces
-now start in Harness.
+port after startup. The walkthrough skips the model download and replays
+excerpts from a Swift review with shortened waits and synthetic narration.
