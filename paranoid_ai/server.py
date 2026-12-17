@@ -1,0 +1,764 @@
+import codecs
+import errno
+import fcntl
+import json
+import os
+import secrets
+import signal
+import shutil
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from .catalog import HEAD_OWNERS, PRESETS, Catalog, check, model_files, name
+from .handoff import prepare
+from .hub_token import HubAccessError
+from .runtime import CleanupError, Runtime, model_settings, MODEL_FIELDS
+from .stats import RunStats
+from .sync import Workspace
+from .conversations import Conversations
+from . import attachments
+
+
+def storage_error(exc):
+    if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+        return "Storage full. Free space in the data directory and retry."
+    if isinstance(exc, PermissionError):
+        return "Access denied. Check data directory permissions."
+    return str(exc)[:1000]
+
+
+class Controller:
+    def __init__(self, root, runtime):
+        self.root, self.runtime = root, runtime
+        self.catalog = Catalog(root, runtime.host)
+        self.history = root / "history"
+        self.projects = root / "projects"
+        for folder in (self.history, self.projects):
+            if folder.is_symlink():
+                raise ValueError("Data directories cannot be symlinks")
+            folder.mkdir(exist_ok=True)
+        # A Compose bind may be created by root, while interactive projects
+        # should remain writable by the owner of the checkout.
+        if os.geteuid() == 0 and self.projects.stat().st_uid == 0:
+            owner = root.stat()
+            os.chown(self.projects, owner.st_uid or 1000, owner.st_gid or 1000)
+        self.presets = root / "presets.json"
+        self.conversations = Conversations(self.history)
+        self.workspace = Workspace()
+        self.interrupting = None
+        self.finishing = False
+        self.cleanup_error = ""
+        self.reason = ""
+        self.latest = ""
+        self.key = secrets.token_urlsafe(32)
+        self.lock = threading.Lock()
+        self.cancel = threading.Event()
+        self.active = ""
+        self.status = "Ready"
+        self.error = ""
+        self.default = os.getenv("PARANOID_PRESET") or "48"
+        self.pending_download = root / ".download.json"
+        self.pending_task = root / ".active-task"
+        self.uploading = False
+        self.download_issue = self.interrupted_download()
+        self.stats = None
+
+    def recover(self):
+        if not self.pending_task.is_file():
+            return
+        try:
+            ident = name(self.pending_task.read_text().strip())
+            self.runtime.recover(ident)
+            self.status, self.error = "Ready", ""
+            if not self.conversations.path(ident).exists():
+                self.error = "Task interrupted by controller restart. Review partial changes before retrying."
+                self.status, self.latest = "Stopped", ident
+                with (self.history / (ident + ".log")).open("a") as stream:
+                    print("\n===== Stopped =====\n" + self.error, file=stream)
+                self.workspace.update({"history": ident})
+            self.pending_task.unlink()
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.status = "Error"
+            self.error = f"Check Docker and data/.active-task before restarting: {exc}"
+
+    def interrupted_download(self):
+        try:
+            if self.pending_download.is_symlink():
+                return None
+            pending = json.loads(self.pending_download.read_text())
+            ident = name(pending["id"])
+            repo, file = pending["repo"], pending["file"]
+            if not isinstance(repo, str) or not isinstance(file, str):
+                return None
+            if not (self.history / (ident + ".log")).is_file():
+                return None
+            return dict(
+                id=ident,
+                repo=repo,
+                file=file,
+                access=False,
+                message="Previous download did not finish. Review the model and retry to resume.",
+            )
+        except (ValueError, TypeError, KeyError, OSError):
+            return None
+
+    def setup(self, install):
+        installed = self.catalog.installed()
+        if install in PRESETS:
+            self.default = install
+        elif not os.getenv("PARANOID_PRESET"):
+            self.default = next(
+                (k for k, p in PRESETS.items() if p["file"] in installed), "48"
+            )
+        if install == "none" or (
+            install == "auto"
+            and (installed or self.runtime.external or self.download_issue)
+        ):
+            return
+        preset = PRESETS[self.default]
+        if preset["file"] not in installed:
+            self.start(
+                "download",
+                {
+                    "repo": preset["repo"],
+                    "file": preset.get("folder", "") + preset["file"],
+                },
+            )
+
+    def saved(self):
+        if not self.presets.exists():
+            return {}
+        try:
+            saved = json.loads(self.presets.read_text())
+            if not isinstance(saved, dict):
+                raise ValueError
+            return {
+                name(k): model_settings(v) for k, v in saved.items() if k not in PRESETS
+            }
+        except (KeyError, TypeError, ValueError, OSError):
+            raise ValueError(
+                "Cannot read data/presets.json. Repair or rename it to save presets. Built-in presets still work."
+            ) from None
+
+    def info(self):
+        history = sorted(self.history.glob("*.log"), reverse=True)
+        # Snapshot the job before scanning the library. If it finishes during
+        # the scan, this poll still says Downloading, never Finished with the
+        # previous file list. Keep disk and telemetry reads outside the lock.
+        with self.lock:
+            active, latest, status = self.active, self.latest, self.status
+            error, issue, stats = self.error, self.download_issue, self.stats
+        warning = ""
+        try:
+            saved = self.saved()
+        except ValueError as exc:
+            saved, warning = {}, str(exc)
+
+        def title(file):
+            try:
+                with file.open(errors="replace") as stream:
+                    first = stream.readline(140).strip()
+                    if first == "===== You =====":
+                        first = stream.readline(100).strip()
+                    if first.startswith("===== Earlier "):
+                        return self.conversations.read(file.stem)["prompt"][:100]
+                    return first or file.stem
+            except (OSError, ValueError):
+                return file.stem
+
+        installed = self.catalog.installed()
+        return dict(
+            models=installed,
+            token_saved=self.catalog.token.saved(),
+            token_present=self.catalog.token.path.exists()
+            or self.catalog.token.path.is_symlink(),
+            download_issue=issue,
+            network_access=os.getenv("PARANOID_BIND") == "0.0.0.0",
+            unfinished=self.catalog.unfinished(installed),
+            presets=PRESETS,
+            device=os.getenv("PARANOID_DEVICE", "amd"),
+            custom=saved,
+            warning=warning,
+            error=error,
+            history=[p.stem for p in history],
+            titles={p.stem: title(p) for p in history[:100]},
+            projects=sorted(p.name for p in self.projects.iterdir() if p.is_dir()),
+            host=self.runtime.host,
+            external=bool(self.runtime.external),
+            default=self.default,
+            active=active,
+            latest=latest,
+            status=status,
+            stats=stats.snapshot() if stats else None,
+        )
+
+    def start(self, kind, data):
+        with self.lock:
+            if self.active or self.uploading:
+                raise ValueError("A task is already running")
+            if self.pending_task.exists():
+                raise ValueError(
+                    "Restart the controller to recover the interrupted task first."
+                )
+            ident = time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3)
+            (self.history / (ident + ".log")).touch(exist_ok=False)
+            self.active = ident
+            self.reason = ""
+            self.interrupting = None
+            self.cleanup_error = ""
+            self.download_issue = None
+            self.error = ""
+            self.status = "Running" if kind == "run" else "Downloading"
+            self.cancel.clear()
+            try:
+                if kind == "run":
+                    data["_task_id"] = ident
+                    pending = self.pending_task.with_suffix(".tmp")
+                    pending.unlink(missing_ok=True)
+                    pending.write_text(ident)
+                    pending.replace(self.pending_task)
+                threading.Thread(
+                    target=self.execute, args=(kind, data, ident), daemon=True
+                ).start()
+            except (RuntimeError, OSError):
+                self.active, self.status = "", "Error"
+                if kind == "run":
+                    self.pending_task.unlink(missing_ok=True)
+                raise
+            self.latest = ident
+            running = {}
+            if kind == "run" and "file" in data:
+                running = dict(
+                    history=ident,
+                    project=data["project"],
+                    mode=data["mode"],
+                    options={k: data[k] for k in MODEL_FIELDS if k in data},
+                    permissions={
+                        k: data.get(k, False)
+                        for k in ("external", "access", "internet")
+                    },
+                )
+            self.workspace.update(dict(history=ident, parent=""), running=running)
+            return dict(id=ident)
+
+    def stop(self, ident=None, reason=""):
+        with self.lock:
+            if (
+                not self.active
+                or self.finishing
+                or (ident is not None and ident != self.active)
+                or self.cancel.is_set()
+            ):
+                return
+            self.cancel.set()
+            self.reason = reason
+            running = self.status == "Running"
+            self.status = "Stopping"
+            if running:
+                # A Docker call can take seconds. Acknowledge immediately, but
+                # retain the job lock until its interrupt has completely drained.
+                self.interrupting = threading.Thread(target=self.interrupt, daemon=True)
+                self.interrupting.start()
+            self.workspace.update({})
+
+    def interrupt(self):
+        try:
+            self.runtime.interrupt()
+        except (OSError, RuntimeError) as exc:
+            self.record_cleanup_error(exc)
+
+    def record_cleanup_error(self, exc):
+        # An attached Docker client can still be waiting on the worker.
+        # Surface the error immediately, even before execute() can finish.
+        self.cleanup_error = (
+            "Docker cleanup failed. Containers may still be running. "
+            f"Check Docker and restart the controller to retry: {str(exc)[:1000]}"
+        )
+        self.error = self.cleanup_error
+
+    def execute(self, kind, data, ident):
+        status, error = "Error", ""
+        answer = ""
+        timer = None
+        access_hint = ""
+        try:
+            with (self.history / (ident + ".log")).open("a", buffering=1) as f:
+
+                def log(message):
+                    print(message, file=f)
+
+                try:
+                    if kind == "run":
+                        if minutes := data.get("deadline_minutes"):
+                            timer = threading.Timer(
+                                minutes * 60,
+                                self.stop,
+                                args=(
+                                    ident,
+                                    "Task deadline reached. Check partial work before continuing.",
+                                ),
+                            )
+                            timer.start()
+                        self.stats = RunStats(data, os.getenv("PARANOID_DEVICE", "amd"))
+                        self.runtime.telemetry = self.stats.record
+                        for turn in data.get("history", []):
+                            log("===== Earlier " + turn["role"] + " =====")
+                            log(turn["content"])
+                        log("===== You =====")
+                        log(data["prompt"])
+                        log("===== Activity =====")
+                        if not self.cancel.is_set():
+                            answer = self.runtime.run(data, log, self.cancel)
+                    else:
+                        # Reopen the same download after a reboot, without persisting
+                        # form credentials or automatically repeating a network request.
+                        pending = self.pending_download.with_suffix(".tmp")
+                        pending.unlink(missing_ok=True)
+                        with pending.open("x") as stream:
+                            json.dump(
+                                dict(id=ident, repo=data["repo"], file=data["file"]),
+                                stream,
+                            )
+                        pending.replace(self.pending_download)
+                        self.catalog.download(data, log, self.cancel)
+                        if not self.cancel.is_set():
+                            self.pending_download.unlink(missing_ok=True)
+                    status = "Finished"
+                except Exception as exc:
+                    if isinstance(exc, HubAccessError):
+                        access_hint = exc.hint
+                        print(str(exc), flush=True)
+                    if isinstance(exc, CleanupError):
+                        self.record_cleanup_error(exc)
+                    elif isinstance(exc, OSError) and exc.errno:
+                        error = storage_error(exc)
+                    elif kind == "download" and not isinstance(exc, ValueError):
+                        error = "Download interrupted. Check your connection and retry in Manage models to resume."
+                    else:
+                        error = (
+                            str(exc)[:2000]
+                            or "Operation failed. Check the selected settings."
+                        )
+        except OSError as exc:
+            status, error = "Error", storage_error(exc)
+        finally:
+            if timer:
+                timer.cancel()
+            if self.stats:
+                try:
+                    (self.history / (ident + ".stats.json")).write_text(
+                        json.dumps(self.stats.snapshot(finished=True))
+                    )
+                except OSError:
+                    # Diagnostics must not change the outcome of a completed task.
+                    pass
+                self.runtime.telemetry = None
+            with self.lock:
+                self.finishing = True
+            # Keep the task slot, but don't block /info or a busy response
+            # while a Docker stop is draining.
+            if self.interrupting:
+                self.interrupting.join()
+            with self.lock:
+                if self.cleanup_error:
+                    status, error = "Error", self.cleanup_error
+                elif self.cancel.is_set():
+                    status, error = "Stopped", self.reason
+                try:
+                    with (self.history / (ident + ".log")).open("a") as stream:
+                        if error:
+                            if status == "Error":
+                                print("===== Problem =====", file=stream)
+                            print(error, file=stream)
+                        print("===== " + status + " =====", file=stream)
+                except OSError as exc:
+                    status, error = "Error", self.cleanup_error or storage_error(exc)
+                if kind == "run":
+                    try:
+                        self.conversations.save(ident, data, status, error, answer)
+                    except OSError as exc:
+                        status, error = "Error", self.cleanup_error or storage_error(exc)
+                    if not self.cleanup_error:
+                        try:
+                            self.pending_task.unlink(missing_ok=True)
+                        except OSError as exc:
+                            status, error = "Error", storage_error(exc)
+                self.stats = None
+                if kind == "download" and status in ("Error", "Stopped"):
+                    self.download_issue = dict(
+                        id=ident,
+                        repo=data.get("repo", ""),
+                        file=data.get("file", ""),
+                        access=bool(access_hint) and status == "Error",
+                        message=(access_hint or error)
+                        if status == "Error"
+                        else "Download stopped. Retry to resume.",
+                    )
+                self.status, self.error, self.active = status, error, ""
+                self.finishing = False
+                self.workspace.update({}, running={})
+
+    def action(self, kind, data):
+        if not isinstance(data, dict):
+            raise ValueError("Expected a JSON object")
+        if kind == "host-request":
+            settings = data["settings"]
+            if (
+                not isinstance(settings, dict)
+                or settings.get("file") not in self.catalog.installed()
+            ):
+                raise ValueError(
+                    "Install the selected local model before preparing a host task."
+                )
+            return {
+                "id": prepare(
+                    self.root,
+                    data["prompt"],
+                    settings,
+                    unattended=data.get("unattended", False),
+                )
+            }
+        if kind in ("run", "download"):
+            if kind == "run":
+                data.pop("history", None)
+                data.pop("images", None)
+                data.pop("projector", None)
+                self.runtime.validate(data)
+                if data.get("attachments"):
+                    data["images"] = attachments.images(self.root, data)
+                if parent := data.get("parent"):
+                    data["history"] = self.conversations.prior_turns(parent, data)
+            else:
+                if not isinstance(data.get("repo"), str) or not isinstance(
+                    data.get("file"), str
+                ):
+                    raise ValueError("Enter a repository and GGUF file.")
+                self.catalog.token.read(data.get("token"))
+            return self.start(kind, data)
+        if kind == "forget-token":
+            with self.lock:
+                if self.active:
+                    raise ValueError("Wait until the current task finishes")
+                self.catalog.token.path.unlink(missing_ok=True)
+            return {}
+        if kind == "stop":
+            self.stop(data.get("id"))
+        elif kind == "remove":
+            with self.lock:
+                if self.active or self.uploading:
+                    raise ValueError("Wait until the current task finishes")
+                for file in model_files(data["file"]):
+                    path = self.catalog.models / file
+                    path.unlink(missing_ok=True)
+                    path.with_suffix(".partial").unlink(missing_ok=True)
+                issue = self.download_issue or self.interrupted_download()
+                if issue and Path(issue["file"]).name == data["file"]:
+                    self.pending_download.unlink(missing_ok=True)
+                    self.download_issue = None
+        elif kind == "preset":
+            key = name(data["name"])
+            with self.lock:
+                saved = self.saved()
+                if key in PRESETS or key in saved:
+                    raise ValueError("Choose a new preset name")
+                settings = data["settings"]
+                if not isinstance(settings, dict) or "token" in settings:
+                    raise ValueError("Invalid preset")
+                saved[key] = model_settings(settings)
+                pending = self.presets.with_suffix(".tmp")
+                pending.write_text(json.dumps(saved))
+                pending.replace(self.presets)
+        elif kind == "import":
+            if (
+                type(data.get("version")) is not int
+                or data["version"] != 1
+                or not isinstance(data.get("text"), str)
+                or not data["text"].strip()
+            ):
+                raise ValueError("Expected a non-empty version 1 conversation file")
+            ident = "import-" + secrets.token_hex(6)
+            (self.history / (ident + ".log")).write_text(data["text"])
+            return dict(id=ident)
+        else:
+            raise ValueError("Unknown action")
+        return {}
+
+    def upload(self, params, stream, size):
+        with self.lock:
+            if self.active or self.uploading:
+                raise ValueError("Wait until the current task or upload finishes")
+            self.uploading = True
+        try:
+            return self.save_upload(params, stream, size)
+        finally:
+            with self.lock:
+                self.uploading = False
+
+    def save_upload(self, params, stream, size):
+        file = name(params["file"][0])
+        image = "project" in params
+        if image:
+            folder = self.projects / name(params["project"][0])
+            if folder.is_symlink() or size > 20 * 1024**2:
+                raise ValueError("Invalid project or image exceeds 20 MiB")
+            folder.mkdir(exist_ok=True)
+            if os.geteuid() == 0 and folder.stat().st_uid == 0:
+                owner = self.root.stat()
+                os.chown(folder, owner.st_uid or 1000, owner.st_gid or 1000)
+            file = "attachment-" + secrets.token_hex(6) + Path(file).suffix.lower()
+        else:
+            folder = self.catalog.models
+            if not file.endswith(".gguf"):
+                raise ValueError("Expected .gguf")
+        dest = folder / file
+        if dest.exists() or dest.is_symlink():
+            raise ValueError("Already installed")
+        tmp = self.root / ("upload-" + secrets.token_hex(12))
+        archived = None
+        try:
+            with tmp.open("xb") as out:
+                while size:
+                    chunk = stream.read(min(size, 1024**2))
+                    if not chunk:
+                        raise ValueError("Incomplete upload")
+                    out.write(chunk)
+                    size -= len(chunk)
+            if image:
+                with tmp.open("rb") as f:
+                    attachments.mime(f.read(12))
+                archive = attachments.folder(self.root, folder.name)
+                archive.mkdir(exist_ok=True, parents=True)
+                with (archive / file).open("xb") as out, tmp.open("rb") as src:
+                    archived = archive / file
+                    shutil.copyfileobj(src, out)
+                owner = self.root.stat()
+                os.chown(tmp, owner.st_uid or 1000, owner.st_gid or 1000)
+            else:
+                check(tmp)
+            tmp.replace(dest)
+            archived = None
+        finally:
+            if archived:
+                archived.unlink(missing_ok=True)
+            tmp.unlink(missing_ok=True)
+        return dict(file=HEAD_OWNERS.get(file, file))
+
+
+class API(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, obj, status=200, mime="application/json"):
+        payload = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; frame-ancestors 'none'; object-src 'none'",
+        )
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def route(self):
+        app = self.server.app
+        url = urlparse(self.path)
+        params = parse_qs(url.query)
+        if self.command == "GET" and url.path == "/sync":
+            return app.workspace.serve(self, app.key)
+        if self.command == "GET" and url.path.startswith("/watch/"):
+            return self.player(url.path[7:] or "index.html")
+        assets = {
+            "/": ("index.html", "text/html; charset=utf-8"),
+            "/app.js": ("app.js", "text/javascript"),
+            "/app.css": ("app.css", "text/css"),
+            "/body.woff2": ("body.woff2", "font/woff2"),
+            "/mono.woff2": ("mono.woff2", "font/woff2"),
+        }
+        if url.path in assets and self.command == "GET":
+            file, mime = assets[url.path]
+            return self.reply(
+                (Path(__file__).parent / "web" / file).read_bytes(), mime=mime
+            )
+        if not secrets.compare_digest(
+            self.headers.get("X-Session", "").encode(), app.key.encode()
+        ):
+            return self.reply(
+                {
+                    "error": "Session expired or missing. Open the latest private link from docker compose logs app."
+                },
+                403,
+            )
+        if self.command == "GET":
+            if url.path == "/info":
+                return self.reply(app.info())
+            if url.path == "/result":
+                return self.reply(app.conversations.read(params["id"][0]))
+            if url.path == "/events":
+                ident = name(params["id"][0])
+                file = app.history / (ident + ".log")
+                with file.open("rb") as f:
+                    f.seek(int(params["offset"][0]))
+                    block = f.read(256 * 1024)
+                    more = f.tell() < os.fstat(f.fileno()).st_size
+                    # An offset counts source bytes, never re-encoded characters.
+                    # Leave a split UTF-8 character for the next page.
+                    text, consumed = codecs.utf_8_decode(block, "replace", not more)
+                    stats = None
+                    status = app.status
+                    if not more and ident != app.active:
+                        if app.conversations.path(ident).exists():
+                            try:
+                                status = app.conversations.read(ident)["status"]
+                            except ValueError:
+                                status = "Error"
+                        try:
+                            stats = json.loads(
+                                (app.history / (ident + ".stats.json")).read_text()
+                            )
+                        except (ValueError, OSError):
+                            pass
+                    return self.reply(
+                        dict(
+                            text=text,
+                            size=consumed,
+                            more=more,
+                            status=status,
+                            stats=stats,
+                            resumable=app.conversations.path(ident).is_file(),
+                        )
+                    )
+            return self.reply({}, 404)
+        size = int(self.headers["Content-Length"])
+        if not 0 < size <= 80 * 1024**3:
+            raise ValueError("Invalid upload size")
+        if url.path == "/upload":
+            return self.reply(app.upload(params, self.rfile, size))
+        if size > 32 * 1024**2:
+            raise ValueError("Request too large")
+        return self.reply(app.action(url.path[1:], json.loads(self.rfile.read(size))))
+
+    def player(self, file):
+        media = {
+            "index.html": "text/html; charset=utf-8",
+            "player.css": "text/css",
+            "demo.mp4": "video/mp4",
+            "demo.webm": "video/webm",
+            "preview.png": "image/png",
+            "demo.vtt": "text/vtt",
+        }
+        if file not in media:
+            return self.reply({}, 404)
+        path = Path(__file__).resolve().parents[1] / "docs" / file
+        size = path.stat().st_size
+        start, end = 0, size - 1
+        span = self.headers.get("Range")
+        if span:
+            import re
+
+            match = re.fullmatch(r"bytes=(\d+)-(\d*)", span)
+            if not match:
+                return self.reply({}, 416)
+            start = int(match[1])
+            end = min(end, int(match[2] or end))
+            if start > end:
+                return self.reply({}, 416)
+        self.send_response(206 if span else 200)
+        if span:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(end - start + 1))
+        self.send_header("Content-Type", media[file])
+        self.end_headers()
+        with path.open("rb") as stream:
+            stream.seek(start)
+            self.wfile.write(stream.read(end - start + 1))
+
+    def handle_api(self):
+        try:
+            self.connection.settimeout(90)
+            self.route()
+        except (ConnectionResetError, BrokenPipeError):
+            return
+        except OSError as exc:
+            self.reply(dict(error=storage_error(exc)), 500)
+        except (ValueError, KeyError, TypeError, OverflowError, RuntimeError) as exc:
+            self.reply(dict(error=str(exc)), 400)
+
+    do_GET = do_POST = handle_api
+
+
+def main():
+    if os.getenv("PARANOID_BIND", "127.0.0.1") not in ("127.0.0.1", "0.0.0.0"):
+        raise SystemExit(
+            "Set PARANOID_BIND to 127.0.0.1 (local) or 0.0.0.0 (all IPv4 interfaces)"
+        )
+    if os.getenv("PARANOID_DEVICE", "amd") not in ("cpu", "nvidia", "amd"):
+        raise SystemExit("Set PARANOID_DEVICE to amd, nvidia or cpu")
+    install = os.getenv("PARANOID_INSTALL", "auto")
+    if install not in (*PRESETS, "auto", "none"):
+        raise SystemExit(
+            f"Set PARANOID_INSTALL to auto, none or one of: {', '.join(PRESETS)}"
+        )
+    if os.getenv("PARANOID_PRESET") and os.environ["PARANOID_PRESET"] not in PRESETS:
+        raise SystemExit(f"Set PARANOID_PRESET to one of: {', '.join(PRESETS)}")
+    root = Path("/data")
+    # Hold the shared data directory exclusively for the controller lifetime.
+    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit("Another controller is using this data directory.") from None
+    app = Controller(root, Runtime(root))
+    server = ThreadingHTTPServer(("0.0.0.0", 8090), API)
+    server.app = app
+    session = Path("/run/paranoid-ai.key")
+    session.touch(mode=0o600)
+    session.write_text(app.key)
+    try:
+        app.recover()
+        if not app.error:
+            app.setup(install)
+    except (OSError, RuntimeError) as exc:
+        app.status = "Error"
+        app.error = storage_error(exc) if isinstance(exc, OSError) else str(exc)
+    print(
+        "Paranoid.AI | Open http://localhost:"
+        + os.getenv("PARANOID_PORT", "8090")
+        + "/#"
+        + app.key
+    )
+    if os.getenv("PARANOID_BIND") == "0.0.0.0":
+        print(
+            "Network access enabled on all IPv4 interfaces. Replace localhost with the host IP. "
+            "HTTP is not encrypted. Use only on a trusted network and keep the session link private."
+        )
+    if app.active:
+        print(
+            "Downloading "
+            + PRESETS[app.default]["file"]
+            + ". Follow progress in the browser."
+        )
+
+    def shutdown(*args):
+        app.action("stop", {})
+        if app.interrupting:
+            app.interrupting.join(20)
+        raise SystemExit
+
+    signal.signal(signal.SIGTERM, shutdown)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise SystemExit(
+            f"Paranoid.AI could not start. Check Docker and the data mount: {exc}"
+        ) from None

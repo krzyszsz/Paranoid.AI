@@ -1,10 +1,17 @@
 # Generated harness outputs
+/data/*
+!/data/.gitkeep
+/frontend/node_modules/
+/paranoid_ai/web/app.js
+/host-work/
 workspaces/
 runs/
 reports/
 logs/
 TEST_EVIDENCE.md
 *.log
+*.gguf
+*.partial
 
 # Python/runtime caches
 __pycache__/
@@ -16,4 +23,5 @@ __pycache__/
 # Local secrets/config
 .env
 hf.key
+.huggingface
 *.key

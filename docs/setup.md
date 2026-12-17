@@ -1,0 +1,176 @@
+# Setup and troubleshooting
+
+[Quick start](../README.md#quick-start) · [Downloads](#model-downloads) · [Scheduled jobs](#scheduled-jobs) · [Permissions](#access-and-isolation) · [Recovery](#troubleshooting)
+
+## Hardware
+
+Run the commands below from the app directory. To use them with the
+[one-line installer](../README.md#quick-start), replace only the final
+`docker compose up --build` part. Keep your environment overrides on restart.
+
+- **Linux AMD:** tested on Radeon 8060S. Vulkan uses `/dev/dri/renderD128`;
+  override `PARANOID_RENDER_NODE` for another render node.
+- **Linux NVIDIA:** install the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
+  Try `PARANOID_DEVICE=nvidia PARANOID_INSTALL=12 docker compose up --build`.
+  This selects the [llama.cpp CUDA server](https://github.com/ggml-org/llama.cpp/blob/master/docs/docker.md).
+- **Windows NVIDIA:** enable [Docker Desktop GPU support with WSL2](https://docs.docker.com/desktop/features/gpu/).
+  Try the NVIDIA command from a WSL2 Linux checkout. Neither NVIDIA path has been verified here.
+- **Windows AMD:** Docker Desktop does not provide the same NVIDIA GPU path.
+  Use native Linux, CPU or a separate inference endpoint.
+- **CPU:** try `PARANOID_DEVICE=cpu PARANOID_INSTALL=8 docker compose up --build`.
+
+Set `PARANOID_ENGINE` to override the managed llama-server image. For a different
+engine, set `PARANOID_ENDPOINT` to a worker-reachable OpenAI-compatible base URL
+ending in `/v1`, then choose **Advanced → Inference engine → External endpoint**.
+It must accept the alias `local-gguf`. The endpoint receives the prompt and
+any attached images. External mode requires networking and ignores local
+loading settings. Stop other model servers before starting a managed run.
+
+## Model downloads
+
+On a fresh install, Compose builds llama.cpp and downloads the default model.
+Use `PARANOID_INSTALL=none` to skip the download or set it to a built-in
+preset ID to install that model instead. The model loads on the first request.
+To download a model from a second terminal without opening the app:
+
+```bash
+docker compose exec app python -m paranoid_ai --download --preset 48
+```
+
+Hugging Face downloads are checked against SHA-256 hashes. Local GGUF uploads
+get a header check only. For a split model, drop all parts together. For a
+manual Gemma import with MTP, include `mtp-gemma-4-31B-it-Q4_0.gguf`.
+
+### When a download needs a token
+
+Without a saved token, downloads start [anonymously](https://huggingface.co/docs/hub/en/rate-limits).
+Private models require access. For [gated models](https://huggingface.co/docs/hub/en/models-gated),
+first accept the terms or request approval on the model page. If access is
+denied, the app reopens the download with your repository and filename filled in.
+Paste a [read token](https://huggingface.co/settings/tokens) from the approved
+account and retry.
+
+After a successful download, the controller saves the token in a private
+plaintext file, `data/.huggingface`. Leave the field blank to reuse it, enter a
+replacement, or choose **Forget token** to return to anonymous downloads.
+Local GGUF uploads and installed models never need a token.
+
+On an access denial the CLI exits with the host path and expected token format.
+Put the read token in `data/.huggingface` (`$PARANOID_DATA/.huggingface` with
+custom storage), one line starting with `hf_` without quotes or `HF_TOKEN=`.
+Restrict the file to your account (`chmod 600 data/.huggingface`) and retry.
+
+## Scheduled jobs
+
+Leave Compose running (`docker compose up -d`). Here's an example
+`data/daily.json` for a project in `data/projects/myproject`:
+
+```json
+{"mode":"harness","project":"myproject","internet":false,"deadline_minutes":90}
+```
+
+Run this from the app folder. For cron, set the working directory first.
+
+```bash
+docker compose exec -T app python -m paranoid_ai --settings /data/daily.json "Run the tests and report failures"
+```
+
+`--settings` prints only the Direct answer or Harness final report to stdout.
+Errors go to stderr with a nonzero exit code, including when another job is
+running. Use `--settings - "Check the build" < daily.json` to read a file
+outside the mount. For default settings use
+`--answer-only`. Use `--scratch` for disposable storage.
+
+## Storage and recovery
+
+The [Docker export](https://docs.docker.com/build/exporters/local-tar/) creates
+an app folder, not a Git checkout. No host Git, Python or Node installation
+is needed for normal use. The app stores projects, models, history and saved
+settings under `data/`. Set `PARANOID_DATA` to change that location.
+
+- Reserve `PLAN.md`, `REQUIREMENTS.md`, `RESEARCH.md` and `.agent_state/` in
+  the project root for the workflow. **Stop** does not roll back edits.
+  Starting a new task clears conversation context, not files.
+- Image originals live under `data/attachments/<project>`, separate from
+  the editable project copy. The first local image request may need to
+  download a [vision adapter](https://github.com/ggml-org/llama.cpp/blob/master/docs/multimodal.md).
+  Reattach images for follow-ups that need the pixels.
+- Stop Compose with Ctrl+C and restart with `docker compose up`. Find the
+  current private link with `docker compose logs app`. Keep that link and
+  the data directory out of version control.
+
+## Access and isolation
+
+The controller has [Docker administration access](https://docs.docker.com/engine/security/);
+the model and task worker do not. Only install trusted code on a machine
+you control. Tabs using the private link share a workspace. The controller
+accepts one task at a time, including CLI jobs.
+
+- **Direct** makes one model call with no tools. **Harness** runs tools in a
+  disposable container. Neither requires human approval. By default, tools
+  can delete project files and send contents online. You can disable file
+  and Internet access independently. Uploads are saved before execution,
+  even if you later switch off file access.
+- **Heretic v3** starts in disposable storage without Internet. Selecting it
+  or reloading the page resets both permissions to off. The CLI keeps it
+  offline and uses scratch storage unless you explicitly pass `--project`.
+  Isolation limits access; it cannot guarantee a model is harmless.
+
+### Network access
+
+**The Web UI is local by default.** Compose publishes only on `127.0.0.1`.
+Use [Docker Engine 28 or newer](https://docs.docker.com/engine/network/port-publishing/)
+for loopback isolation. **Advanced** shows the current binding. To share on
+all IPv4 interfaces on a trusted network, run:
+
+```bash
+PARANOID_BIND=0.0.0.0 docker compose up -d
+```
+
+Keep any other overrides you use. Get the new link from `docker compose logs app`
+and replace only `localhost` with the host's LAN address. **HTTP is unencrypted.**
+Anyone with the link can use the same controller and projects. Do not expose it
+to the public Internet. To switch back, run
+`PARANOID_BIND=127.0.0.1 docker compose up -d`. This setting is separate from
+Internet access for tools.
+
+### Optional host execution
+
+**No sandbox.** One command can change services, delete unrelated files or
+transmit secrets. Browser permissions do not apply. Never use untrusted
+prompts, projects or models. The model runs in Docker; commands run as you.
+
+To grant host access on Linux, select an installed local model, open **Host
+execution**, enter the task and choose a terminal approval mode:
+
+- **Ask every time** (default): review each model command and proposed file
+  write in the terminal. Type the displayed code to allow one action, type
+  `all <code>` to approve the rest of this task, or press Enter to stop.
+  Stopping does not undo earlier actions. Approved commands can
+  start other processes. The harness writes its own logs and runbook.
+- **Unattended**: the command includes `--unattended`. One terminal
+  confirmation gives the workflow access for the entire task.
+
+Check the warning and copy the exact single-use
+command into a terminal in the app folder within ten minutes (Python 3.11+).
+Check the task, model and working directory before confirming. Output appears
+in that terminal. **Use Ctrl+C there to interrupt the host process.**
+If you changed `PARANOID_DATA`, export the same path there. No browser
+request can grant host access. For a terminal-only task use `python3 -m paranoid_ai.host`
+with optional `--workspace PATH` (default `host-work`) and `--preset 8`.
+
+## Troubleshooting
+
+| Symptom | Next step |
+|---|---|
+| Port 8090 is busy or the session expired | Try `PARANOID_PORT=18090 docker compose up`. After a restart use the latest link in `docker compose logs app`. |
+| Download stopped | Check disk space, repository access and filename. **Retry download** restores the last interrupted download, even after a restart. Confirm the details before resuming. **Manage models** also lets you remove incomplete files. |
+| Hugging Face rejected a download | For 401/403, [check access and retry](#when-a-download-needs-a-token). For 429, wait or use a read token. For 404, check the repository, subfolder and filename. |
+| Model does not load | Check GPU access, try a smaller preset or reduce context. Turn off MTP for incompatible models. Only one managed server can run at a time. |
+| A task is incomplete | Read the final report and review any partial edits before retrying. Stopping a task does not undo edits. |
+| Docker cleanup failed | Check the Docker daemon, then run `docker compose restart app`. New tasks are blocked until the controller can remove its remaining containers. Keep `data/.active-task` for recovery. |
+
+[Watch the demo with captions](http://localhost:8090/watch/) on the default
+port after startup. The video replays a real review with shortened waits and
+synthetic narration. It shows switching from Direct to Harness; new workspaces
+now start in Harness.

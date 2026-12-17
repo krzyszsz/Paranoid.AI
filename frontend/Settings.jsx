@@ -1,0 +1,809 @@
+import { useEffect, useRef, useState } from "preact/hooks";
+import {
+  FolderOpen,
+  Folder,
+  Copy,
+  Cpu,
+  PackageOpen,
+  ShieldCheck,
+  Bookmark,
+  Terminal,
+  Info,
+  ExternalLink,
+  X,
+  Download,
+  Trash2,
+  Network,
+  TriangleAlert,
+} from "lucide-preact";
+import { modelName, chooseModel, profile } from "./session.js";
+
+const fields = {
+  context: [
+    "Context tokens",
+    "Space for your prompt, conversation and answer, measured in pieces of text called tokens. Larger windows use more memory.",
+    8192,
+    262144,
+  ],
+  temperature: [
+    "Temperature",
+    "Lower values make answers more predictable. Higher values encourage different ideas.",
+    0,
+    2,
+    0.01,
+  ],
+  budget: [
+    "Thinking tokens",
+    "How much reasoning to request before answering. Higher values can take longer and leave less room for the answer. Zero leaves this up to the model.",
+    0,
+  ],
+  critical: [
+    "Critical thinking tokens",
+    "Harness can spend more on difficult reviews and repairs. Zero automatically uses up to four times the normal budget. To set this manually, enable Thinking tokens and use at least that amount.",
+    0,
+  ],
+  top_k: [
+    "Top K",
+    "Keep only this many likely choices for each next piece of text. Zero removes this filter.",
+    0,
+    500,
+  ],
+  top_p: [
+    "Top P",
+    "Keep likely choices until their combined probability reaches this value. Lower values make replies more predictable. One removes this filter.",
+    0.01,
+    1,
+    0.01,
+  ],
+  batch: [
+    "Microbatch",
+    "Tokens processed together when reading a prompt. Smaller batches use less working memory but can slow down long prompts.",
+    32,
+    2048,
+  ],
+  layers: [
+    "GPU layers",
+    "999 runs all eligible layers on the GPU. Zero moves them to the CPU. Fewer GPU layers can save graphics memory, but still need system RAM and may be slower.",
+    0,
+    999,
+  ],
+  cache: [
+    "Prompt cache (MiB)",
+    "Memory for reusing earlier input. This can speed up reviews. Zero disables this extra cache.",
+    0,
+    8192,
+  ],
+  memory: [
+    "Server limit (GiB)",
+    "Limits system memory for the model server, not the size of the model. Docker caps this at 46 GiB even if you enter more. GPU memory may be counted separately.",
+    4,
+    48,
+  ],
+  repairs: [
+    "Implementation attempts",
+    "Maximum tries for each Harness step, including the first. More tries give the model time to repair errors.",
+    1,
+  ],
+  pushbacks: [
+    "Strict reviews",
+    "Rounds per step that require the model to address important issues before a compromise can be considered. Keep at least one strict or compromise review.",
+    0,
+  ],
+  compromises: [
+    "Compromise reviews",
+    "After strict reviews, these rounds can accept a useful partial result with documented limitations. Set to zero to skip this stage.",
+    0,
+  ],
+  final_reviews: [
+    "Final corrections",
+    "Extra repair rounds after checking the whole result against the original request. Zero keeps the final check but skips corrections.",
+    0,
+  ],
+  retries: [
+    "Approach attempts",
+    "Total plans allowed, including the first. Above one, Harness can try a different approach after review. Each new plan can repeat several steps.",
+    1,
+  ],
+};
+export function Help({ text }) {
+  return (
+    <span class="help">
+      <button
+        type="button"
+        title={text}
+        aria-label={text}
+        onClick={(e) => {
+          e.preventDefault();
+          e.currentTarget.nextElementSibling.showPopover();
+        }}
+      >
+        <Info />
+      </button>
+      <span popover="auto" class="explanation">
+        {text}
+      </span>
+    </span>
+  );
+}
+function Toggle({ id, checked, onChange, label, help }) {
+  return (
+    <div class="check">
+      <label for={id}>{label}</label>
+      <Help text={help} />
+      <input
+        type="checkbox"
+        id={id}
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+    </div>
+  );
+}
+function Close() {
+  return (
+    <form method="dialog">
+      <button title="Close" aria-label="Close">
+        <X />
+      </button>
+    </form>
+  );
+}
+export function Host({ api, options, info, prompt, close }) {
+  const dialog = useRef(null);
+  const [task, setTask] = useState(prompt);
+  const [enabled, enable] = useState(false);
+  const [unattended, setUnattended] = useState(false);
+  const [command, setCommand] = useState("");
+  const [error, report] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [copied, copy] = useState(false);
+  useEffect(() => dialog.current.showModal(), []);
+  const installed = info.models.includes(options.file);
+  async function prepare() {
+    report("");
+    setBusy(true);
+    try {
+      const { id } = await api.request("host-request", {
+        prompt: task,
+        settings: options,
+        unattended,
+      });
+      if (!/^[0-9a-f]{64}$/.test(id)) throw Error("Invalid request ID");
+      setCommand(
+        "python3 -m paranoid_ai.host --request " +
+          id +
+          (unattended ? " --unattended" : ""),
+      );
+    } catch (err) {
+      report(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <dialog id="review" ref={dialog} onClose={close}>
+      <Close />
+      <h2>
+        <Terminal /> Host execution
+      </h2>
+      <p class="danger">
+        No sandbox. Commands run with your account's full access.
+      </p>
+      <p>
+        Harness can change services, delete files or send secrets online.
+        Project and Internet switches do not apply. Never use untrusted or
+        uncensored models on the host.
+      </p>
+      <p class="hostModel">Local model: {modelName(options.file)}</p>
+      {!installed ? (
+        <p>Install this model in Manage models first.</p>
+      ) : command ? (
+        <>
+          <p>
+            Start this separate process in a Linux terminal from the app folder
+            within 10 minutes. Review the task and working folder before
+            confirming. The command works once. Stop a host run in that terminal
+            with Ctrl+C.
+          </p>
+          <code id="reviewCommand">{command}</code>
+          <button
+            id="copyCommand"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(command);
+                copy(true);
+              } catch {
+                report("Select the command above and copy it manually.");
+              }
+            }}
+          >
+            <Copy />
+            {copied ? "Copied" : "Copy command"}
+          </button>
+        </>
+      ) : (
+        <>
+          <fieldset id="approvalMode">
+            <legend>Terminal approval</legend>
+            {[
+              [
+                false,
+                "Ask every time",
+                "Review each model command and file write. Allow once, allow the rest of this task, or stop. A command can start other processes.",
+              ],
+              [
+                true,
+                "Unattended",
+                "Approve once for the entire task. No further prompts.",
+              ],
+            ].map(([value, title, detail]) => (
+              <label key={title}>
+                <input
+                  type="radio"
+                  name="approval"
+                  id={value ? "unattended" : "reviewEach"}
+                  checked={unattended === value}
+                  disabled={busy}
+                  onChange={() => {
+                    setUnattended(value);
+                    enable(false);
+                  }}
+                />
+                <span>
+                  <b>{title}</b>
+                  {detail}
+                </span>
+              </label>
+            ))}
+          </fieldset>
+          <label for="hostTask">
+            One task in host-work (Linux, Python 3.11+)
+          </label>
+          <textarea
+            id="hostTask"
+            rows="4"
+            disabled={busy}
+            value={task}
+            onInput={(e) => {
+              setTask(e.target.value);
+              enable(false);
+            }}
+          />
+          <label class="ack">
+            <input
+              id="hostConsent"
+              disabled={busy}
+              type="checkbox"
+              checked={enabled}
+              onChange={(e) => enable(e.target.checked)}
+            />{" "}
+            {unattended
+              ? "Allow unattended host access for this task"
+              : "Allow host access with approval for each action"}
+          </label>
+          <button
+            id="prepareHost"
+            class="primary"
+            disabled={!enabled || !task.trim() || busy}
+            onClick={prepare}
+          >
+            <Terminal />
+            Prepare terminal command
+          </button>
+        </>
+      )}
+      <div role="alert">{error}</div>
+    </dialog>
+  );
+}
+export function Sidebar({
+  info,
+  options,
+  setOptions,
+  preset,
+  setPreset,
+  project,
+  setProject,
+  permissions,
+  setPermissions,
+  api,
+  refresh,
+  act,
+  visible,
+  manage,
+  openHost,
+}) {
+  const profiles = { ...info.presets, ...info.custom };
+  const card = Object.entries(info.presets).find(
+    ([, p]) => p.file === options.file,
+  );
+  const set = (name, value) => setOptions((old) => ({ ...old, [name]: value }));
+  const select = (id, p) => {
+    setPreset(id);
+    setOptions(p);
+    if (info.presets.Heretic?.file === p.file)
+      setPermissions({ access: false, internet: false, external: false });
+  };
+  const location = info.host + "/projects/" + project;
+  const [copied, copy] = useState(false);
+  const files = [
+    ...new Set([options.file, ...info.models, ...info.unfinished]),
+  ];
+  const permission = (key) => (value) =>
+    setPermissions((old) => ({ ...old, [key]: value }));
+  const save = act(async () => {
+    const name = prompt("Preset name");
+    if (!name) return;
+    if (profiles[name]) throw Error("Choose a new name");
+    await api.request("preset", { name, settings: options });
+    await refresh();
+    setPreset(name);
+  });
+  return (
+    <aside class={visible ? "show" : ""}>
+      <h3>
+        <FolderOpen />
+        Workspace
+      </h3>
+      <div class="field">
+        <label for="project">Project</label>
+        <Help text="The folder inside data/projects that Harness may edit. Use a short name with letters, numbers, dots, dashes or underscores. New folders are created on first use." />
+        <input
+          id="project"
+          list="projects"
+          value={project}
+          maxlength="80"
+          onInput={(e) => setProject(e.target.value)}
+        />
+      </div>
+      <datalist id="projects">
+        {info.projects.map((k) => (
+          <option key={k} value={k} />
+        ))}
+      </datalist>
+      <button
+        id="path"
+        title={"Copy " + location}
+        onClick={act(async () => {
+          try {
+            await navigator.clipboard.writeText(location);
+          } catch {
+            window.prompt("Copy this project path", location);
+            return;
+          }
+          copy(true);
+          setTimeout(() => copy(false), 1500);
+        })}
+      >
+        <Folder />
+        <span>{copied ? "Path copied" : "projects/" + project}</span>
+        <Copy />
+      </button>
+      <h3>
+        <Cpu />
+        Inference
+      </h3>
+      <div class="field">
+        <label for="preset">Memory preset</label>
+        <Help text="GiB is the memory budget you can spare for inference, not a download size. B means billions of model parameters. Leave room for the system and other apps. A preset selects the model and its settings." />
+        <select
+          id="preset"
+          value={preset}
+          onChange={(e) =>
+            select(e.target.value, profile(profiles[e.target.value]))
+          }
+        >
+          {!preset && <option value="">Custom</option>}
+          <optgroup label="Available RAM for inference">
+            {Object.entries(info.presets)
+              .sort(([, a], [, b]) => (a.memory ?? 48) - (b.memory ?? 48))
+              .map(([k, p]) => (
+                <option key={k} value={k}>
+                  {p.memory || 48} GiB RAM · {p.label}
+                </option>
+              ))}
+          </optgroup>
+          {Object.keys(info.custom).length > 0 && (
+            <optgroup label="Saved presets">
+              {Object.keys(info.custom).map((k) => (
+                <option key={k} value={k}>
+                  {k}
+                </option>
+              ))}
+            </optgroup>
+          )}
+        </select>
+      </div>
+      {card && (
+        <div id="modelCard">
+          {
+            {
+              48: "Swift Q4 for coding and review, with native token drafting.",
+              24: "Swift Q3 trades speed for lower memory use. An SSD is recommended.",
+              12: "A smaller Qwen for everyday coding and questions.",
+              8: "Compact text-only Qwen Coder for short tasks.",
+              Original: "Original Qwen4 for general work and coding.",
+              Gemma: "Google’s Gemma for writing, analysis and coding.",
+              Heretic: "Reduced safeguards. Avoid host access.",
+            }[card[0]]
+          }{" "}
+          <a
+            href={"https://huggingface.co/" + card[1].repo}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Model card <ExternalLink />
+          </a>
+        </div>
+      )}
+      <div class="field">
+        <label for="file">Model</label>
+        <Help text="Choose an installed GGUF model. Switching models loads matching defaults when available. Save any custom settings first." />
+        <select
+          id="file"
+          title={options.file}
+          value={options.file}
+          onChange={(e) =>
+            select(...chooseModel(profiles, options, e.target.value))
+          }
+        >
+          {files.map((k) => (
+            <option key={k} value={k}>
+              {(info.models.includes(k)
+                ? ""
+                : info.unfinished.includes(k)
+                  ? "Incomplete: "
+                  : "Not installed: ") + modelName(k)}
+            </option>
+          ))}
+        </select>
+      </div>
+      <button id="manage" onClick={manage}>
+        <PackageOpen />
+        Manage models
+      </button>
+      <h3>
+        <ShieldCheck />
+        Permissions
+      </h3>
+      {options.file === info.presets.Heretic?.file && (
+        <p class="riskNote">
+          Uncensored model. Keep files and Internet off for a disposable
+          workspace.
+        </p>
+      )}
+      <Toggle
+        id="access"
+        checked={permissions.access}
+        onChange={permission("access")}
+        label="Project files"
+        help="Harness can modify the selected folder. Off uses temporary storage. Direct only receives your prompt, selected history and attached images."
+      />
+      <Toggle
+        id="internet"
+        checked={permissions.internet}
+        onChange={permission("internet")}
+        label="Internet"
+        help="Tools may send project contents online. Off isolates the worker from external networks. This does not affect model downloads or who can open the Web UI."
+      />
+      <details>
+        <summary>Advanced</summary>
+        {[
+          [
+            "deadline_minutes",
+            "Task deadline (min)",
+            "Stops the whole task, including model loading and reviews. Leave blank for no deadline.",
+          ],
+          [
+            "request_minutes",
+            "Response timeout (min)",
+            "Limits how long to wait without a response from the model per call. Leave blank for no timeout.",
+          ],
+        ].map(([key, label, hint]) => (
+          <div class="field" key={key}>
+            <label for={key}>{label}</label>
+            <Help text={hint} />
+            <input
+              type="number"
+              id={key}
+              min="1"
+              max="10000000"
+              placeholder="No limit"
+              value={options[key] ?? ""}
+              onInput={(e) =>
+                set(key, e.target.value === "" ? null : Number(e.target.value))
+              }
+            />
+          </div>
+        ))}
+        {options.deadline_minutes || options.request_minutes ? (
+          <p id="timeWarning" class="danger">
+            <TriangleAlert /> Time limits can stop work before completion.
+          </p>
+        ) : null}
+        <div class="field">
+          <label for="engine">Inference engine</label>
+          <Help text="Local llama.cpp uses the device selected at startup. External sends prompts to the engine set by PARANOID_ENDPOINT. It needs networking and ignores local loading settings." />
+          <select
+            id="engine"
+            value={permissions.external ? "external" : "local"}
+            onChange={(e) =>
+              permission("external")(e.target.value === "external")
+            }
+          >
+            <option value="local">
+              llama.cpp ·{" "}
+              {{ amd: "Vulkan", nvidia: "CUDA", cpu: "CPU" }[info.device]}
+            </option>
+            <option value="external" disabled={!info.external}>
+              External {info.external ? "endpoint" : "(not configured)"}
+            </option>
+          </select>
+        </div>
+        <Toggle
+          id="lazy"
+          label="On-demand weights"
+          checked={options.lazy}
+          onChange={(v) => set("lazy", v)}
+          help="Use memory mapping and read supported embedding rows from disk as needed. Qwen4 benefits most on a fast SSD. This does not stream every weight or cap GPU use."
+        />
+        <div id="numbers">
+          {Object.entries(fields).map(([k, [label, hint, min, max, step]]) => (
+            <div key={k}>
+              <label for={k}>{label}</label>
+              <Help text={hint} />
+              <input
+                id={k}
+                type="number"
+                min={min}
+                max={max}
+                step={step || 1}
+                value={options[k]}
+                onInput={(e) =>
+                  set(k, e.target.value === "" ? "" : Number(e.target.value))
+                }
+              />
+            </div>
+          ))}
+        </div>
+        <Toggle
+          id="mtp"
+          checked={options.mtp}
+          onChange={(v) => set("mtp", v)}
+          label="Native MTP"
+          help="Multi-token prediction can speed up replies by drafting several tokens at once. Turn it off unless both model and engine support it."
+        />
+        <button id="savePreset" onClick={save}>
+          <Bookmark />
+          Save preset
+        </button>
+        <div id="webAccess" class="check">
+          <Network />
+          {info.network_access
+            ? "Web UI: all IPv4 addresses"
+            : "Web UI: localhost only"}
+          <Help
+            text={
+              info.network_access
+                ? "The UI is reachable on this computer's network addresses. HTTP is unencrypted. Return to local access with PARANOID_BIND=127.0.0.1 docker compose up -d."
+                : "Only this computer can connect. On a trusted network, restart with PARANOID_BIND=0.0.0.0 docker compose up -d to allow other devices. HTTP is unencrypted. Keep the private link secret."
+            }
+          />
+        </div>
+      </details>
+      <button id="hostReview" onClick={openHost}>
+        <Terminal />
+        Host execution
+      </button>
+    </aside>
+  );
+}
+export function Library({
+  api,
+  info,
+  options,
+  refresh,
+  selectFile,
+  start,
+  installed,
+  retry,
+}) {
+  const file = retry?.file.split("/").at(-1) || options.file;
+  const unfinished = info.unfinished.includes(file);
+  const tokenInput = useRef(null);
+  const [notice, report] = useState("");
+  const [busy, setBusy] = useState(false);
+  const guarded = (fn) => async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    report("");
+    setBusy(true);
+    try {
+      await fn(e);
+    } catch (error) {
+      report(error.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const upload = guarded(async (e) => {
+    const files = [...(e.dataTransfer?.files || e.target.files)];
+    if (!files.length) return;
+    if (!e.dataTransfer) e.target.value = "";
+    if (info.active)
+      throw Error(
+        "Wait for the current task to finish or stop it before uploading.",
+      );
+    let model;
+    for (const f of files) {
+      report("Uploading " + f.name);
+      const name = await api.upload(f);
+      model ??= name;
+    }
+    const state = await refresh();
+    const first = model.replace(
+      /-\d{5}-of-(\d{5})\.gguf$/,
+      "-00001-of-$1.gguf",
+    );
+    if (!state.models.includes(first))
+      throw Error(
+        "Model incomplete. Add the remaining GGUF parts, or remove the incomplete model and start again.",
+      );
+    selectFile(first, state);
+    report("Installed");
+  });
+  return (
+    <dialog
+      id="models"
+      aria-labelledby="libraryTitle"
+      onClose={() => {
+        if (tokenInput.current) tokenInput.current.value = "";
+        report("");
+      }}
+    >
+      <Close />
+      <h2 id="libraryTitle">{retry ? "Retry download" : "Model library"}</h2>
+      {info.active && (
+        <p role="status">
+          Close this window to see progress or stop the current task before
+          installing another model.
+        </p>
+      )}
+      {retry && (
+        <div id="retryReason" role="alert">
+          {retry.message}
+          {retry.access && /^[\w.-]+\/[\w.-]+$/.test(retry.repo) && (
+            <a
+              href={"https://huggingface.co/" + retry.repo}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {" "}
+              View model on Hugging Face
+            </a>
+          )}
+        </div>
+      )}
+      <form
+        class="download"
+        method="post"
+        onSubmit={guarded(async (e) => {
+          const data = Object.fromEntries(new FormData(e.target));
+          e.target.elements.token.value = "";
+          await start("download", data);
+        })}
+      >
+        <div class="hubAccess">
+          <label for="token">
+            {info.token_saved
+              ? "Hugging Face token saved"
+              : "Hugging Face token (optional)"}
+          </label>
+          <p id="tokenHint">
+            {info.token_saved
+              ? "Leave blank to reuse your saved token. Private or gated models require access from that account. Forget the token for anonymous downloads."
+              : "Public models usually need no token. For private or gated models, paste a read token with access. Saved locally after a successful download."}
+          </p>
+          <input
+            ref={tokenInput}
+            type="password"
+            name="token"
+            id="token"
+            aria-describedby="tokenHint"
+            placeholder={info.token_saved ? "Replace token" : "hf_..."}
+            autocomplete="off"
+            spellcheck={false}
+            maxlength="1024"
+          />
+          <a
+            href="https://huggingface.co/settings/tokens"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Create a read token <ExternalLink />
+          </a>
+          {info.token_present && (
+            <button
+              type="button"
+              id="forgetToken"
+              disabled={busy || !!info.active}
+              onClick={guarded(async () => {
+                if (
+                  !confirm(
+                    "Remove the saved Hugging Face token from this computer?",
+                  )
+                )
+                  return;
+                await api.request("forget-token", {});
+                tokenInput.current.value = "";
+                await refresh();
+                report("Token removed. Downloads will use public access.");
+              })}
+            >
+              <Trash2 /> Forget token
+            </button>
+          )}
+        </div>
+        <p id="notice" role="status">
+          {notice}
+        </p>
+        <label>
+          Hugging Face repository
+          <Help text="The owner and repository name on huggingface.co, for example Qwen/Qwen2.5-Coder-3B-Instruct-GGUF. The preset fills this in for you." />
+          <input
+            required
+            id="repo"
+            name="repo"
+            defaultValue={retry?.repo ?? options.repo ?? ""}
+          />
+        </label>
+        <label>
+          File in repository
+          <Help text="Use the exact GGUF filename with any subfolder. For a split model, enter the first file; the rest download automatically." />
+          <input
+            required
+            id="remote"
+            name="file"
+            defaultValue={retry?.file ?? (options.folder || "") + options.file}
+          />
+        </label>
+        <button class="primary" id="download" disabled={busy || !!info.active}>
+          <Download />
+          {unfinished
+            ? "Resume download"
+            : retry
+              ? "Retry download"
+              : "Download"}
+        </button>
+      </form>
+      <label id="drop" onDragOver={(e) => e.preventDefault()} onDrop={upload}>
+        Drop GGUF files or browse (no token needed)
+        <input
+          type="file"
+          id="gguf"
+          multiple
+          accept=".gguf"
+          disabled={busy || !!info.active}
+          onChange={upload}
+        />
+      </label>
+      <button
+        id="remove"
+        disabled={
+          busy ||
+          !!info.active ||
+          (!(installed && file === options.file) && !unfinished)
+        }
+        onClick={guarded(async () => {
+          if (!confirm("Remove all shards of " + file + "?")) return;
+          await api.request("remove", { file });
+          await refresh();
+          report("Removed");
+        })}
+      >
+        <Trash2 />
+        {unfinished ? "Remove incomplete files" : "Remove selected model"}
+      </button>
+    </dialog>
+  );
+}

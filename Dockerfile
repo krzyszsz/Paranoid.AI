@@ -23,6 +23,8 @@ RUN set -eux; \
     python -m playwright install chromium; \
     chmod -R a+rX /ms-playwright
 
+# The integration suite starts a controller in this image.
+RUN pip install --no-cache-dir wsproto==1.2.0 h11==0.16.0
 WORKDIR /app
 COPY feedback_agent /app/feedback_agent
 

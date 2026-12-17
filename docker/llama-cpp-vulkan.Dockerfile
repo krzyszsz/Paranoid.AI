@@ -1,7 +1,7 @@
 FROM ubuntu:26.04 AS build
 
 # Pin the tested upstream b11176 runtime so benchmark runs remain reproducible.
-ARG LLAMA_CPP_REF=f805c57a2d0b7cc171e599303ce2040f6e1bfe15
+ARG LLAMA_CPP_REF=bbad387cf9a58ed19722e3a14ea7bdf35331f067
 ARG LLAMA_CPP_CACHEBUST=0
 ENV DEBIAN_FRONTEND=noninteractive
 

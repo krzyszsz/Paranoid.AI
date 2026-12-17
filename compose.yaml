@@ -1,0 +1,34 @@
+name: paranoid-ai
+services:
+  app:
+    build:
+      context: .
+      dockerfile: docker/controller.Dockerfile
+    depends_on: [worker, engine]
+    ports: ["${PARANOID_BIND:-127.0.0.1}:${PARANOID_PORT:-8090}:8090"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${PARANOID_DATA:-./data}:/data:Z
+    environment:
+      PARANOID_DEVICE: ${PARANOID_DEVICE:-amd}
+      PARANOID_PRESET: ${PARANOID_PRESET:-}
+      PARANOID_INSTALL: ${PARANOID_INSTALL:-auto}
+      PARANOID_PORT: ${PARANOID_PORT:-8090}
+      PARANOID_BIND: ${PARANOID_BIND:-127.0.0.1}
+      PARANOID_ENDPOINT: ${PARANOID_ENDPOINT:-}
+      PARANOID_ENGINE: ${PARANOID_ENGINE:-}
+      PARANOID_RENDER_NODE: ${PARANOID_RENDER_NODE:-/dev/dri/renderD128}
+    security_opt: [label=disable]
+    stop_grace_period: 30s
+  worker:
+    image: paranoid-ai-worker
+    build: .
+    scale: 0
+  engine:
+    image: paranoid-ai-engine
+    build:
+      context: .
+      dockerfile: docker/llama-cpp-vulkan.Dockerfile
+      args:
+        LLAMA_CPP_REF: bbad387cf9a58ed19722e3a14ea7bdf35331f067
+    scale: 0

@@ -1,0 +1,1033 @@
+"""Browser tests with the real Paranoid.AI HTTP controller and temporary storage."""
+
+import json
+import re
+import threading
+from hashlib import sha256
+from unittest.mock import MagicMock, Mock
+
+import pytest
+import requests
+from playwright.sync_api import expect, sync_playwright
+from web_support import Fake
+
+from paranoid_ai.catalog import PRESETS
+from paranoid_ai.server import Controller
+
+
+@pytest.fixture
+def page(service):
+    app, url = service
+    errors = []
+    with sync_playwright() as p:
+        browser = p.chromium.launch(args=["--no-sandbox"])
+        tab = browser.new_context().new_page()
+        tab.set_default_timeout(7000)
+        tab.on("pageerror", lambda e: errors.append(str(e)))
+        tab.goto(url + "/#" + app.key)
+        expect(tab.locator("#status")).to_have_text("Ready")
+        try:
+            yield tab
+        finally:
+            browser.close()
+        assert not errors
+
+
+def test_long_history_round_trip_and_bad_archives_never_execute(
+    service, page, tmp_path
+):
+    app, _ = service
+    prefix = "===== Thinking =====\n"
+    text = (
+        prefix.ljust(256 * 1024 - 1, "x")
+        + "\U0001f680"
+        + "y" * (256 * 1024)
+        + "\n===== Assistant =====\n"
+        + "line \u03b1\r\n" * 500
+        + "last \u20ac <script>bad()</script>\n"
+    )
+    data = {"version": 1, "text": text}
+
+    def upload(blob):
+        page.locator("#archive").set_input_files(
+            dict(name="chat.json", mimeType="application/json", buffer=blob)
+        )
+
+    for invalid in (
+        b"{",
+        b"null",
+        b'{"version":1,"text":""}',
+        b'{"version":2,"text":"bad"}',
+    ):
+        upload(invalid)
+        expect(page.locator("#error")).to_contain_text("exported by Paranoid.AI")
+        assert not app.info()["history"]
+    upload(json.dumps(data, ensure_ascii=False).encode())
+    output = page.locator("#output")
+    expect(output).to_contain_text("last \u20ac")
+    expect(page.locator("#export")).to_be_enabled()
+    initial = page.input_value("#history")
+    assert initial.startswith("import-")
+    assert (app.history / (initial + ".log")).read_bytes() == text.encode()
+    assert output.evaluate("e => e.scrollHeight > e.clientHeight && e.scrollTop > 0")
+    page.reload()
+    expect(page.locator("#history")).to_have_value(initial)
+    expect(output).to_contain_text("last \u20ac")
+    with page.expect_download() as event:
+        page.click("#export")
+    archive = tmp_path / "roundtrip.json"
+    event.value.save_as(archive)
+    assert json.loads(archive.read_bytes()) == data
+    page.click("#new")
+    expect(output).to_be_empty()
+    page.locator("#archive").set_input_files(archive)
+    expect(output).to_contain_text("last \u20ac")
+    assert initial != page.input_value("#history")
+    page.select_option("#history", initial)
+    expect(output).to_contain_text("last \u20ac")
+    assert len(app.info()["history"]) == 2
+    assert not hasattr(app.runtime, "data")
+
+
+def test_live_history_reconnects_and_preserves_reading_position(service, page):
+    app, _ = service
+    next_chunk, finish = threading.Event(), threading.Event()
+
+    def stream(data, log, cancel):
+        log("===== Assistant =====")
+        log("line\n" * 260 + "checkpoint one")
+        if next_chunk.wait(20):
+            log("line\n" * 130 + "checkpoint two")
+        if finish.wait(20):
+            log("line\n" * 130 + "checkpoint three")
+
+    app.runtime.run = stream
+    try:
+        page.click("label:has([value=harness])")
+        page.click("aside summary")
+        page.fill("#temperature", "0.25")
+        page.fill("#request_minutes", "22")
+        page.fill("#prompt", "keep track")
+        page.click("#send")
+        output = page.locator("#output")
+        expect(output).to_contain_text("checkpoint one")
+        page.reload()
+        expect(output).to_contain_text("checkpoint one")
+        expect(page.locator("#temperature")).to_have_value("0.25")
+        expect(page.locator("#request_minutes")).to_have_value("22")
+        expect(page.locator("[value=harness]")).to_be_checked()
+        expect(page.locator("#export")).to_be_disabled()
+        page.set_viewport_size({"width": 390, "height": 844})
+        output.evaluate("e => {e.scrollTop=0; e.dispatchEvent(new Event('scroll'))}")
+        next_chunk.set()
+        expect(output).to_contain_text("checkpoint two")
+        assert output.evaluate("e => e.scrollTop") == 0
+        output.evaluate(
+            "e => {e.scrollTop=e.scrollHeight; e.dispatchEvent(new Event('scroll'))}"
+        )
+        finish.set()
+        expect(output).to_contain_text("checkpoint three")
+        expect(page.locator("#export")).to_be_enabled()
+        assert output.evaluate("e => e.scrollHeight - e.scrollTop - e.clientHeight < 2")
+        assert output.text_content().count("checkpoint one") == 1
+        assert page.locator("#send").bounding_box()["y"] < 844
+    finally:
+        next_chunk.set()
+        finish.set()
+
+
+def test_preset_project_and_tab_have_distinct_lifetimes(service, page):
+    app, url = service
+    app.runtime.external = True
+    page.click("#theme")
+    page.fill("#project", "case-42")
+    page.locator("#image").set_input_files(
+        dict(name="test.gif", mimeType="image/gif", buffer=b"GIF89a...")
+    )
+    expect(page.locator("#prompt")).to_have_value(re.compile("/project/attachment-"))
+    page.uncheck("#access")
+    page.uncheck("#internet")
+    page.select_option("#preset", "12")
+    page.click("aside summary")
+    expect(page.locator("#engine option[value=external]")).to_be_enabled()
+    page.select_option("#engine", "external")
+    values = {
+        "cache": "0",
+        "layers": "0",
+        "temperature": "0.45",
+        "top_k": "0",
+        "budget": "512",
+        "critical": "1024",
+    }
+    for field, value in values.items():
+        page.fill("#" + field, value)
+
+    def save():
+        page.once("dialog", lambda d: d.accept("my-settings"))
+        page.click("#savePreset")
+
+    save()
+    expect(page.locator("#preset")).to_have_value("my-settings")
+    page.fill("#temperature", "1.6")
+    save()
+    expect(page.locator("#error")).to_contain_text("new name")
+    page.reload()
+    expect(page.locator("#project")).to_have_value("case-42")
+    expect(page.locator("#preset")).to_have_value("my-settings")
+    expect(page.locator("#prompt")).to_have_value("")
+    expect(page.locator("html")).not_to_have_class("dark")
+    expect(page.locator("#engine")).to_have_value("local")
+    for field in ("access", "internet"):
+        expect(page.locator("#" + field)).not_to_be_checked()
+    for field, value in values.items():
+        expect(page.locator("#" + field)).to_have_value(value)
+    restarted = Controller(app.root, Fake())
+    assert restarted.info()["projects"] == ["case-42"]
+    assert (
+        next((restarted.projects / "case-42").glob("*.gif")).read_bytes()
+        == b"GIF89a..."
+    )
+    assert restarted.saved()["my-settings"]["temperature"] == 0.45
+    assert not (
+        {"project", "external", "internet", "access", "token"}
+        & restarted.saved()["my-settings"].keys()
+    )
+    fresh = page.context.new_page()
+    fresh.goto(url + "/#" + app.key)
+    expect(fresh.locator("#project")).to_have_value("case-42")
+    expect(fresh.locator("#preset")).to_have_value("my-settings")
+    expect(fresh.locator("#access")).not_to_be_checked()
+    expect(fresh.locator("html")).not_to_have_class("dark")
+    fresh.select_option("#preset", "my-settings")
+    expect(fresh.locator("#temperature")).to_have_value("0.45")
+    fresh.click("#theme")
+    expect(page.locator("html")).to_have_class("dark")
+    expect(page.locator("#project")).to_have_value("case-42")
+    expect(page.locator("#access")).not_to_be_checked()
+    fresh.close()
+    app.presets.write_text("{")
+    page.reload()
+    expect(page.locator("#preset")).to_have_value("48")
+    expect(page.locator("#error")).to_contain_text("presets.json")
+    expect(page.locator("#access")).not_to_be_checked()
+
+
+def test_all_model_controls_have_accessible_help(service, page, monkeypatch):
+    app, _ = service
+    app.runtime.external = True
+    page.click("aside summary")
+    hints = {
+        "context": "prompt",
+        "temperature": "predictable",
+        "budget": "Zero",
+        "critical": "four times",
+        "top_k": "Zero",
+        "top_p": "probability",
+        "batch": "memory",
+        "layers": "CPU",
+        "cache": "Zero",
+        "memory": "model server",
+        "repairs": "first",
+        "pushbacks": "compromise",
+        "compromises": "partial",
+        "final_reviews": "original request",
+        "retries": "plans",
+    }
+    assert set(
+        page.locator("#numbers input").evaluate_all("els=>els.map(e=>e.id)")
+    ) == set(hints)
+    hints.update(
+        deadline_minutes="no deadline",
+        request_minutes="no timeout",
+        preset="billions",
+        file="defaults",
+        mtp="Multi-token",
+        access="temporary",
+        internet="model downloads",
+        engine="engine",
+        lazy="SSD",
+        project="folder",
+    )
+
+    def check_help(selector, hint):
+        page.locator(selector).click()
+        popover = page.locator(".explanation:popover-open")
+        expect(popover).to_be_visible()
+        expect(popover).to_contain_text(hint)
+        box = popover.bounding_box()
+        assert 0 <= box["x"] and box["x"] + box["width"] <= page.viewport_size["width"]
+        assert (
+            0 <= box["y"] and box["y"] + box["height"] <= page.viewport_size["height"]
+        )
+        page.keyboard.press("Escape")
+        expect(popover).to_have_count(0)
+
+    for field, hint in hints.items():
+        check_help(f"label[for='{field}'] + .help button", hint)
+    expect(page.locator("#preset option[value='12']")).to_have_text(
+        "12 GiB RAM · Qwen3.5 9B"
+    )
+    expect(page.locator("#webAccess")).to_contain_text("localhost only")
+    check_help("#webAccess button", "PARANOID_BIND=0.0.0.0")
+    monkeypatch.setenv("PARANOID_BIND", "0.0.0.0")
+    expect(page.locator("#webAccess")).to_contain_text("all IPv4")
+    check_help("#webAccess button", "PARANOID_BIND=127.0.0.1")
+    page.set_viewport_size({"width": 320, "height": 568})
+    check_help(".tools .help button", "Direct")
+    page.click("#settings")
+    check_help("label[for='critical'] + .help button", "four times")
+    page.click("#manage")
+    check_help("label:has(#repo) .help button", "owner")
+    check_help("label:has(#remote) .help button", "subfolder")
+    expect(page.locator("#tokenHint")).to_contain_text("Public models")
+    assert page.locator("#models").evaluate("d=>d.scrollWidth<=d.clientWidth")
+
+
+def test_interrupted_public_model_resumes_from_correct_byte_after_reload(
+    service, page, monkeypatch, verified_hub, http_server
+):
+    app, url = service
+    payload = b"GGUF" + bytes(range(100))
+    path = "Q4/example.gguf"
+    metadata = Mock(ok=True)
+    metadata.json.return_value = {
+        "sha": "revision",
+        "siblings": [
+            {
+                "rfilename": path,
+                "lfs": {"sha256": sha256(payload).hexdigest(), "size": len(payload)},
+            }
+        ],
+    }
+
+    def response(status, chunk=b""):
+        r = MagicMock(status_code=status, ok=status < 400)
+        r.__enter__.return_value = r
+        r.iter_content.return_value = [chunk]
+        return r
+
+    fetch = Mock(
+        side_effect=[
+            metadata,
+            response(200, payload[:37]),
+            metadata,
+            response(206, payload[37:]),
+        ]
+    )
+    monkeypatch.setattr(requests, "get", fetch)
+    page.click("#manage")
+    page.fill("#repo", "owner/repo")
+    page.fill("#remote", path)
+    page.click("#download")
+    expect(page.locator("#output")).to_contain_text("Incomplete download")
+    expect(page.locator("#models")).not_to_be_visible()
+    assert not app.active
+    pending = json.loads(app.pending_download.read_text())
+    assert pending == {
+        "id": page.input_value("#history"),
+        "repo": "owner/repo",
+        "file": path,
+    }
+    for part in app.catalog.models.glob("*.gguf"):
+        part.unlink()
+    app = http_server.app = Controller(app.root, Fake())
+    app.setup("auto")
+    assert not app.active and fetch.call_count == 2
+    expect(page.locator("#error")).to_contain_text("latest private link")
+    page.goto(url + "/#" + app.key)
+    expect(page.locator("#status")).to_have_text("Ready")
+    assert page.url == url + "/"
+    page.click("#retryDownload")
+    expect(page.locator("#token")).to_have_value("")
+    expect(page.locator("#repo")).to_have_value("owner/repo")
+    expect(page.locator("#remote")).to_have_value(path)
+    expect(page.locator("#download")).to_contain_text("Resume")
+    page.click("#download")
+    expect(page.locator("#file")).to_have_value("example.gguf")
+    assert fetch.call_args.kwargs["headers"] == {"Range": "bytes=37-"}
+    verified_hub.assert_not_called()
+    assert not app.info()["unfinished"] and not app.info()["download_issue"]
+    assert not app.pending_download.exists()
+    assert (app.catalog.models / "example.gguf").read_bytes() == payload
+    page.click("aside summary")
+    page.once("dialog", lambda d: d.accept("custom-weights"))
+    page.click("#savePreset")
+    expect(page.locator("#preset")).to_have_value("custom-weights")
+    assert app.saved()["custom-weights"]["folder"] == "Q4/"
+    page.reload()
+    expect(page.locator("#file")).to_have_value("example.gguf")
+    expect(page.locator("#mtp")).not_to_be_checked()
+    page.click("#manage")
+    expect(page.locator("#remote")).to_have_value(path)
+    expect(page.locator("#repo")).to_have_value("owner/repo")
+
+
+def test_first_install_with_revoked_token_can_return_to_anonymous_download(
+    service, page, monkeypatch, verified_hub
+):
+    from urllib.error import HTTPError
+
+    app, _ = service
+    app.catalog.token.save("hf_revokedTest")
+    verified_hub.side_effect = HTTPError(
+        "https://huggingface.co/api/whoami-v2", 401, "invalid", {}, None
+    )
+    file = PRESETS["12"]["file"]
+    gguf = b"GGUF" + bytes(42)
+    metadata = Mock(ok=True)
+    metadata.json.return_value = {
+        "sha": "revision",
+        "siblings": [{"rfilename": file, "lfs": {"sha256": sha256(gguf).hexdigest()}}],
+    }
+    content = MagicMock(status_code=200, ok=True)
+    content.__enter__.return_value = content
+    content.iter_content.return_value = [gguf]
+    get = Mock(side_effect=[metadata, content])
+    monkeypatch.setattr(requests, "get", get)
+    page.select_option("#preset", "12")
+    page.click("#manage")
+    page.click("#download")
+    expect(page.locator("#retryReason")).to_contain_text("rejected")
+    expect(page.locator("#token")).to_be_focused()
+    assert "hf_revokedTest" not in app.pending_download.read_text()
+    assert not get.called
+    page.once("dialog", lambda d: d.accept())
+    page.click("#forgetToken")
+    expect(page.locator("#notice")).to_contain_text("Token removed")
+    page.click("#download")
+    expect(page.locator("#status")).to_have_text("Finished")
+    assert verified_hub.call_count == 1 and get.call_count == 2
+    assert all(
+        "Authorization" not in call.kwargs["headers"] for call in get.call_args_list
+    )
+    assert not app.catalog.token.path.exists()
+    assert (app.catalog.models / file).read_bytes() == gguf
+
+
+def test_bad_upload_can_be_corrected_and_split_model_completed(service, page):
+    app, _ = service
+    upload = page.locator("#gguf")
+
+    def part(number, valid=True):
+        return dict(
+            name=f"local-{number:05d}-of-00002.gguf",
+            mimeType="application/octet-stream",
+            buffer=(b"GGUF" if valid else b"bad!") + bytes(40),
+        )
+
+    page.click("#manage")
+    upload.set_input_files(part(1, False))
+    expect(page.locator("#notice")).to_contain_text("Invalid GGUF")
+    assert not list(app.root.glob("upload-*"))
+    upload.set_input_files(part(1))
+    expect(page.locator("#notice")).to_contain_text("remaining GGUF")
+    assert app.info()["unfinished"] == [part(1)["name"]]
+    upload.set_input_files(part(2))
+    expect(page.locator("#file")).to_have_value(part(1)["name"])
+    assert not app.info()["unfinished"]
+    page.reload()
+    expect(page.locator("#file")).to_have_value(part(1)["name"])
+    expect(page.locator("#preset")).to_have_value("")
+    expect(page.locator("#mtp")).not_to_be_checked()
+    assert not app.info()["token_present"]
+    page.click("#manage")
+    page.once("dialog", lambda d: d.accept())
+    page.click("#remove")
+    expect(page.locator("#notice")).to_have_text("Removed")
+    assert not list(app.catalog.models.glob("local-*"))
+    page.reload()
+    expect(page.locator("#preset")).to_have_value("48")
+
+
+def test_file_access_denied_reopens_custom_download_without_leaking_credentials(
+    service, page, monkeypatch, verified_hub
+):
+    app, _ = service
+    metadata = Mock(ok=True)
+    metadata.json.return_value = {
+        "sha": "revision",
+        "siblings": [{"rfilename": "q/model.gguf", "lfs": {"sha256": "0" * 64}}],
+    }
+    denied = MagicMock(status_code=403, ok=False)
+    denied.__enter__.return_value = denied
+    monkeypatch.setattr(requests, "get", Mock(side_effect=[metadata, denied]))
+    page.click("#manage")
+    page.fill("#repo", "owner/gated")
+    page.fill("#remote", "q/model.gguf")
+    page.fill("#token", "hf_secretReplacement")
+    page.click("#download")
+    expect(page.locator("#retryReason")).to_contain_text("license")
+    expect(page.locator("#retryReason a")).to_have_attribute(
+        "href", "https://huggingface.co/owner/gated"
+    )
+    expect(page.locator("#token")).to_be_focused()
+    expect(page.locator("#token")).to_have_value("")
+    expect(page.locator("#remote")).to_have_value("q/model.gguf")
+    expect(page.locator("#repo")).to_have_value("owner/gated")
+    assert verified_hub.call_count == 1 and not app.info()["token_present"]
+    assert "hf_secretReplacement" not in json.dumps(app.info())
+    assert "hf_secretReplacement" not in page.evaluate(
+        "JSON.stringify([localStorage,sessionStorage])"
+    )
+    page.keyboard.press("Escape")
+    page.reload()
+    expect(page.locator("#retryDownload")).to_be_visible()
+    expect(page.locator("#models")).not_to_be_visible()
+    page.click("#retryDownload")
+    expect(page.locator("#remote")).to_have_value("q/model.gguf")
+
+
+def test_anonymous_rejection_prompts_once_and_reuses_token(
+    service, page, monkeypatch, verified_hub
+):
+
+    app, _ = service
+    payload = b"GGUF" + bytes(32)
+    file = PRESETS["8"]["file"]
+    metadata = Mock(ok=True)
+    metadata.json.return_value = {
+        "sha": "revision",
+        "siblings": [
+            {"rfilename": file, "lfs": {"sha256": sha256(payload).hexdigest()}}
+        ],
+    }
+    content = MagicMock(status_code=200, ok=True)
+    content.__enter__.return_value = content
+    content.iter_content.return_value = [payload]
+    get = Mock(side_effect=[Mock(ok=False, status_code=401)] + [metadata, content] * 3)
+    monkeypatch.setattr(requests, "get", get)
+    app.setup("8")
+    page.set_viewport_size({"width": 390, "height": 844})
+    expect(page.locator("#models")).to_be_visible()
+    expect(page.locator("#token")).to_be_focused()
+    expect(page.locator("#retryReason")).to_contain_text(
+        "Paste a Hugging Face read token"
+    )
+    expect(page.locator("#remote")).to_have_value(file)
+    assert not app.active and len(app.info()["history"]) == 1
+    assert get.call_args_list[0].kwargs["headers"] == {}
+    page.fill("#token", "wrong")
+    page.click("#download")
+    expect(page.locator("#notice")).to_contain_text("hf_")
+    verified_hub.assert_not_called()
+    page.fill("#token", "hf_privateTestValue")
+
+    def download_and_check_selection():
+        with page.expect_response("**/download") as request:
+            page.click("#download")
+        ident = request.value.json()["id"]
+        expect(page.locator("#models")).not_to_be_visible()
+        expect(page.locator("#history")).to_have_value(ident)
+        expect(page.locator("#output")).to_contain_text("Installed " + file)
+        expect(page.locator("#status")).to_have_text("Finished")
+        expect(page.locator("#file")).to_have_value(file)
+        expect(page.locator("#remove")).to_be_enabled()
+
+    download_and_check_selection()
+    assert app.info()["token_saved"] and file in app.info()["models"]
+    assert "hf_privateTestValue" not in json.dumps(app.info())
+    page.reload()
+    expect(page.locator("#status")).to_have_text("Finished")
+    page.click("#settings")
+    expect(page.locator("#models")).not_to_be_visible()
+    page.click("#manage")
+    expect(page.locator("#token")).to_have_value("")
+    expect(page.locator("#models")).to_contain_text("token saved")
+    page.once("dialog", lambda d: d.accept())
+    page.click("#remove")
+    expect(page.locator("#notice")).to_have_text("Removed")
+    download_and_check_selection()
+    assert get.call_count == 5
+    assert verified_hub.call_count == 2
+    for call in get.call_args_list[1:]:
+        assert call.kwargs["headers"]["Authorization"] == "Bearer hf_privateTestValue"
+    for log in app.history.glob("*.log"):
+        assert "hf_privateTestValue" not in log.read_text()
+    if not page.locator("#manage").is_visible():
+        page.click("#settings")
+    page.click("#manage")
+    page.once("dialog", lambda d: d.accept())
+    page.click("#forgetToken")
+    expect(page.locator("#notice")).to_contain_text("Token removed")
+    assert not app.catalog.token.path.exists()
+    page.once("dialog", lambda d: d.accept())
+    page.click("#remove")
+    expect(page.locator("#notice")).to_have_text("Removed")
+    download_and_check_selection()
+    assert get.call_count == 7
+    assert verified_hub.call_count == 2
+    assert all(
+        "Authorization" not in call.kwargs["headers"]
+        for call in get.call_args_list[-2:]
+    )
+
+
+def test_model_library_and_image_permissions(service, page, monkeypatch):
+
+    app, url = service
+    partial = app.catalog.models / "example.partial"
+    partial.write_bytes(b"GGUF")
+
+    def download(data, log, cancel):
+        assert data["file"] == "custom.gguf"
+        (app.catalog.models / "custom.gguf").write_bytes(b"GGUF" + bytes(32))
+
+    monkeypatch.setattr(app.catalog, "download", download)
+    page.select_option("#file", "example.gguf")
+    page.click("#manage")
+    expect(page.locator("#download")).to_contain_text("Resume")
+    page.once("dialog", lambda d: d.accept())
+    page.click("#remove")
+    expect(page.locator("#notice")).to_have_text("Removed")
+    assert not partial.exists()
+    page.keyboard.press("Escape")
+    page.select_option("#preset", "48")
+    page.click("#manage")
+    expect(page.locator("#repo")).to_have_value(PRESETS["48"]["repo"])
+    page.fill("#remote", "custom.gguf")
+    page.fill("#token", "hf_example")
+    page.click("#download")
+    expect(page.locator("#file")).to_have_value("custom.gguf")
+    expect(page.locator("#mtp")).not_to_be_checked()
+    page.click("#new")
+    paste = """() => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([new Uint8Array([137,80,78,71,13,10,26,10,1])], "a.png", {type:"image/png"}));
+      document.querySelector('#prompt').dispatchEvent(new ClipboardEvent('paste',{bubbles:true,clipboardData:transfer}));
+    }"""
+    page.uncheck("#access")
+    page.evaluate(paste)
+    expect(page.locator("#error")).to_contain_text("file access")
+    expect(page.locator("#prompt")).to_have_value("")
+    page.check("#access")
+    page.evaluate(paste)
+    expect(page.locator("#prompt")).not_to_have_value("")
+    assert len(list((app.projects / "sandbox").glob("*.png"))) == 1
+
+
+@pytest.mark.parametrize("head_first", [True, False])
+def test_gemma_local_upload_selects_the_main_model(page, service, head_first):
+    from paranoid_ai.catalog import GEMMA, model_files
+
+    app, _ = service
+    page.click("#manage")
+    files = [
+        dict(name=f, mimeType="application/octet-stream", buffer=b"GGUF" + bytes(32))
+        for f in model_files(GEMMA)
+    ]
+    page.locator("#gguf").set_input_files(files[::-1] if head_first else files)
+    expect(page.locator("#file")).to_have_value(GEMMA)
+    expect(page.locator("#preset")).to_have_value("Gemma")
+    expect(page.locator("#mtp")).to_be_checked()
+    assert not app.info()["unfinished"]
+
+
+def test_host_mode_requires_separate_explicit_consent_and_exact_command(page, service):
+    from paranoid_ai.handoff import review
+
+    app, _ = service
+    page.fill("#prompt", "Check a file")
+    page.click("#hostReview")
+    expect(page.locator("#reviewEach")).to_be_checked()
+    page.check("#hostConsent")
+    page.fill("#hostTask", "Check a file again")
+    expect(page.locator("#hostConsent")).not_to_be_checked()
+    page.check("#hostConsent")
+    page.check("#unattended")
+    expect(page.locator("#hostConsent")).not_to_be_checked()
+    expect(page.locator("#prepareHost")).to_be_disabled()
+    expect(page.locator("#review")).to_contain_text("No further prompts")
+    page.check("#hostConsent")
+    page.click("#prepareHost")
+    command = page.locator("#reviewCommand")
+    expect(command).to_have_text(
+        re.compile(
+            r"^python3 -m paranoid_ai\.host --request [a-f0-9]{64} --unattended$"
+        )
+    )
+    ident = command.inner_text().split()[-2]
+    with pytest.raises(ValueError, match="mode"):
+        review(app.root, ident)
+    assert review(app.root, ident, unattended=True)[1] == "Check a file again"
+    assert not hasattr(app.runtime, "data")
+    page.keyboard.press("Escape")
+    page.click("#hostReview")
+    expect(page.locator("#reviewEach")).to_be_checked()
+    expect(page.locator("#hostConsent")).not_to_be_checked()
+
+
+def test_engine_selection_layer_offload_and_isolated_preset(page, service):
+    app, _ = service
+    page.click("aside summary")
+    expect(page.locator("#engine option[value=local]")).to_contain_text("Vulkan")
+    expect(page.locator("#engine option[value=external]")).to_be_disabled()
+    page.select_option("#preset", "24")
+    expect(page.locator("#lazy")).to_be_checked()
+    expect(page.locator("#memory")).to_have_value("24")
+    expect(page.locator("#context")).to_have_value("32768")
+    page.fill("#layers", "23")
+    page.once("dialog", lambda dialog: dialog.accept("partial-gpu"))
+    page.click("#savePreset")
+    expect(page.locator("#preset")).to_have_value("partial-gpu")
+    page.reload()
+    expect(page.locator("#layers")).to_have_value("23")
+    expect(page.locator("#lazy")).to_be_checked()
+    page.select_option("#preset", "Gemma")
+    expect(page.locator("#top_k")).to_have_value("64")
+    expect(page.locator("#mtp")).to_be_checked()
+    page.select_option("#preset", "Heretic")
+    for field in ("access", "internet"):
+        expect(page.locator("#" + field)).not_to_be_checked()
+    expect(page.locator(".riskNote")).to_contain_text("Uncensored")
+    page.reload()
+    expect(page.locator("#access")).not_to_be_checked()
+    page.select_option("#preset", "48")
+    app.runtime.external = True
+    page.check("#internet")
+    page.click("aside summary")
+    expect(page.locator("#engine option[value=external]")).to_be_enabled()
+    page.select_option("#engine", "external")
+    page.fill("#prompt", "test")
+    page.click("#send")
+    expect(page.locator("#status")).to_have_text("Finished")
+    assert app.runtime.data["external"] is True
+
+
+def test_stats_live_history_and_untrusted_chat(page, service):
+    app, _ = service
+    finish = threading.Event()
+
+    def run(data, log, cancel):
+        app.runtime.telemetry(
+            {
+                "kind": "live",
+                "generated": 21,
+                "context": 72,
+                "processed": 51,
+                "speed": 31.25,
+            }
+        )
+        log("9999 tokens/s")
+        finish.wait(15)
+        for i in (1, 2):
+            app.runtime.telemetry(
+                {
+                    "kind": "call",
+                    "input": 100,
+                    "output": 50,
+                    "cached": 25,
+                    "speed": 40 * i,
+                    "processed": 75,
+                    "decode_ms": 1000 / i,
+                    "prefill_ms": 500,
+                    "accepted": 30,
+                    "draft": 40,
+                }
+            )
+
+    app.runtime.run = run
+    page.fill("#prompt", "stats test")
+    page.click("#send")
+    try:
+        expect(page.locator("#stats")).to_contain_text("31.3 tok/s")
+        page.click("#stats")
+        expect(page.locator("#runDetails")).to_contain_text("21 generated")
+        expect(page.locator("#runDetails")).to_contain_text("72 / 65,536")
+        page.keyboard.press("Escape")
+    finally:
+        finish.set()
+    expect(page.locator("#stats")).to_contain_text("80.0 tok/s")
+    page.reload()
+    for width, height in [(1280, 850), (390, 844), (320, 568), (844, 390)]:
+        page.set_viewport_size({"width": width, "height": height})
+        expect(page.locator("#stats")).to_contain_text("80.0 tok/s")
+        page.click("#stats")
+        for value in ("53.3 tok/s", "150.0 tok/s", "75.0%", "25.0%", "200", "100"):
+            expect(page.locator("#runDetails")).to_contain_text(value)
+        assert page.locator("#runDetails").evaluate(
+            "el=>el.scrollWidth<=el.clientWidth"
+        )
+        page.keyboard.press("Escape")
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    ident = page.input_value("#history")
+    (app.history / (ident + ".stats.json")).write_text('{"model":{},"calls":2}')
+    page.reload()
+    expect(page.locator("#output")).to_contain_text("stats test")
+    expect(page.locator("#stats")).to_have_count(0)
+    page.click("#new")
+    expect(page.locator("#stats")).to_have_count(0)
+    page.locator("#archive").set_input_files(
+        dict(
+            name="import.json",
+            mimeType="application/json",
+            buffer=json.dumps(
+                {"version": 1, "text": "9999 tokens/s", "stats": {"speed": 9999}}
+            ).encode(),
+        )
+    )
+    expect(page.locator("#output")).to_contain_text("9999")
+    expect(page.locator("#stats")).to_have_count(0)
+
+
+def test_shared_tabs_reconnect_rehydrate_stop_and_follow_up(service, page):
+    app, url = service
+
+    def run(data, log, cancel):
+        log("===== Assistant =====")
+        log("answer to " + data["prompt"])
+        if data["prompt"] == "running":
+            cancel.wait(25)
+        return "answer to " + data["prompt"]
+
+    app.runtime.run = Mock(side_effect=run)
+    page.fill("#project", "shared")
+    page.click("aside summary")
+    page.fill("#top_k", "35")
+    page.click("label:has([value=direct])")
+    page.fill("#prompt", "shared unsent draft")
+    second = page.context.new_page()
+    second.add_init_script("""window.sockets=[];window.WebSocket=class extends WebSocket {
+      constructor(...args){ super(...args); window.sockets.push(this) }
+    }""")
+    try:
+        second.goto(url + "/#" + app.key)
+        expect(second.locator("#prompt")).to_have_value("shared unsent draft")
+        expect(second.locator("#project")).to_have_value("shared")
+        expect(second.locator("#top_k")).to_have_value("35")
+        expect(second.locator("[value=direct]")).to_be_checked()
+        with second.expect_websocket(timeout=5000) as connection:
+            second.evaluate("sockets[0].close()")
+            page.fill("#prompt", "running")
+        assert connection.value.url.endswith("/sync")
+        expect(second.locator("#prompt")).to_have_value("running")
+        second.click("#send")
+        for tab in [page, second]:
+            expect(tab.locator("#stop")).to_be_visible()
+            expect(tab.locator("#working")).to_be_visible()
+            expect(tab.locator("#output")).to_contain_text("answer to running")
+        ident = app.active
+        second.reload()
+        expect(second.locator("#history")).to_have_value(ident)
+        expect(second.locator("#output")).to_contain_text("answer to running")
+        page.set_viewport_size({"width": 320, "height": 568})
+        page.click("#settings")
+        expect(page.locator("#stopDrawer")).to_be_visible()
+        page.click("#stopDrawer")
+        page.click("#settings")
+        for tab in [page, second]:
+            expect(tab.locator("#status")).to_have_text("Stopped", timeout=3000)
+            expect(tab.locator("#working")).to_have_count(0)
+        second.click("#continue")
+        expect(page.locator("#continue")).to_have_attribute("aria-pressed", "true")
+        second.fill("#prompt", "one more request")
+        second.click("#send")
+        expect(page.locator("#output")).to_contain_text("answer to one more request")
+        expect(page.locator("#output")).to_contain_text("Earlier user")
+        assert app.runtime.run.call_count == 2
+        assert app.runtime.run.call_args.args[0]["history"] == [
+            {"role": "user", "content": "running"},
+            {"role": "assistant", "content": "answer to running"},
+        ]
+        expect(page.locator("#history")).not_to_have_value(ident)
+        page.click("#new")
+        expect(second.locator("#history")).to_have_value("")
+        expect(second.locator("#prompt")).to_have_value("")
+    finally:
+        app.stop()
+        second.close()
+
+
+def test_task_finishes_while_tab_disconnected_no_resubmit(service, page):
+    app, url = service
+    app.runtime.run = Mock(return_value="one answer")
+    second = page.context.new_page()
+    try:
+        second.goto(url + "/#" + app.key)
+        page.fill("#prompt", "shared before disconnect")
+        expect(second.locator("#prompt")).to_have_value("shared before disconnect")
+        second.goto("about:blank")
+        page.click("#send")
+        expect(page.locator("#status")).to_have_text("Finished")
+        ident = app.latest
+        page.fill("#prompt", "my next question")
+        second.goto(url + "/")
+        expect(second.locator("#history")).to_have_value(ident)
+        expect(second.locator("#output")).to_contain_text("shared before disconnect")
+        expect(second.locator("#prompt")).to_have_value("my next question")
+        assert app.runtime.run.call_count == 1
+    finally:
+        second.close()
+
+
+def test_small_screen_advanced_deadlines_and_model_card(service, page):
+    app, _ = service
+    for field in ("deadline_minutes", "request_minutes"):
+        expect(page.locator("#" + field)).to_have_value("")
+    expect(page.locator("#modelCard a")).to_have_attribute(
+        "href", "https://huggingface.co/" + PRESETS["48"]["repo"]
+    )
+    page.set_viewport_size({"width": 320, "height": 568})
+    page.click("#settings")
+    page.click("aside summary")
+    page.fill("#deadline_minutes", "90")
+    page.fill("#request_minutes", "12")
+    expect(page.locator("#timeWarning")).to_contain_text("stop work")
+    for width, height in [(320, 568), (375, 640), (700, 320), (844, 390), (1280, 720)]:
+        page.set_viewport_size({"width": width, "height": height})
+        assert page.locator("aside").evaluate("el=>el.scrollWidth<=el.clientWidth")
+        for selector in (
+            "#project",
+            "#deadline_minutes",
+            "#layers",
+            "#savePreset",
+            "#hostReview",
+        ):
+            control = page.locator(selector)
+            control.scroll_into_view_if_needed()
+            box = control.bounding_box()
+            assert (
+                0 <= box["x"]
+                and box["x"] + box["width"] <= width
+                and 0 <= box["y"]
+                and box["y"] + box["height"] <= height
+            )
+    page.fill("#prompt", "deadline")
+    page.click("#send")
+    expect(page.locator("#status")).to_have_text("Finished")
+    assert (
+        app.runtime.data["deadline_minutes"] == 90
+        and app.runtime.data["request_minutes"] == 12
+    )
+
+
+def test_paste_reaches_controller_with_only_referenced_image(service, page):
+    app, _ = service
+    page.evaluate("""async () => {
+        const canvas=document.createElement('canvas');
+        canvas.width=canvas.height=2;
+        const blob=await new Promise(resolve=>canvas.toBlob(resolve));
+        const dt=new DataTransfer();
+        dt.items.add(new File([blob],"screenshot.png",{type:"image/png"}));
+        document.querySelector('#prompt').dispatchEvent(new ClipboardEvent("paste",{bubbles:true,clipboardData:dt}));
+    }""")
+    expect(page.locator("#prompt")).to_have_value(re.compile("/project/attachment-"))
+    file = page.input_value("#prompt").strip().split("/")[-1]
+    assert (app.root / "attachments" / "sandbox" / file).read_bytes() == (
+        app.projects / "sandbox" / file
+    ).read_bytes()
+    page.click("#send")
+    expect(page.locator("#output")).to_contain_text(file)
+    expect(page.locator("#output .turn").first).not_to_contain_text("Activity")
+    expect(page.locator("#output")).to_contain_text("Activity")
+    assert app.runtime.data["images"][0]["image_url"]["url"].startswith(
+        "data:image/png;base64,"
+    )
+    assert "base64" not in page.inner_text("#output")
+
+
+def test_browser(service, page, tmp_path):
+
+    app, url = service
+    expect(page.locator("#status")).to_have_text("Ready")
+    expect(page.locator("html")).to_have_class("dark")
+    expect(page.locator("input[value=harness]")).to_be_checked()
+    expect(page.locator("#preset")).to_have_value("48")
+    for field in ("access", "internet", "mtp"):
+        expect(page.locator("#" + field)).to_be_checked()
+    expect(page.locator("#context")).to_have_value("65536")
+    expect(page.locator("#cache")).to_have_value("4096")
+    page.fill("#prompt", "Keep this prompt")
+    page.click("aside summary")
+    page.fill("#budget", "5000")
+    page.fill("#critical", "1000")
+    page.click("#send")
+    expect(page.locator("#error")).to_contain_text("Critical budget")
+    expect(page.locator("#prompt")).to_have_value("Keep this prompt")
+    page.fill("#critical", "12000")
+    page.fill("#temperature", "0.6")
+    page.fill("#context", "32768")
+    page.click("aside summary")
+    page.click("#hostReview")
+    expect(page.locator("#review")).to_contain_text("No sandbox")
+    expect(page.locator("#hostTask")).to_have_value("Keep this prompt")
+    expect(page.locator("#prepareHost")).to_be_disabled()
+    page.fill("#hostTask", "Describe a local project")
+    expect(page.locator("#prepareHost")).to_be_disabled()
+    page.check("#hostConsent")
+    page.click("#prepareHost")
+    expect(page.locator("#reviewCommand")).to_contain_text(
+        "python3 -m paranoid_ai.host --request "
+    )
+    ident = page.locator("#reviewCommand").inner_text().split()[-1]
+    from paranoid_ai.handoff import review
+
+    _, prompt, model = review(app.root, ident)
+    assert (
+        prompt == "Describe a local project" and model["file"] == PRESETS["48"]["file"]
+    )
+    assert (
+        model["temperature"],
+        model["context"],
+        model["budget"],
+        model["critical"],
+    ) == (0.6, 32768, 5000, 12000)
+    assert not app.active and not hasattr(app.runtime, "data")
+    page.keyboard.press("Escape")
+    page.click(".tools .help button")
+    expect(page.locator(".tools .explanation")).to_be_visible()
+    page.keyboard.press("Escape")
+    page.click("#theme")
+    expect(page.locator("html")).not_to_have_class("dark")
+    page.locator("#image").set_input_files(
+        dict(name="test.png", mimeType="image/png", buffer=b"\x89PNG\r\n\x1a\n...")
+    )
+    expect(page.locator("#prompt")).not_to_have_value("")
+    assert list((app.projects / "sandbox").glob("*.png"))
+    page.fill("#prompt", "test task")
+    page.uncheck("#internet")
+    page.click("#send")
+    expect(page.locator("#output")).to_contain_text("<script>")
+    assert app.runtime.data["mode"] == "harness" and not app.runtime.data["internet"]
+    with page.expect_download() as d:
+        page.click("#export")
+    path = tmp_path / "save.json"
+    d.value.save_as(path)
+    page.click("#new")
+    page.locator("#archive").set_input_files(path)
+    expect(page.locator("#output")).to_contain_text("test task")
+    for width, height in [(320, 568), (390, 844), (844, 390)]:
+        page.set_viewport_size({"width": width, "height": height})
+        page.click("#new")
+        assert page.evaluate("""document.documentElement.scrollWidth<=innerWidth &&
+            document.querySelector('#send').getBoundingClientRect().bottom<=innerHeight""")
+    page.set_viewport_size({"width": 375, "height": 760})
+    page.click("#settings")
+    page.select_option("#preset", "12")
+    page.click("summary")
+    page.once("dialog", lambda d: d.accept("mine"))
+    page.click("#savePreset")
+    expect(page.locator("#preset")).to_have_value("mine")
+    page.click("#manage")
+    expect(page.locator("#models")).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    page.goto(url + "/watch/")
+    page.evaluate("""async () => {
+        const player=document.querySelector('video')
+        player.muted=true
+        player.textTracks[0].mode='showing'
+        await player.play()
+        player.currentTime=18
+    }""")
+    page.wait_for_function(
+        """() => {
+        const v=document.querySelector('video')
+        return v.currentTime>18.1 && v.textTracks[0].activeCues.length>0
+    }""",
+        timeout=7000,
+    )
+    assert (
+        requests.get(
+            url + "/watch/demo.mp4", headers={"Range": "bytes=5-14"}
+        ).status_code
+        == 206
+    )

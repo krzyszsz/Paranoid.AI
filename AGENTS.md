@@ -1,4 +1,4 @@
-# Agentic Harness Principles
+# Paranoid.AI Harness Principles
 
 This repository builds a general-purpose AI harness. The harness must not solve
 user tasks itself, hard-code benchmark answers, or steer prompts toward one

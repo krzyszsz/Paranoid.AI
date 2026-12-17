@@ -1,0 +1,196 @@
+"""CLI for the running local web service."""
+
+import argparse
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from .catalog import HERETIC
+from .runtime import TUNING_FIELDS
+
+
+def call(route, data=None):
+    key = os.environ.get("PARANOID_KEY")
+    if not key:
+        try:
+            key = Path("/run/paranoid-ai.key").read_text()
+        except OSError:
+            raise SystemExit(
+                "Run the CLI with docker compose exec app python -m paranoid_ai ..."
+            ) from None
+    try:
+        port = int(os.getenv("PARANOID_CLI_PORT", "8090"))
+        if not 1 <= port <= 65535:
+            raise ValueError
+    except ValueError:
+        raise SystemExit(
+            "PARANOID_CLI_PORT must be a port number (1 to 65535)."
+        ) from None
+    request = Request(
+        f"http://localhost:{port}/" + route,
+        headers={"X-Session": key},
+        data=json.dumps(data).encode() if data else None,
+    )
+    try:
+        with urlopen(request, timeout=30) as reply:
+            return json.load(reply)
+    except HTTPError as exc:
+        try:
+            message = json.load(exc).get("error", str(exc))
+        except (ValueError, AttributeError):
+            message = str(exc)
+        raise SystemExit(message) from None
+    except (OSError, ValueError):
+        raise SystemExit(
+            "Cannot reach Paranoid.AI. Check docker compose logs app."
+        ) from None
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="python -m paranoid_ai",
+        description="Run a task in Paranoid.AI. Direct gives one answer without tools.",
+    )
+    parser.add_argument("prompt", nargs="?", help="Question or task, in quotes")
+    parser.add_argument(
+        "--settings",
+        metavar="FILE",
+        help="Read task settings from JSON (- for stdin); print only the final answer",
+    )
+    parser.add_argument(
+        "--answer-only",
+        action="store_true",
+        help="Print the answer without the transcript",
+    )
+    parser.add_argument(
+        "--download",
+        action="store_true",
+        help="Download a preset and exit. Public models need no token.",
+    )
+    parser.add_argument(
+        "--project",
+        default=None,
+        help="Folder under data/projects (default: sandbox)",
+    )
+    parser.add_argument(
+        "--preset", help="Installed model preset, built-in or saved in the browser"
+    )
+    parser.add_argument(
+        "--harness",
+        action="store_true",
+        help="Use tools, review evidence and repair mistakes",
+    )
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="Disable external network access for this worker",
+    )
+    parser.add_argument(
+        "--scratch",
+        action="store_true",
+        help="Use temporary storage instead of a project folder",
+    )
+    args = parser.parse_args()
+    if args.download:
+        if (
+            args.prompt
+            or args.offline
+            or args.harness
+            or args.scratch
+            or args.settings
+            or args.answer_only
+        ):
+            parser.error(
+                "Use --download with just --preset NAME, without a task or execution options."
+            )
+    elif not args.prompt:
+        parser.error("Enter a prompt or use --download.")
+    settings = {}
+    if args.settings:
+        try:
+            settings = json.loads(
+                sys.stdin.read()
+                if args.settings == "-"
+                else Path(args.settings).read_text()
+            )
+        except (OSError, ValueError) as exc:
+            parser.error(f"Cannot read settings JSON: {exc}")
+        allowed = TUNING_FIELDS | {
+            "preset",
+            "mode",
+            "project",
+            "access",
+            "internet",
+            "external",
+        }
+        if not isinstance(settings, dict):
+            parser.error("Expected a JSON object for settings")
+        if unknown := settings.keys() - allowed:
+            parser.error("Unknown settings: " + ", ".join(sorted(unknown)))
+    state = call("info")
+    profiles = state["presets"] | state["custom"]
+    selected = settings.pop("preset", state["default"])
+    chosen = args.preset or selected
+    if not isinstance(chosen, str) or chosen not in profiles:
+        parser.error("Choose a preset: " + ", ".join(profiles))
+    preset = profiles[chosen]
+    options = dict(top_k=20, retries=1)
+    options.update(preset)
+    options.update(settings)
+    project = args.project or settings.get("project")
+    options.update(
+        project=project or "sandbox",
+        prompt=args.prompt,
+        mode="harness" if args.harness else settings.get("mode", "direct"),
+        internet=not args.offline
+        and preset["file"] != HERETIC
+        and settings.get("internet", True),
+        access=not args.scratch
+        and (preset["file"] != HERETIC or bool(project))
+        and settings.get("access", True),
+    )
+    if args.download:
+        if preset["file"] in state["models"]:
+            print("Already installed:", preset["file"])
+            return 0
+        if not preset.get("repo"):
+            parser.error(
+                "No Hugging Face repository for this preset. Use Manage models."
+            )
+        ident = call(
+            "download",
+            {
+                "repo": preset["repo"],
+                "file": preset.get("folder", "") + preset["file"],
+            },
+        )["id"]
+    else:
+        ident = call("run", options)["id"]
+    if args.settings or args.answer_only:
+        while call("info")["active"] == ident:
+            time.sleep(0.5)
+        result = call(f"result?id={ident}")
+        if result["status"] != "Finished" or not result["answer"]:
+            raise SystemExit(
+                result["error"]
+                or f"No final answer for {ident} ({result['status']}). Check the transcript."
+            )
+        print(result["answer"])
+        return 0
+    offset = 0
+    while True:
+        state = call("info")
+        event = call(f"events?id={ident}&offset={offset}")
+        print(event["text"], end="", flush=True)
+        offset += event["size"]
+        if state["active"] != ident and not event["more"]:
+            return int(event.get("status", state["status"]) != "Finished")
+        time.sleep(0.5)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

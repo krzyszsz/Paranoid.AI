@@ -1,4 +1,5 @@
 from __future__ import annotations
+from contextvars import ContextVar
 
 import json
 import sys
@@ -9,8 +10,8 @@ import urllib.request
 from collections.abc import Callable
 from typing import TextIO
 
+from . import telemetry
 from .config import ModelConfig
-
 
 MIN_MODEL_RESPONSE_BYTES = 1_000_000
 MAX_MODEL_RESPONSE_BYTES = 64 * 1024 * 1024
@@ -268,6 +269,13 @@ class OpenAICompatClient:
             messages,
             system_prompt_as_user=self.cfg.system_prompt_as_user,
         )
+        if images := task_images.get():
+            # Attach at the transport boundary only. Never store base64 in the
+            # transcript, compacted text, tool messages or worker settings.
+            for message in model_messages:
+                if message["role"] == "user":
+                    message["content"] = [{"type": "text", "text": message["content"]}, *images]
+                    break
         payload = {
             "model": self.cfg.model,
             "messages": model_messages,
@@ -323,6 +331,7 @@ class OpenAICompatClient:
             choice = body["choices"][0]
             self.last_response_finish_reason = str(choice.get("finish_reason") or "")
             usage = body.get("usage")
+            telemetry.response(body)
             if isinstance(usage, dict):
                 self.last_response_usage = dict(usage)
             msg = choice["message"]
@@ -396,6 +405,9 @@ def format_assistant_message(msg: dict, *, preserve_reasoning: bool) -> str:
     if content:
         return f"{reasoning_block}\n{content}"
     return reasoning_block
+
+
+task_images = ContextVar("task_images", default=())
 
 
 def _messages_for_model(

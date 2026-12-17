@@ -1,0 +1,26 @@
+WEBVTT
+
+00:00:00.300 --> 00:00:04.600
+Start Paranoid.AI with Docker Compose,
+then open the private link.
+
+00:00:05.300 --> 00:00:09.000
+Choose a local model,
+and pick the project it can work on.
+
+00:00:10.200 --> 00:00:12.500
+Direct mode gives you a quick answer.
+
+00:00:12.500 --> 00:00:15.600
+Switch to Harness to edit files and run tests.
+
+00:00:17.000 --> 00:00:21.800
+Here, the model wrote the right file,
+but its own test expected seven bytes.
+
+00:00:22.700 --> 00:00:24.500
+The reviewer counted six.
+
+00:00:24.500 --> 00:00:28.600
+It corrected the test, kept the file,
+and recorded the evidence.

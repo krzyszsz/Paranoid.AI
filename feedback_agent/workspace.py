@@ -154,7 +154,7 @@ def _workspace_target(workspace: Path, rel: Path) -> Path:
     return target
 
 
-def write_files(workspace: Path, files: list[dict]) -> list[str]:
+def write_files(workspace: Path, files: list[dict], *, approve_action=None) -> list[str]:
     """Apply complete-file edits requested by the implementation model.
 
     The harness deliberately accepts whole-file content only. That keeps each
@@ -165,7 +165,6 @@ def write_files(workspace: Path, files: list[dict]) -> list[str]:
     for item in files:
         rel = _safe_relpath(str(item["path"]))
         target = _workspace_target(workspace, rel)
-        target.parent.mkdir(parents=True, exist_ok=True)
         content = item.get("content", "")
         if isinstance(content, str):
             text = content
@@ -174,6 +173,16 @@ def write_files(workspace: Path, files: list[dict]) -> list[str]:
             # string. Writing Python's repr would corrupt those files with
             # single quotes, so serialize non-string content as real JSON.
             text = json.dumps(content, ensure_ascii=False, indent=2) + "\n"
+        if approve_action is not None:
+            approve_action(
+                "Write file",
+                {
+                    "path": str(target),
+                    "contents": text,
+                    "make_executable": text.startswith("#!"),
+                },
+            )
+        target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
         if text.startswith("#!"):
             target.chmod(target.stat().st_mode | 0o111)
@@ -291,6 +300,7 @@ def run_commands(
     progress_interval_seconds: int = 0,
     progress_min_interval_seconds: int = 1,
     progress_max_interval_seconds: int = 0,
+    approve_action: Callable[[str, dict[str, Any]], None] | None = None,
 ) -> list[dict]:
     """Run bounded validation commands inside the workspace.
 
@@ -351,6 +361,15 @@ def run_commands(
                 snapshot["command_index"] = command_index
                 return progress_callback(snapshot)
 
+        if approve_action is not None:
+            approve_action(
+                "Run command",
+                {
+                    "directory": str(workspace),
+                    "argv": parts,
+                    "timeout_seconds": command_timeout,
+                },
+            )
         result = run_bounded_process(
             parts,
             cwd=workspace,
@@ -638,7 +657,9 @@ def collect_workspace_files(
             break
         rel = path.relative_to(root)
         try:
-            path.resolve(strict=True).relative_to(root)
+            resolved = path.resolve(strict=True).relative_to(root)
+            if ".agent_state" in resolved.parts or ".git" in resolved.parts:
+                continue
         except (OSError, ValueError):
             item = {
                 "path": str(rel),

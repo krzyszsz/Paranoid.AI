@@ -1,0 +1,15 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild main.jsx --bundle --minify --jsx=automatic --jsx-import-source=preact --outfile=../paranoid_ai/web/app.js",
+    "test": "node --test *.test.js"
+  },
+  "dependencies": {
+    "lucide-preact": "1.93.0",
+    "preact": "10.27.3"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

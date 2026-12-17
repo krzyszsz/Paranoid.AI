@@ -1,0 +1,592 @@
+"""Exercise both entry points and the controller up to the Docker/HTTP boundaries."""
+
+import io
+import json
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import MagicMock, Mock
+
+import pytest
+
+from feedback_agent import cli, worker
+from feedback_agent.agent import FeedbackLoopAgent
+from feedback_agent.config import config_from_dict
+from paranoid_ai import __main__ as client
+from paranoid_ai import runtime
+from paranoid_ai.catalog import PRESETS
+from paranoid_ai.server import Controller
+
+
+def options(**overrides):
+    return {
+        **PRESETS["48"],
+        "mode": "direct",
+        "project": "work",
+        "prompt": "A specific request.",
+        "internet": True,
+        "access": True,
+        "top_k": 20,
+        "retries": 1,
+        **overrides,
+    }
+
+
+@pytest.fixture
+def controller(tmp_path, monkeypatch):
+    def docker(*args, required=True):
+        if args[0] == "inspect":
+            return json.dumps([{"Destination": "/data", "Source": "/srv/local"}])
+        if args[:2] == ("network", "inspect"):
+            return "true"
+        if args[0] == "create":
+            return "inference-id" if runtime.MODEL in args else "worker-id"
+        return ""
+
+    (tmp_path / "projects").mkdir()
+    monkeypatch.setenv("HOSTNAME", "controller")
+    monkeypatch.setattr(runtime.os, "chown", Mock())
+    monkeypatch.setattr(runtime, "docker", Mock(side_effect=docker))
+    monkeypatch.setattr(runtime, "check", Mock())
+    monkeypatch.setattr(runtime, "stop", Mock())
+    monkeypatch.setattr(runtime.Llama, "healthy", Mock(return_value=True))
+    proc = MagicMock()
+    proc.stdout = ["a line\n"]
+    proc.wait.return_value = 0
+    command = MagicMock()
+    command.return_value.__enter__.return_value = proc
+    monkeypatch.setattr(runtime.subprocess, "Popen", command)
+    cancel = Mock()
+    cancel.wait.return_value = cancel.is_set.return_value = False
+    return runtime.Runtime(tmp_path), cancel, proc
+
+
+@pytest.mark.parametrize("internet", [True, False])
+@pytest.mark.parametrize("access", [True, False])
+def test_independent_permissions_at_docker_boundary(controller, internet, access):
+    runner, cancel, proc = controller
+    log = Mock()
+    runner.run(options(internet=internet, access=access, token="private"), log, cancel)
+    commands = [c.args for c in runtime.docker.call_args_list]
+    inference = next(
+        args for args in commands if args[0] == "create" and runtime.MODEL in args
+    )
+    assert ("start", "inference-id") in commands
+    create = next(
+        args for args in commands if args[0] == "create" and runtime.WORKER in args
+    )
+    assert "/srv/local/models:/models:ro" in inference
+    assert all("projects" not in arg for arg in inference)
+    assert all("models" not in arg and "docker.sock" not in arg for arg in create)
+    assert runtime.NETWORK in create and runtime.NETWORK in inference
+    assert ("/srv/local/projects/work:/project" in create) == access
+    assert ("--tmpfs" in create) != access
+    assert (("network", "connect", "bridge", "worker-id") in commands) == internet
+    payload = proc.stdin.write.call_args.args[0]
+    assert "private" not in payload
+    assert json.loads(payload)["internet"] == internet
+    assert [call.args[0] for call in runtime.stop.call_args_list] == [
+        "worker-id",
+        "inference-id",
+    ]
+    log.assert_called_with("a line")
+
+
+def test_cancel_during_load_does_not_launch_worker(controller):
+    runner, cancel, proc = controller
+    cancel.wait.return_value = cancel.is_set.return_value = True
+    runner.run(options(), print, cancel)
+    runtime.stop.assert_called_once_with("inference-id")
+    proc.stdin.write.assert_not_called()
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_host_key_is_only_mounted_during_engine_startup(tmp_path, monkeypatch, fail):
+    key = "test-inference-credential"
+    engine = runtime.Llama(tmp_path, tmp_path, local_api_key=key)
+    mounted = []
+
+    def docker(*args):
+        assert key not in str(args)
+        if args[0] == "create":
+            assert "--api-key" not in args
+            location = args[args.index("--api-key-file") + 1]
+            assert args[args.index("--publish") + 1] == "127.0.0.1::8080"
+            mount = next(arg for arg in args if arg.endswith(f":{location}:ro"))
+            path = Path(mount.split(":")[0])
+            assert path.parent.stat().st_mode & 0o077 == 0
+            mounted.append(path)
+            return "inference-id"
+        if args[0] == "start":
+            assert mounted[0].read_text().strip() == key
+            if fail:
+                raise RuntimeError("cannot start")
+        if args[0] == "port":
+            return "127.0.0.1:12345"
+
+    monkeypatch.setattr(runtime, "docker", docker)
+    monkeypatch.setattr(runtime, "check", Mock())
+    monkeypatch.setattr(engine, "healthy", lambda: True)
+    cancel = Mock()
+    cancel.wait.return_value = cancel.is_set.return_value = False
+    if fail:
+        with pytest.raises(RuntimeError, match="cannot start"):
+            engine.start(options(), print, cancel)
+    else:
+        engine.start(options(), print, cancel)
+        assert engine.endpoint == "http://127.0.0.1:12345/v1"
+    assert not mounted[0].parent.exists()
+
+
+def test_model_cleanup_still_runs_if_worker_removal_fails(controller):
+    runner, cancel, _ = controller
+    runtime.stop.side_effect = [RuntimeError("Docker temporarily unavailable"), None]
+    with pytest.raises(RuntimeError, match="temporarily unavailable"):
+        runner.run(options(), print, cancel)
+    assert [c.args for c in runtime.stop.call_args_list] == [
+        ("worker-id",),
+        ("inference-id",),
+    ]
+    assert runner.worker == "worker-id" and runner.local.container is None
+    runtime.stop.side_effect = None
+    runner.interrupt()
+    assert runner.worker is None
+
+
+def test_recover_only_own_managed_task_containers(controller):
+    runner, _, _ = controller
+    runtime.docker.side_effect = None
+    runtime.docker.return_value = "worker-id\nmodel-id"
+    runtime.docker.reset_mock()
+    runner.recover("interrupted")
+    runtime.docker.assert_called_once_with(
+        "ps",
+        "-aq",
+        "--filter",
+        "label=paranoid-ai.managed=1",
+        "--filter",
+        "label=paranoid-ai.task=interrupted",
+    )
+    assert [c.args for c in runtime.stop.call_args_list] == [
+        ("worker-id",),
+        ("model-id",),
+    ]
+
+
+@pytest.mark.parametrize("failure", ["inspect", "rm"])
+def test_recovery_keeps_marker_on_docker_cli_failure(tmp_path, monkeypatch, failure):
+    runner = runtime.Runtime.__new__(runtime.Runtime)
+    runner.host = str(tmp_path)
+    app = Controller(tmp_path, runner)
+    app.pending_task.write_text("interrupted")
+    present = {"worker-id", "model-id"}
+    blocked = True
+
+    def command(args, **kwargs):
+        assert args[0] == "docker"
+        if args[1] == "ps":
+            ident = next((a[3:] for a in args if a.startswith("id=")), None)
+            output = "\n".join(sorted(item for item in present if not ident or item == ident))
+        elif args[1] == failure and args[-1] == "model-id" and blocked:
+            return subprocess.CompletedProcess(args, 1, "", "daemon refused cleanup")
+        elif args[1] == "inspect":
+            output = "1"
+        else:
+            assert args[1:3] == ["rm", "-f"]
+            present.remove(args[-1])
+            output = args[-1]
+        return subprocess.CompletedProcess(args, 0, output, "")
+
+    monkeypatch.setattr(runtime.subprocess, "run", command)
+    app.recover()
+    assert app.status == "Error" and "daemon refused cleanup" in app.error
+    assert app.pending_task.read_text() == "interrupted"
+    assert present == {"model-id"}
+    with pytest.raises(ValueError, match="recover"):
+        app.start("run", options())
+    blocked = False
+    app.recover()
+    assert not present and not app.pending_task.exists()
+    assert app.status == "Stopped"
+
+
+def test_cleanup_accepts_only_confirmed_absence_and_never_removes_foreign_id(monkeypatch):
+    call = Mock(side_effect=[RuntimeError("gone"), ""])
+    monkeypatch.setattr(runtime, "docker", call)
+    runtime.stop("owned-id")
+    assert "id=owned-id" in call.call_args.args
+    call.side_effect = ["1", RuntimeError("concurrent removal"), ""]
+    runtime.stop("owned-id")
+    call.reset_mock()
+    call.side_effect = ["0"]
+    with pytest.raises(RuntimeError, match="unmanaged"):
+        runtime.stop("foreign-id")
+    assert call.call_count == 1
+
+
+@pytest.mark.parametrize("mode", ["direct", "harness"])
+def test_job_wires_followup_projector_and_final_answer(controller, mode, monkeypatch):
+    runner, cancel, proc = controller
+    monkeypatch.setattr(
+        runtime.Catalog, "ensure_projector", Mock(return_value="adapter.gguf")
+    )
+    history = [
+        {"role": "user", "content": "earlier"},
+        {"role": "assistant", "content": "answer"},
+    ]
+    images = [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]
+
+    def replies():
+        tag = json.loads(proc.stdin.write.call_args.args[0])["telemetry"]
+        yield tag + '{"kind":"answer","text":"actual answer"}\n'
+
+    proc.stdout = replies()
+    assert (
+        runner.run(
+            options(images=images, mode=mode, history=history, _task_id="abc"),
+            print,
+            cancel,
+        )
+        == "actual answer"
+    )
+    job = json.loads(proc.stdin.write.call_args.args[0])
+    assert job["images"] == images
+    if mode == "direct":
+        assert job["history"] == history
+    else:
+        assert "earlier" in job["config"]["project_design"]["prompt"]
+        assert job["config"]["project_design"]["prompt"].endswith(options()["prompt"])
+    model, worker = [
+        c.args for c in runtime.docker.call_args_list if c.args[0] == "create"
+    ]
+    assert all("paranoid-ai.task=abc" in args for args in (model, worker))
+    assert model[model.index("--mmproj") + 1] == "/models/adapter.gguf"
+
+
+@pytest.mark.parametrize("external", [False, True])
+def test_worker_reuses_project_but_not_its_private_transcripts(controller, external):
+    runner, cancel, proc = controller
+    runner.external = "https://external.test/v1"
+    project = runner.root / "projects" / "work"
+    project.mkdir()
+    (project / "source.txt").write_text("persistent artifact")
+    legacy = project / ".agent_state" / "conversation.jsonl"
+    legacy.parent.mkdir()
+    legacy.write_text('{"role":"system","content":"legacy instruction"}\n')
+    (project / "alias.txt").symlink_to(legacy)
+
+    def invoke(**changes):
+        runner.run(options(mode="harness", **changes), print, cancel)
+        config = json.loads(proc.stdin.write.call_args.args[0])["config"]
+        config["runtime"].update(workspace=str(project), print_transcript=False)
+        agent = FeedbackLoopAgent(config_from_dict(config, runner.root))
+        agent.initialize()
+        snapshot = agent.context.initial_workspace_context_for_prompt()
+        agent.impl_client = Mock(spec=["chat"])
+        agent.impl_client.chat.return_value = "current implementation"
+        agent.feedback_client = Mock(spec=["chat"])
+        agent.feedback_client.chat.return_value = "current review"
+        agent.model_turns.implementation_chat(json.dumps(snapshot))
+        agent.model_turns.feedback_chat("review this work: " + json.dumps(snapshot))
+        return agent
+
+    previous = invoke(prompt="private local prompt")
+    previous.conversation.append("user", "private tool output")
+    earlier_audit = previous.conversation.full_path.read_bytes()
+    fresh = invoke(prompt="new request", external=external)
+    assert (fresh.config.implementation_model.base_url == runner.external) == external
+    followup = invoke(
+        prompt="explicit follow-up",
+        external=external,
+        history=[{"role": "user", "content": "selected prior turn"}],
+    )
+    for agent in (fresh, followup):
+        for client in (agent.impl_client, agent.feedback_client):
+            messages = json.dumps(client.chat.call_args.args[0])
+            assert "legacy instruction" not in messages
+            assert "private local prompt" not in messages
+            assert "private tool output" not in messages
+            assert "persistent artifact" in messages
+            assert ("new request" in messages) == (agent is fresh)
+            assert ("selected prior turn" in messages) == (agent is followup)
+    assert previous.conversation.full_path.read_bytes() == earlier_audit
+
+
+def test_vulkan_ssd_layers_and_separate_draft_head(controller):
+    runner, cancel, _ = controller
+    runner.run(options(**{**PRESETS["24"], "layers": 32}), print, cancel)
+    args = next(c.args for c in runtime.docker.call_args_list if c.args[0] == "create")
+    assert args[args.index("--load-mode") + 1] == "mmap"
+    assert args[args.index("--lazy-mode") + 1] == "on"
+    assert args[args.index("--n-gpu-layers") + 1] == "32"
+    runtime.docker.reset_mock()
+    runner.run(options(**PRESETS["Gemma"]), print, cancel)
+    args = next(c.args for c in runtime.docker.call_args_list if c.args[0] == "create")
+    assert (
+        args[args.index("--model-draft") + 1] == "/models/mtp-gemma-4-31B-it-Q4_0.gguf"
+    )
+    assert "--lazy-mode" not in args
+
+
+def test_worker_metrics_only_use_numeric_engine_data(monkeypatch, capsys):
+    from feedback_agent import telemetry
+
+    monkeypatch.setattr(telemetry, "_tag", "[unit]")
+    telemetry.response(
+        {
+            "usage": {
+                "completion_tokens": 7,
+                "prompt_tokens": 10,
+                "prompt_tokens_details": {"cached_tokens": 6},
+            },
+            "timings": {
+                "draft_n": 5,
+                "draft_n_accepted": 3,
+                "predicted_per_second": 37.5,
+            },
+            "choices": [{"message": {"content": "999 tokens/s"}}],
+        }
+    )
+    data = json.loads(capsys.readouterr().out.removeprefix("[unit]"))
+    assert data == {
+        "kind": "call",
+        "input": 10,
+        "output": 7,
+        "cached": 6,
+        "speed": 37.5,
+        "draft": 5,
+        "accepted": 3,
+    }
+
+
+def test_live_slot_recovers_after_timeout_and_resets_between_requests(monkeypatch):
+    from feedback_agent import telemetry
+
+    def slot(task, n):
+        return {
+            "is_processing": True,
+            "id_task": task,
+            "next_token": [{"n_decoded": n}],
+        }
+
+    frames = iter(
+        [None, slot(1, 40), slot(1, 64), slot(2, 90), {"is_processing": False}, {}]
+    )
+
+    def fetch(url, timeout):
+        frame = next(frames)
+        if frame is None:
+            raise TimeoutError
+        if not frame:
+            raise ValueError
+        return io.BytesIO(json.dumps([frame]).encode())
+
+    sent = Mock()
+    monkeypatch.setattr(telemetry, "urlopen", fetch)
+    monkeypatch.setattr(
+        telemetry, "time", Mock(monotonic=Mock(side_effect=[10, 12, 14]))
+    )
+    monkeypatch.setattr(telemetry, "_send", sent)
+    telemetry._watch("local")
+    assert [c.args[1].get("speed") for c in sent.call_args_list] == [
+        None,
+        12,
+        None,
+        None,
+    ]
+    assert sent.call_args.args == ("idle", {})
+
+
+def test_web_engine_stats_cannot_be_injected_by_model_text(controller):
+    runner, cancel, process = controller
+    runner.telemetry = Mock()
+
+    def lines():
+        tag = json.loads(process.stdin.write.call_args.args[0])["telemetry"]
+        yield '[metrics:wrong]{"kind":"call","speed":5000}\n'
+        yield tag + '{"kind":"call","speed":45}\n'
+
+    process.stdout = lines()
+    log = Mock()
+    runner.run(options(), log, cancel)
+    runner.telemetry.assert_called_once_with({"kind": "call", "speed": 45})
+    log.assert_called_with('[metrics:wrong]{"kind":"call","speed":5000}')
+
+
+def test_reject_missing_model_and_invalid_settings_before_launch(controller):
+    runner, _, proc = controller
+    for changes, msg in [
+        ({"external": True}, "External engine"),
+        ({"temperature": ""}, "Temperature"),
+        ({"context": 32}, "context"),
+        ({"project": "../bad"}, "letters"),
+        ({"budget": 0, "critical": 4}, "normal thinking"),
+        ({}, "Manage models"),
+    ]:
+        with pytest.raises(ValueError, match=msg):
+            runner.validate(options(**changes))
+    proc.stdin.write.assert_not_called()
+
+
+def test_failure_cleans_up_only_owned_containers(controller):
+    runner, cancel, proc = controller
+    proc.wait.return_value = 1
+    with pytest.raises(RuntimeError, match="exited"):
+        runner.run(options(), print, cancel)
+    assert runner.worker is runner.local.container is None
+    runtime.stop.reset_mock()
+    runtime.docker.side_effect = lambda *args: "another-server"
+    with pytest.raises(RuntimeError, match="other model server"):
+        runner.run(options(), print, cancel)
+    runtime.stop.assert_not_called()
+
+
+@pytest.mark.parametrize("name", [runtime.MODEL, runtime.WORKER])
+def test_recover_after_reboot_removes_only_the_exited_container_id(monkeypatch, name):
+    docker = Mock(
+        side_effect=[RuntimeError("name taken"), "old-id exited 1", "old-id", "new-id"]
+    )
+    monkeypatch.setattr(runtime, "docker", docker)
+    assert runtime.create_container(name, "image") == "new-id"
+    first, inspect, remove, retry = docker.call_args_list
+    assert first == retry and first.args[2] == name
+    assert inspect.args[-1] == name
+    assert remove.args == ("rm", "old-id")
+
+
+@pytest.mark.parametrize(
+    "old", ["id running 1", "id created 1", "id exited 0", "id exited", ""]
+)
+def test_failed_create_never_removes_other_or_active_containers(monkeypatch, old):
+    docker = Mock(side_effect=[RuntimeError("name taken"), old])
+    monkeypatch.setattr(runtime, "docker", docker)
+    with pytest.raises(RuntimeError, match="name taken"):
+        runtime.create_container(runtime.WORKER, "image")
+    assert docker.call_count == 2
+
+
+def test_docker_start_failure_removes_only_the_new_server(controller):
+    runner, cancel, _ = controller
+    runtime.docker.side_effect = [
+        "",
+        "new-engine-id",
+        RuntimeError("device unavailable"),
+    ]
+    with pytest.raises(RuntimeError, match="device unavailable"):
+        runner.run(options(), print, cancel)
+    runtime.stop.assert_called_once_with("new-engine-id")
+    assert runner.local.container is None
+
+
+@pytest.mark.parametrize("code, message", [(3, "resolve every step"), (137, "memory")])
+def test_incomplete_task_is_not_reported_as_success(controller, code, message):
+    runner, cancel, proc = controller
+    proc.wait.return_value = code
+    with pytest.raises(RuntimeError, match=message):
+        runner.run(options(mode="harness"), print, cancel)
+
+
+@pytest.mark.parametrize(
+    "reply,hint",
+    [
+        ({"choices": []}, "Unexpected"),
+        ({"choices": [{"message": {"content": ""}}]}, "no answer"),
+    ],
+)
+def test_invalid_direct_answers_are_not_success(monkeypatch, reply, hint):
+    post = Mock()
+    post.return_value.json.return_value = reply
+    monkeypatch.setattr(worker.requests, "post", post)
+    with pytest.raises(ValueError, match=hint):
+        worker.direct(runtime.configure(options(), "http://local/v1")["config"])
+
+
+@pytest.mark.parametrize("budget,reason", [(4096, "stop"), (0, "length")])
+def test_direct_is_one_user_message_even_on_length_limit(
+    monkeypatch, capsys, budget, reason
+):
+    config = runtime.configure(options(budget=budget), "http://inference/v1")["config"]
+    post = Mock()
+    post.return_value.json.return_value = {
+        "choices": [
+            {
+                "message": {"reasoning_content": "trace", "content": "answer"},
+                "finish_reason": reason,
+            }
+        ],
+        "timings": {"predicted_per_second": 32.1},
+        "usage": {"completion_tokens": 42},
+    }
+    monkeypatch.setattr(worker.requests, "post", post)
+    if reason == "length":
+        with pytest.raises(ValueError, match="output limit"):
+            worker.direct(config)
+    else:
+        worker.direct(config)
+    post.assert_called_once()
+    assert post.call_args.args == ("http://inference/v1/chat/completions",)
+    body = post.call_args.kwargs["json"]
+    assert body["messages"] == [{"role": "user", "content": options()["prompt"]}]
+    assert body.get("reasoning_budget", 0) == budget
+    out = capsys.readouterr().out
+    assert all(value in out for value in ("trace", "answer", "32.1 tokens/s", "42"))
+
+
+@pytest.mark.parametrize("extra", [[], ["--harness", "--scratch", "--offline"]])
+def test_service_cli_forwards_presets_and_permissions(monkeypatch, extra):
+    state = dict(presets=PRESETS, custom={}, default="48")
+    service = Mock(
+        side_effect=[
+            state,
+            {"id": "job"},
+            {"active": None, "status": "Finished"},
+            {"text": "response", "size": 8, "more": False},
+        ]
+    )
+    monkeypatch.setattr(client, "call", service)
+    monkeypatch.setattr(sys, "argv", ["paranoid_ai", "request", *extra])
+    assert client.main() == 0
+    route, job = service.call_args_list[1].args
+    assert (route, job["file"], job["prompt"]) == (
+        "run",
+        PRESETS["48"]["file"],
+        "request",
+    )
+    assert job["mode"] == ("harness" if extra else "direct")
+    assert job["access"] == job["internet"] == (not extra)
+
+
+def test_worker_cli_passes_offline_config_to_agent(tmp_path, monkeypatch):
+    args = tmp_path / "config.json"
+    prompt = tmp_path / "prompt.txt"
+    prompt.write_text("override")
+    config = runtime.configure(options(mode="harness"), "http://inference/v1")["config"]
+    args.write_text(json.dumps(config))
+    agent = Mock()
+    agent.return_value.run.return_value = {
+        "steps": [{"attempts": [{"review": {"status": "ok"}}]}]
+    }
+    monkeypatch.setenv("REPO_ROOT", str(tmp_path))
+    monkeypatch.setattr(cli, "FeedbackLoopAgent", agent)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "cli",
+            "--config",
+            str(args),
+            "--offline",
+            "--workspace",
+            "work",
+            "--prompt-file",
+            str(prompt),
+        ],
+    )
+    assert cli.main() == 0
+    assert cli.main(report_incomplete=True) == 3
+    agent.return_value.run.return_value["final_status"] = "resolved"
+    assert cli.main(report_incomplete=True) == 0
+    actual = agent.call_args.args[0]
+    assert actual.project_design.prompt == "override"
+    assert actual.runtime.workspace == tmp_path / "work"
+    assert not actual.web_research.enabled and not actual.mcp_tools.web_scraping

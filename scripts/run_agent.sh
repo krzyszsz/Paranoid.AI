@@ -6,9 +6,7 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$PROJECT_DIR"
 MODEL_PROFILE_OVERRIDE="${MODEL_PROFILE-}"
 FEEDBACK_MODEL_PROFILE_OVERRIDE="${FEEDBACK_MODEL_PROFILE-}"
-source "$REPO_ROOT/scripts/env.sh"
-
-CONFIG_PATH="$PROJECT_DIR/config.example.json"
+CONFIG_PATH=""
 WORKSPACE_OVERRIDE=""
 CONTAINER_CLI_ARGS=(--config /app/config.json)
 HOST_CLI_ARGS=()
@@ -53,7 +51,7 @@ while [ "$#" -gt 0 ]; do
       exit 2
       ;;
     *)
-      if [ "$CONFIG_PATH" != "$PROJECT_DIR/config.example.json" ]; then
+      if [ -n "$CONFIG_PATH" ]; then
         echo "Only one config path can be provided." >&2
         exit 2
       fi
@@ -63,7 +61,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-CONFIG_ABS="$(realpath "$CONFIG_PATH")"
+CONFIG_ABS="$(realpath "${CONFIG_PATH:?Specify --config}")"
 
 if [ -n "$MODEL_PROFILE_OVERRIDE" ]; then
   MODEL_PROFILE="$MODEL_PROFILE_OVERRIDE"
@@ -173,8 +171,8 @@ if [ "$docker_enabled" = "1" ] && [ "${AGENT_IN_CONTAINER:-0}" != "1" ]; then
   fi
 
   agent_network="${AGENT_DOCKER_NETWORK:-${DOCKER_NETWORK:-agentic-feedback-net}}"
-  model_server_container="${MODEL_SERVER_CONTAINER:-${CONTAINER:-agentic-gemma4-26b-mtp-server}}"
-  model_server_port="${MODEL_SERVER_PORT:-${PORT:-8161}}"
+  model_server_container="${MODEL_SERVER_CONTAINER:-${CONTAINER:-agentic-qwen4-swift-quasar-server}}"
+  model_server_port="${MODEL_SERVER_PORT:-${PORT:-8192}}"
   network_args=()
   env_args=(
     -e AGENT_IN_CONTAINER=1
