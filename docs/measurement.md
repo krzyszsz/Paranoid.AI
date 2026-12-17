@@ -20,11 +20,17 @@ credentials or personal files. The controller image builds the same JS bundle
 and runs the frontend unit tests. The local build makes the bundle available to
 Playwright when running tests directly from the checkout.
 
-- Browser tests use the real HTTP API and substitute inference. They check
-  defaults, narrow screens, model installation, settings, attachments, task
-  submission, history, transcript export/import and video playback with captions.
-  They also verify preset validation, retention of a rejected prompt, removal
-  of incomplete models and handoff of the selected settings to a host request.
+- [Playwright tests](../tests/test_web_ui.py) use the real HTTP controller and
+  temporary storage, with inference and Hugging Face responses simulated.
+  They cover optional sign-in, access denial, replacement and removal of
+  credentials, resumed downloads, split GGUF uploads, settings help, mobile
+  layouts, attachments, host handoff and playback with captions. Persistence
+  checks include cross-tab settings, damaged presets, UTF-8 transcript pages,
+  import/export, reconnecting to a running job and scrolling while it writes.
+- Verify port publishing without exposing a live service: run
+  `docker compose config --format json` with and without `PARANOID_BIND=0.0.0.0`.
+  The app's only published port should have `host_ip` matching the override
+  or `127.0.0.1` by default.
 - The Python suite also tests both CLI entry points, phase contracts, autonomy
   during repairs, context, command checks, cancellation and Docker arguments.
   Host execution uses a scripted model and a disposable test directory. The test
@@ -120,8 +126,8 @@ host handoff and UI are tested separately and are not measured by this series.
    covers Gemma 26B, Huihui and Original QUASAR. Use
    [the Qwen4 helper](../scripts/download_qwen4.sh) for Swift QUASAR, Heretic
    v3 and Original UD. Gemma 31B with its MTP head and Qwen3.8 27B are separate
-   prerequisites. These helpers use the [same saved read token](../README.md#work-on-a-project)
-   as the app, but put benchmark weights outside the app's model library.
+   prerequisites. These helpers use [anonymous access or the saved read token](../README.md#when-a-download-needs-a-token)
+   like the app, but put benchmark weights outside the app's model library.
 3. With the GPU free, Docker, Python, jq and flock available, run
    `bash scripts/publication.sh`. Resume with the same command and the same
    images. The freeze file records source hashes and image IDs. Completed

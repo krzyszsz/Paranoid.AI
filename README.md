@@ -21,19 +21,18 @@ Browser or CLI → Local controller → Direct  → Answer
 
 On Linux with AMD graphics, install Docker Engine with BuildKit and Compose.
 Start in a directory that doesn't already contain a `Paranoid.AI` folder.
-**The default model is Swift Qwen4 (35 GB) and targets 40–50 GB of available
-memory.** For a smaller machine, put `PARANOID_INSTALL=8` just before
+**The default Swift Qwen4 model needs about 35 GB of disk and targets 40–50 GB
+of available memory.** For a smaller machine, put `PARANOID_INSTALL=8` just before
 `docker compose` in the command below. [Other GPUs and CPU](#other-hardware).
 
 ```bash
-docker build -o Paranoid.AI -f docker/install.Dockerfile https://github.com/krzyszsz/agenticFeedbackCoding.git#28f6e13fdf420fd6b13ad8fc021ec63a33fe1fa8 && cd Paranoid.AI && docker compose up --build
+docker build -o Paranoid.AI -f docker/install.Dockerfile https://github.com/krzyszsz/agenticFeedbackCoding.git#d0d4771852077235e2312211b0922bdb8930b925 && cd Paranoid.AI && docker compose up --build
 ```
 
 Already in the source checkout? Just run **`docker compose up --build`**.
 The first build compiles llama.cpp. Open the private localhost link printed
-by the app. On first download, paste your own [Hugging Face read token](https://huggingface.co/settings/tokens)
-and choose **Download**, or drop local GGUF files without a token.
-Once installed, type a prompt and choose
+by the app to follow the download. **No token is needed for the public presets.**
+Once the model is installed, type a prompt and choose
 **Direct** for an answer or **Harness** for work that needs tools and review.
 The model loads on demand. Stop with Ctrl+C; restart with `docker compose up`.
 Recover the private link with `docker compose logs app`.
@@ -53,33 +52,44 @@ Set `PARANOID_INSTALL` to a preset below to install it on startup, or to
 PARANOID_INSTALL=12 docker compose up --build
 ```
 
-Without an override the app reuses installed models. An empty library selects
-Swift and starts the download automatically if your token is already saved.
-For a new model, select a **Preset**, then **Manage
-models**. Use the suggested download, enter a Hugging Face repository and GGUF
-filename, or drop all parts of a local GGUF. Downloads resume and are checked
-against Hugging Face SHA-256 hashes. Local uploads get a header check only.
+An empty library starts downloading Swift automatically. Otherwise the app
+reuses installed models. To switch, choose a **Memory preset**, then **Manage
+models**. Use the suggested download, enter a repository and GGUF filename,
+or drop all parts of a local GGUF. Downloads resume and are checked against
+Hugging Face SHA-256 hashes. Local uploads get a header check only.
 
-Paranoid.AI requires a token for every Hugging Face download, even for public
-models. The browser saves it once as a private plaintext file, `data/.huggingface`.
-Replace it in **Manage models** or delete the file to forget it. Installed
-models work without a token. For gated models, request access on Hugging Face first.
+**GB RAM** is the memory to set aside for inference. **B** in a model name
+means billions of parameters, not gigabytes. Disk usage is approximate.
 
-| Preset | Suggested model | Context | Thinking | Native MTP |
-|---|---|---:|---:|---|
-| 48 (default) | Swift Qwen4 35B A3B QUASAR-Q4_K_XL | 65,536 | 4,096 | Yes |
-| Original | Qwen4 35B A3B UD-Q4_K_XL | 65,536 | 4,096 | Yes |
-| 24 | Qwen2.5 Coder 14B Instruct Q4_K_M | 32,768 | Off | No |
-| 12 | Qwen2.5 Coder 7B Instruct Q4_K_M | 32,768 | Off | No |
-| 8 | Qwen2.5 Coder 3B Instruct Q4_K_M | 16,384 | Off | No |
+| Preset ID | Available RAM | Model | Disk | Context tokens | Thinking budget | MTP |
+|---|---:|---|---:|---:|---:|---|
+| `48` (default) | 48 GB | Swift Qwen4 35B A3B QUASAR-Q4_K_XL | 35.1 GB | 65,536 | 4,096 | Yes |
+| `Original` | 48 GB | Qwen4 35B A3B UD-Q4_K_XL | 36.2 GB | 65,536 | 4,096 | Yes |
+| `24` | 24 GB | Qwen2.5 Coder 14B Instruct Q4_K_M | 9.0 GB | 32,768 | Model default | No |
+| `12` | 12 GB | Qwen2.5 Coder 7B Instruct Q4_K_M | 4.7 GB | 32,768 | Model default | No |
+| `8` | 8 GB | Qwen2.5 Coder 3B Instruct Q4_K_M | 2.1 GB | 16,384 | Model default | No |
 
 These are memory targets, not guaranteed fits. Allow additional memory for
-the OS and tools. Swift needs about 35 GB of disk for weights. Its Strix Halo
+the OS and tools. The Swift Strix Halo
 preset uses three draft tokens, a 2,048-token microbatch, a 4 GiB prompt
 cache and requests Flash Attention. The current Vulkan build falls back for
 Swift's sparse K/V rows. **Advanced** includes sampling, context, offload,
 thinking and review limits. Use the info buttons for explanations. Save a
 named preset to reuse your choices in the browser or CLI.
+
+### When a download needs a token
+
+Without a saved token, downloads start [anonymously](https://huggingface.co/docs/hub/en/rate-limits).
+Private models require access. For [gated models](https://huggingface.co/docs/hub/en/models-gated),
+first accept the terms or request approval on the model page. If access is
+denied, the app reopens the download with your repository and filename filled in.
+Paste a [read token](https://huggingface.co/settings/tokens) from the approved
+account and retry.
+
+After a successful download, the controller saves the token in a private
+plaintext file, `data/.huggingface`. Leave the field blank to reuse it, enter a
+replacement, or choose **Forget token** to return to anonymous downloads.
+Local GGUF uploads and installed models never need a token.
 
 ## Work on a project
 
@@ -88,8 +98,21 @@ choose **Harness** and describe the change. The folder button copies its path.
 Reserve `PLAN.md`, `REQUIREMENTS.md`, `RESEARCH.md` and `.agent_state/` at the
 project root for the workflow. Back up existing files with those names first.
 Paste or drop images to insert project file references, not vision input.
-Saved runs are available in History. Export or import a JSON transcript to read
-it elsewhere. Each submission starts a new task, not a continuation of an import.
+
+### What gets saved
+
+- The data directory holds projects, models, named presets and history. After
+  a run finishes, export its transcript as JSON. Import a version 1 archive
+  (up to 32 MiB) to read it elsewhere. Imports never run commands. Each
+  submission starts a new task.
+- Reloading a tab restores the project, selected preset or local model,
+  file and Internet permissions, and the active or last selected conversation.
+  Save a preset before reloading to keep parameter edits. Drafts, external
+  engine selection and host consent are not restored.
+- The theme is shared across tabs in the same browser. The private session
+  link changes when the controller restarts.
+
+### Command line
 
 From a second terminal in the app folder, use the same controller:
 
@@ -98,17 +121,16 @@ docker compose exec app python -m paranoid_ai "Explain a stable sort"
 docker compose exec app python -m paranoid_ai --harness --project myproject --offline "Verify the build"
 ```
 
-For a **CLI-only download**, put your read token in `data/.huggingface`
-(`$PARANOID_DATA/.huggingface` with custom storage). Use one line containing
-only the token starting with `hf_`, without quotes or `HF_TOKEN=`. Restrict
-the file to your account (`chmod 600 data/.huggingface`). Then run:
+To download a preset without opening the browser:
 
 ```bash
 docker compose exec app python -m paranoid_ai --download --preset 48
 ```
 
-If the token is missing, the CLI exits with the exact host path and format.
-It never asks you to put a secret on the command line.
+On an access denial the CLI exits with the host path and expected token format.
+Put the read token in `data/.huggingface` (`$PARANOID_DATA/.huggingface` with
+custom storage), one line starting with `hf_` without quotes or `HF_TOKEN=`.
+Restrict the file to your account (`chmod 600 data/.huggingface`) and retry.
 
 Use `--preset NAME` for a built-in or saved preset and `--scratch` for disposable
 storage. Set `PARANOID_DATA` to relocate the data directory. Keep it and the
@@ -116,6 +138,22 @@ private URL out of version control. If you use the host terminal, export the
 same data path there too.
 
 ## Access
+
+**The Web UI is local by default.** Compose publishes only on `127.0.0.1`.
+Use [Docker Engine 28 or newer](https://docs.docker.com/engine/network/port-publishing/)
+for loopback isolation. **Advanced** shows the current binding. To share on
+all IPv4 interfaces on a trusted network, run:
+
+```bash
+PARANOID_BIND=0.0.0.0 docker compose up -d
+```
+
+Keep any other overrides you use. Get the new link from `docker compose logs app`
+and replace only `localhost` with the host's LAN address. **HTTP is unencrypted.**
+Anyone with the link can use the same controller and projects. Do not expose it
+to the public Internet. To switch back, run
+`PARANOID_BIND=127.0.0.1 docker compose up -d`. This setting is separate from
+Internet access for tools.
 
 - **Direct** sends just the prompt. **Harness** runs tools in a disposable
   container. Project files and Internet default to on. Tools can delete files
@@ -159,8 +197,16 @@ settings. Stop other model servers before starting a managed run.
 |---|---|
 | Port 8090 is busy or the session expired | Try `PARANOID_PORT=18090 docker compose up`. After a restart use the latest link in `docker compose logs app`. |
 | Download stopped | Check disk space, repository access and filename. In **Manage models**, resume the download or remove incomplete files. |
+| Hugging Face rejected a download | For 401/403, [check access and retry](#when-a-download-needs-a-token). For 429, wait or use a read token. For 404, check the repository, subfolder and filename. |
 | Model does not load | Check GPU access, try a smaller preset or reduce context. Turn off MTP for incompatible models. Only one managed server can run at a time. |
 | A task is incomplete | Read the final report and review any partial edits before retrying. Stopping a task does not undo edits. |
+
+## Why Paranoid.AI?
+
+The name means **paranoid about quality**. In Harness mode the model checks
+each step against the request and the evidence, challenges its own conclusions,
+and can repair mistakes before a final review. Those checks take time and can
+still miss things. Direct mode skips them when you just want a quick answer.
 
 ## Benchmarks
 

@@ -6,7 +6,7 @@ daemon is needed. There is one user data directory and one Docker socket mount.
 
 ```text
 Browser (Preact) or CLI
-        | authenticated localhost API
+        | authenticated HTTP API (localhost by default)
         v
 Controller  --------> model library, presets, history
         | Docker
@@ -19,14 +19,20 @@ Controller  --------> model library, presets, history
 ## Deployment and trust
 
 - The controller is trusted host software. Docker socket access effectively
-  grants host administration. Bind the service to loopback only. The link
+  grants host administration. Compose publishes the controller to loopback
+  by default. Only an explicit startup override, `PARANOID_BIND=0.0.0.0`,
+  publishes on all IPv4 interfaces. The UI reports this setting; it cannot
+  broaden its own network access. HTTP is unencrypted. The link
   carries a random session key in the fragment, not a query parameter. The UI
   removes the fragment and uses the key in a request header. The in-container
   CLI reads a private file. Workers do not get either credential.
-- The controller checks the user's Hugging Face token before a download.
-  The browser receives only its availability, never a copy of the saved value.
-  The token lives in the data directory, outside model and project mounts.
-  No download, including first-run setup, falls back to anonymous access.
+- With no credential, the controller downloads anonymously, including during
+  first-run setup. A supplied or saved token is verified before use. A rejected
+  token is not silently ignored. A new token replaces the previous one only
+  after all files pass verification. The token stays in the data directory,
+  outside model and project mounts. The browser receives its status, not the
+  saved value. An access denial can reopen the same repository and filename
+  without including credentials in the retry record.
 - The controller admits one operation at a time. A fixed Docker name prevents
   managed inference from overlapping with a second launch, including the
   benchmark runner and host CLI. Cleanup uses the container ID created by the
@@ -75,7 +81,10 @@ observed tool result and an accepted review are different kinds of evidence.
 The harness controls status transitions; the model chooses solutions and repairs.
 A new submission starts a new workflow. Within a reused project, historical
 transcript entries can provide context but do not mark new work complete.
-Browser imports are for viewing, not execution.
+Browser imports are for viewing, not execution. Chat history and named presets
+are controller files. The browser stores the theme locally and tracks the active
+workspace and private session key in tab storage. A new session never restores
+host consent or enables an external engine.
 
 The runtime adapter deals with process startup and connectivity; the worker
 speaks an OpenAI-compatible chat protocol. A managed GPU backend can change
