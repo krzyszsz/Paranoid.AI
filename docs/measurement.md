@@ -120,7 +120,8 @@ host handoff and UI are tested separately and are not measured by this series.
    covers Gemma 26B, Huihui and Original QUASAR. Use
    [the Qwen4 helper](../scripts/download_qwen4.sh) for Swift QUASAR, Heretic
    v3 and Original UD. Gemma 31B with its MTP head and Qwen3.8 27B are separate
-   prerequisites. Regular app downloads use a different data directory.
+   prerequisites. These helpers use the [same saved read token](../README.md#work-on-a-project)
+   as the app, but put benchmark weights outside the app's model library.
 3. With the GPU free, Docker, Python, jq and flock available, run
    `bash scripts/publication.sh`. Resume with the same command and the same
    images. The freeze file records source hashes and image IDs. Completed

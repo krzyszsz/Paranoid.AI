@@ -23,6 +23,10 @@ Controller  --------> model library, presets, history
   carries a random session key in the fragment, not a query parameter. The UI
   removes the fragment and uses the key in a request header. The in-container
   CLI reads a private file. Workers do not get either credential.
+- The controller checks the user's Hugging Face token before a download.
+  The browser receives only its availability, never a copy of the saved value.
+  The token lives in the data directory, outside model and project mounts.
+  No download, including first-run setup, falls back to anonymous access.
 - The controller admits one operation at a time. A fixed Docker name prevents
   managed inference from overlapping with a second launch, including the
   benchmark runner and host CLI. Cleanup uses the container ID created by the

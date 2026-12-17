@@ -21,17 +21,19 @@ Browser or CLI → Local controller → Direct  → Answer
 
 On Linux with AMD graphics, install Docker Engine with BuildKit and Compose.
 Start in a directory that doesn't already contain a `Paranoid.AI` folder.
-**The default downloads Swift Qwen4 (35 GB) and targets 40–50 GB of available
+**The default model is Swift Qwen4 (35 GB) and targets 40–50 GB of available
 memory.** For a smaller machine, put `PARANOID_INSTALL=8` just before
 `docker compose` in the command below. [Other GPUs and CPU](#other-hardware).
 
 ```bash
-docker build -o Paranoid.AI -f docker/install.Dockerfile https://github.com/krzyszsz/agenticFeedbackCoding.git#980256f14ab4e3dadf0c02cff100790b4a334721 && cd Paranoid.AI && docker compose up --build
+docker build -o Paranoid.AI -f docker/install.Dockerfile https://github.com/krzyszsz/agenticFeedbackCoding.git#28f6e13fdf420fd6b13ad8fc021ec63a33fe1fa8 && cd Paranoid.AI && docker compose up --build
 ```
 
 Already in the source checkout? Just run **`docker compose up --build`**.
 The first build compiles llama.cpp. Open the private localhost link printed
-by the app to see download progress. Once installed, type a prompt and choose
+by the app. On first download, paste your own [Hugging Face read token](https://huggingface.co/settings/tokens)
+and choose **Download**, or drop local GGUF files without a token.
+Once installed, type a prompt and choose
 **Direct** for an answer or **Harness** for work that needs tools and review.
 The model loads on demand. Stop with Ctrl+C; restart with `docker compose up`.
 Recover the private link with `docker compose logs app`.
@@ -51,13 +53,17 @@ Set `PARANOID_INSTALL` to a preset below to install it on startup, or to
 PARANOID_INSTALL=12 docker compose up --build
 ```
 
-Without an override, the app reuses installed models and downloads Swift only
-for an empty library. For a new model, select a **Preset**, then **Manage
+Without an override the app reuses installed models. An empty library selects
+Swift and starts the download automatically if your token is already saved.
+For a new model, select a **Preset**, then **Manage
 models**. Use the suggested download, enter a Hugging Face repository and GGUF
 filename, or drop all parts of a local GGUF. Downloads resume and are checked
 against Hugging Face SHA-256 hashes. Local uploads get a header check only.
-An optional Hugging Face read token is stored as private plaintext in
-`data/.huggingface`. Delete that file to forget it.
+
+Paranoid.AI requires a token for every Hugging Face download, even for public
+models. The browser saves it once as a private plaintext file, `data/.huggingface`.
+Replace it in **Manage models** or delete the file to forget it. Installed
+models work without a token. For gated models, request access on Hugging Face first.
 
 | Preset | Suggested model | Context | Thinking | Native MTP |
 |---|---|---:|---:|---|
@@ -91,6 +97,18 @@ From a second terminal in the app folder, use the same controller:
 docker compose exec app python -m paranoid_ai "Explain a stable sort"
 docker compose exec app python -m paranoid_ai --harness --project myproject --offline "Verify the build"
 ```
+
+For a **CLI-only download**, put your read token in `data/.huggingface`
+(`$PARANOID_DATA/.huggingface` with custom storage). Use one line containing
+only the token starting with `hf_`, without quotes or `HF_TOKEN=`. Restrict
+the file to your account (`chmod 600 data/.huggingface`). Then run:
+
+```bash
+docker compose exec app python -m paranoid_ai --download --preset 48
+```
+
+If the token is missing, the CLI exits with the exact host path and format.
+It never asks you to put a secret on the command line.
 
 Use `--preset NAME` for a built-in or saved preset and `--scratch` for disposable
 storage. Set `PARANOID_DATA` to relocate the data directory. Keep it and the
