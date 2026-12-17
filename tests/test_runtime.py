@@ -7,9 +7,9 @@ from unittest.mock import MagicMock, Mock
 import pytest
 
 from feedback_agent import cli, worker
-from paranoai import __main__ as client
-from paranoai import runtime
-from paranoai.catalog import PRESETS
+from paranoid_ai import __main__ as client
+from paranoid_ai import runtime
+from paranoid_ai.catalog import PRESETS
 
 
 def options(**overrides):
@@ -33,7 +33,9 @@ def controller(tmp_path, monkeypatch):
             return json.dumps([{"Destination": "/data", "Source": "/srv/local"}])
         if args[:2] == ("network", "inspect"):
             return "true"
-        return {"run": "inference-id", "create": "worker-id"}.get(args[0], "")
+        if args[0] == "create":
+            return "inference-id" if runtime.MODEL in args else "worker-id"
+        return ""
 
     (tmp_path / "projects").mkdir()
     monkeypatch.setenv("HOSTNAME", "controller")
@@ -60,8 +62,13 @@ def test_independent_permissions_at_docker_boundary(controller, internet, access
     log = Mock()
     runner.run(options(internet=internet, access=access, token="private"), log, cancel)
     commands = [c.args for c in runtime.docker.call_args_list]
-    inference = next(args for args in commands if args[0] == "run")
-    create = next(args for args in commands if args[0] == "create")
+    inference = next(
+        args for args in commands if args[0] == "create" and runtime.MODEL in args
+    )
+    assert ("start", "inference-id") in commands
+    create = next(
+        args for args in commands if args[0] == "create" and runtime.WORKER in args
+    )
     assert "/srv/local/models:/models:ro" in inference
     assert all("projects" not in arg for arg in inference)
     assert all("models" not in arg and "docker.sock" not in arg for arg in create)
@@ -87,6 +94,21 @@ def test_cancel_during_load_does_not_launch_worker(controller):
     proc.stdin.write.assert_not_called()
 
 
+def test_reject_missing_model_and_invalid_settings_before_launch(controller):
+    runner, _, proc = controller
+    for changes, msg in [
+        ({"external": True}, "External engine"),
+        ({"temperature": ""}, "Temperature"),
+        ({"context": 32}, "context"),
+        ({"project": "../bad"}, "letters"),
+        ({"budget": 0, "critical": 4}, "normal thinking"),
+        ({}, "Manage models"),
+    ]:
+        with pytest.raises(ValueError, match=msg):
+            runner.validate(options(**changes))
+    proc.stdin.write.assert_not_called()
+
+
 def test_failure_cleans_up_only_owned_containers(controller):
     runner, cancel, proc = controller
     proc.wait.return_value = 1
@@ -98,6 +120,42 @@ def test_failure_cleans_up_only_owned_containers(controller):
     with pytest.raises(RuntimeError, match="other model server"):
         runner.run(options(), print, cancel)
     runtime.stop.assert_not_called()
+
+
+def test_docker_start_failure_removes_only_the_new_server(controller):
+    runner, cancel, _ = controller
+    runtime.docker.side_effect = [
+        "",
+        "new-engine-id",
+        RuntimeError("device unavailable"),
+    ]
+    with pytest.raises(RuntimeError, match="device unavailable"):
+        runner.run(options(), print, cancel)
+    runtime.stop.assert_called_once_with("new-engine-id")
+    assert runner.local.container is None
+
+
+@pytest.mark.parametrize("code, message", [(3, "resolve every step"), (137, "memory")])
+def test_incomplete_task_is_not_reported_as_success(controller, code, message):
+    runner, cancel, proc = controller
+    proc.wait.return_value = code
+    with pytest.raises(RuntimeError, match=message):
+        runner.run(options(mode="harness"), print, cancel)
+
+
+@pytest.mark.parametrize(
+    "reply,hint",
+    [
+        ({"choices": []}, "Unexpected"),
+        ({"choices": [{"message": {"content": ""}}]}, "no answer"),
+    ],
+)
+def test_invalid_direct_answers_are_not_success(monkeypatch, reply, hint):
+    post = Mock()
+    post.return_value.json.return_value = reply
+    monkeypatch.setattr(worker.requests, "post", post)
+    with pytest.raises(ValueError, match=hint):
+        worker.direct(runtime.configure(options(), "http://local/v1")["config"])
 
 
 @pytest.mark.parametrize("budget,reason", [(4096, "stop"), (0, "length")])
@@ -143,7 +201,7 @@ def test_service_cli_forwards_presets_and_permissions(monkeypatch, extra):
         ]
     )
     monkeypatch.setattr(client, "call", service)
-    monkeypatch.setattr(sys, "argv", ["paranoai", "request", *extra])
+    monkeypatch.setattr(sys, "argv", ["paranoid_ai", "request", *extra])
     assert client.main() == 0
     route, job = service.call_args_list[1].args
     assert (route, job["file"], job["prompt"]) == (
@@ -182,6 +240,9 @@ def test_worker_cli_passes_offline_config_to_agent(tmp_path, monkeypatch):
         ],
     )
     assert cli.main() == 0
+    assert cli.main(report_incomplete=True) == 3
+    agent.return_value.run.return_value["final_status"] = "resolved"
+    assert cli.main(report_incomplete=True) == 0
     actual = agent.call_args.args[0]
     assert actual.project_design.prompt == "override"
     assert actual.runtime.workspace == tmp_path / "work"

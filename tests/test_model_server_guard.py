@@ -38,7 +38,7 @@ class ModelServerGuardTests(unittest.TestCase):
                     "agentic-gemma4-31b-mtp-server\tagentic-feedback-llama-vulkan:local"
                     "\t1\tgemma4-31b-qat-mtp\n"
                     "agentic-qwen36-server\tllama.cpp:server-vulkan\t\t\n"
-                    "agentic-bench-task-123\tparanoai-worker\t\t\n"
+                    "agentic-bench-task-123\tparanoid-ai-worker\t\t\n"
                 ),
             }
             original_path = os.environ.get("PATH", "")

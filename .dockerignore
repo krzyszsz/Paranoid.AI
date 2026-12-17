@@ -1,7 +1,7 @@
 .git
 data
 frontend/node_modules
-paranoai/web/app.js
+paranoid_ai/web/app.js
 host-work
 feedback_agent/compaction_eval.py
 feedback_agent/model_profiles.py

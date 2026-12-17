@@ -1,3 +1,4 @@
+import errno
 import json
 import os
 import secrets
@@ -9,7 +10,16 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from .catalog import PRESETS, Catalog, check, name, shards
-from .runtime import Runtime
+from .handoff import prepare
+from .runtime import Runtime, model_settings
+
+
+def storage_error(exc):
+    if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+        return "Storage full. Free space in the data directory and retry."
+    if isinstance(exc, PermissionError):
+        return "Access denied. Check data directory permissions."
+    return str(exc)[:1000]
 
 
 class Controller:
@@ -33,9 +43,53 @@ class Controller:
         self.cancel = threading.Event()
         self.active = ""
         self.status = "Ready"
+        self.error = ""
+        self.default = os.getenv("PARANOID_PRESET") or "48"
+
+    def setup(self, install):
+        installed = self.catalog.installed()
+        if install in PRESETS:
+            self.default = install
+        elif not os.getenv("PARANOID_PRESET"):
+            self.default = next(
+                (k for k, p in PRESETS.items() if p["file"] in installed), "48"
+            )
+        if install == "none" or (
+            install == "auto" and (installed or self.runtime.external)
+        ):
+            return
+        preset = PRESETS[self.default]
+        if preset["file"] not in installed:
+            self.start(
+                "download",
+                {
+                    "repo": preset["repo"],
+                    "file": preset.get("folder", "") + preset["file"],
+                },
+            )
+
+    def saved(self):
+        if not self.presets.exists():
+            return {}
+        try:
+            saved = json.loads(self.presets.read_text())
+            if not isinstance(saved, dict):
+                raise ValueError
+            return {
+                name(k): model_settings(v) for k, v in saved.items() if k not in PRESETS
+            }
+        except (KeyError, TypeError, ValueError, OSError):
+            raise ValueError(
+                "Cannot read data/presets.json. Repair or rename it to save presets. Built-in presets still work."
+            ) from None
 
     def info(self):
         history = sorted(self.history.glob("*.log"), reverse=True)
+        warning = ""
+        try:
+            saved = self.saved()
+        except ValueError as exc:
+            saved, warning = {}, str(exc)
 
         def title(file):
             with file.open(errors="replace") as stream:
@@ -44,18 +98,20 @@ class Controller:
                     first = stream.readline(100).strip()
                 return first or file.stem
 
+        installed = self.catalog.installed()
         return dict(
-            models=self.catalog.installed(),
+            models=installed,
+            unfinished=self.catalog.unfinished(installed),
             presets=PRESETS,
-            custom=json.loads(self.presets.read_text())
-            if self.presets.exists()
-            else {},
+            custom=saved,
+            warning=warning,
+            error=self.error,
             history=[p.stem for p in history],
             titles={p.stem: title(p) for p in history[:100]},
             projects=sorted(p.name for p in self.projects.iterdir() if p.is_dir()),
             host=self.runtime.host,
             external=bool(self.runtime.external),
-            default=os.getenv("PARANO_PRESET") or os.getenv("PARANO_INSTALL") or "48",
+            default=self.default,
             active=self.active,
             status=self.status,
         )
@@ -65,43 +121,74 @@ class Controller:
             if self.active:
                 raise ValueError("A task is already running")
             ident = time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3)
+            (self.history / (ident + ".log")).touch(exist_ok=False)
             self.active = ident
+            self.error = ""
             self.status = "Running" if kind == "run" else "Downloading"
             self.cancel.clear()
-            (self.history / (ident + ".log")).touch()
-            threading.Thread(
-                target=self.execute, args=(kind, data, ident), daemon=True
-            ).start()
+            try:
+                threading.Thread(
+                    target=self.execute, args=(kind, data, ident), daemon=True
+                ).start()
+            except RuntimeError:
+                self.active, self.status = "", "Error"
+                raise
             return dict(id=ident)
 
     def execute(self, kind, data, ident):
-        with (self.history / (ident + ".log")).open("a", buffering=1) as f:
+        status, error = "Error", ""
+        try:
+            with (self.history / (ident + ".log")).open("a", buffering=1) as f:
 
-            def log(message):
-                print(message, file=f)
+                def log(message):
+                    print(message, file=f)
 
-            try:
-                if kind == "run":
-                    log("===== You =====")
-                    log(data["prompt"])
-                    self.runtime.run(data, log, self.cancel)
-                else:
-                    self.catalog.download(data, log, self.cancel)
-                status = "Finished"
-            except Exception as e:
-                status = "Error"
-                log(
-                    str(e)[:2000]
-                    if kind == "run" or isinstance(e, ValueError)
-                    else "Download interrupted. Retry to resume."
-                )
+                try:
+                    if kind == "run":
+                        log("===== You =====")
+                        log(data["prompt"])
+                        self.runtime.run(data, log, self.cancel)
+                    else:
+                        self.catalog.download(data, log, self.cancel)
+                    status = "Finished"
+                except Exception as exc:
+                    if isinstance(exc, OSError) and exc.errno:
+                        error = storage_error(exc)
+                    elif kind == "download" and not isinstance(exc, ValueError):
+                        error = "Download interrupted. Check your connection and retry in Manage models to resume."
+                    else:
+                        error = (
+                            str(exc)[:2000]
+                            or "Operation failed. Check the selected settings."
+                        )
+                    if not self.cancel.is_set():
+                        log("===== Problem =====")
+                        log(error)
+                if self.cancel.is_set():
+                    status, error = "Stopped", ""
+                log("===== " + status + " =====")
+        except OSError as exc:
+            status, error = "Error", storage_error(exc)
+        finally:
             with self.lock:
-                self.status = "Stopped" if self.cancel.is_set() else status
-                log("===== " + self.status + " =====")
-                self.active = ""
+                self.status, self.error, self.active = status, error, ""
 
     def action(self, kind, data):
+        if not isinstance(data, dict):
+            raise ValueError("Expected a JSON object")
+        if kind == "host-request":
+            settings = data["settings"]
+            if (
+                not isinstance(settings, dict)
+                or settings.get("file") not in self.catalog.installed()
+            ):
+                raise ValueError(
+                    "Install the selected local model before preparing a host task."
+                )
+            return {"id": prepare(self.root, data["prompt"], settings)}
         if kind in ("run", "download"):
+            if kind == "run":
+                self.runtime.validate(data)
             return self.start(kind, data)
         if kind == "stop":
             with self.lock:
@@ -113,18 +200,19 @@ class Controller:
                 if self.active:
                     raise ValueError("Wait until the current task finishes")
                 for file in shards(data["file"]):
-                    (self.catalog.models / file).unlink(missing_ok=True)
+                    path = self.catalog.models / file
+                    path.unlink(missing_ok=True)
+                    path.with_suffix(".partial").unlink(missing_ok=True)
         elif kind == "preset":
             key = name(data["name"])
             with self.lock:
-                saved = self.info()["custom"]
+                saved = self.saved()
                 if key in PRESETS or key in saved:
                     raise ValueError("Choose a new preset name")
                 settings = data["settings"]
                 if not isinstance(settings, dict) or "token" in settings:
                     raise ValueError("Invalid preset")
-                shards(settings["file"])
-                saved[key] = settings
+                saved[key] = model_settings(settings)
                 pending = self.presets.with_suffix(".tmp")
                 pending.write_text(json.dumps(saved))
                 pending.replace(self.presets)
@@ -217,8 +305,15 @@ class API(BaseHTTPRequestHandler):
             return self.reply(
                 (Path(__file__).parent / "web" / file).read_bytes(), mime=mime
             )
-        if not secrets.compare_digest(self.headers.get("X-Session", ""), app.key):
-            return self.reply({"error": "Open the link printed by the server."}, 403)
+        if not secrets.compare_digest(
+            self.headers.get("X-Session", "").encode(), app.key.encode()
+        ):
+            return self.reply(
+                {
+                    "error": "Session expired or missing. Open the latest private link from docker compose logs app."
+                },
+                403,
+            )
         if self.command == "GET":
             if url.path == "/info":
                 return self.reply(app.info())
@@ -287,31 +382,47 @@ class API(BaseHTTPRequestHandler):
             self.route()
         except (ConnectionResetError, BrokenPipeError):
             return
-        except (ValueError, KeyError, TypeError, OSError) as exc:
+        except OSError as exc:
+            self.reply(dict(error=storage_error(exc)), 500)
+        except (ValueError, KeyError, TypeError, OverflowError, RuntimeError) as exc:
             self.reply(dict(error=str(exc)), 400)
 
     do_GET = do_POST = handle_api
 
 
 def main():
-    if os.getenv("PARANO_DEVICE", "amd") not in ("cpu", "nvidia", "amd"):
-        raise SystemExit("Set PARANO_DEVICE to amd, nvidia or cpu")
-    for key in ("PARANO_PRESET", "PARANO_INSTALL"):
-        if os.getenv(key) and os.environ[key] not in PRESETS:
-            raise SystemExit(f"{key} must be one of: {', '.join(PRESETS)}")
+    if os.getenv("PARANOID_DEVICE", "amd") not in ("cpu", "nvidia", "amd"):
+        raise SystemExit("Set PARANOID_DEVICE to amd, nvidia or cpu")
+    install = os.getenv("PARANOID_INSTALL", "auto")
+    if install not in (*PRESETS, "auto", "none"):
+        raise SystemExit(
+            f"Set PARANOID_INSTALL to auto, none or one of: {', '.join(PRESETS)}"
+        )
+    if os.getenv("PARANOID_PRESET") and os.environ["PARANOID_PRESET"] not in PRESETS:
+        raise SystemExit(f"Set PARANOID_PRESET to one of: {', '.join(PRESETS)}")
     root = Path("/data")
     app = Controller(root, Runtime(root))
     server = ThreadingHTTPServer(("0.0.0.0", 8090), API)
     server.app = app
-    session = Path("/run/paranoai.key")
+    session = Path("/run/paranoid-ai.key")
     session.touch(mode=0o600)
     session.write_text(app.key)
-    print("Open http://localhost:8090/#" + app.key)
-    if os.getenv("PARANO_INSTALL"):
-        preset = PRESETS[os.environ["PARANO_INSTALL"]]
-        app.start(
-            "download",
-            dict(repo=preset["repo"], file=preset.get("folder", "") + preset["file"]),
+    try:
+        app.setup(install)
+    except (OSError, RuntimeError) as exc:
+        app.status = "Error"
+        app.error = storage_error(exc) if isinstance(exc, OSError) else str(exc)
+    print(
+        "Paranoid.AI | Open http://localhost:"
+        + os.getenv("PARANOID_PORT", "8090")
+        + "/#"
+        + app.key
+    )
+    if app.active:
+        print(
+            "Downloading "
+            + PRESETS[app.default]["file"]
+            + ". Follow progress in the browser."
         )
 
     def shutdown(*args):
@@ -323,4 +434,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise SystemExit(
+            f"Paranoid.AI could not start. Check Docker and the data mount: {exc}"
+        ) from None

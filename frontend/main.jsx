@@ -8,6 +8,9 @@ class Workspace extends Component {
   state = {
     dark: localStorage.dark !== "false",
     error: "",
+    connection: "",
+    prompt: "",
+    hostOpen: false,
     info: null,
     options: null,
     project: "sandbox",
@@ -48,7 +51,7 @@ class Workspace extends Component {
       initial.preset = preset;
       initial.session = new Session(info.active);
     }
-    this.setState({ info, ...initial });
+    this.setState({ info, connection: "", ...initial });
     if (
       this.install &&
       info.history.includes(this.install.id) &&
@@ -78,7 +81,7 @@ class Workspace extends Component {
         if (this.state.session === session) this.setState({ session });
       }
     } catch (err) {
-      this.setState({ error: err.message });
+      this.setState({ connection: err.message });
     } finally {
       this.pending = false;
     }
@@ -113,7 +116,8 @@ class Workspace extends Component {
       [key]: typeof value === "function" ? value(s[key]) : value,
     }));
   render({ api }, state) {
-    const { info, dark, options, visible, error } = state;
+    const { info, dark, options, visible, connection } = state;
+    const status = connection ? "Offline" : info?.status || "Connecting";
     const props = {
       ...state,
       api,
@@ -130,8 +134,8 @@ class Workspace extends Component {
               Paranoid<em>.AI</em>
             </span>
           </strong>
-          <span id="status" role="status" data-status={info?.status}>
-            {info?.status || "Connecting"}
+          <span id="status" role="status" data-status={status}>
+            {status}
           </span>
           <a
             id="watch"
@@ -168,8 +172,9 @@ class Workspace extends Component {
               setPermissions={this.set("permissions")}
               setOptions={this.set("options")}
               setPreset={this.set("preset")}
+              openHost={() => this.setState({ hostOpen: true })}
             />
-            <Chat {...props} open={this.open} />
+            <Chat {...props} open={this.open} write={this.set("prompt")} />
             <Library
               key={options.file}
               {...props}
@@ -177,10 +182,15 @@ class Workspace extends Component {
               refresh={this.refresh}
               installed={info.models.includes(options.file)}
             />
-            <Host />
+            {state.hostOpen && (
+              <Host
+                {...props}
+                close={() => this.setState({ hostOpen: false })}
+              />
+            )}
           </main>
         ) : (
-          <p role="alert">{error}</p>
+          <p role="alert">{connection}</p>
         )}
       </>
     );

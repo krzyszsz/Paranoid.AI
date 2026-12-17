@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 out="${1:-runs/paranoid-release-40}"
 mkdir -p "$out"
-export AGENT_IMAGE=paranoai-worker SERVER_IMAGE=paranoai-engine
+export AGENT_IMAGE=paranoid-ai-worker SERVER_IMAGE=paranoid-ai-engine
 export DEFER_GRADING=1 RESUME_MATRIX=1 NATIVE_MTP=1
 unset QWEN4_SMOKE_ONLY JUDGE_DIR AGENT_IMPLEMENTATION_BASE_URL AGENT_FEEDBACK_BASE_URL
 unset FEEDBACK_MODEL_PROFILE MODEL_SERVER_CONTAINER MODEL_SERVER_PORT REBUILD_AGENT_IMAGE

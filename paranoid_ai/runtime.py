@@ -8,9 +8,9 @@ from typing import Protocol
 
 from .catalog import check, name, shards
 
-MODEL = "paranoai-inference"
-WORKER = "paranoai-task"
-NETWORK = "paranoai-local"
+MODEL = "paranoid-ai-inference"
+WORKER = "paranoid-ai-task"
+NETWORK = "paranoid-ai-local"
 HARDEN = [
     "--cap-drop=ALL",
     "--security-opt=no-new-privileges",
@@ -20,11 +20,18 @@ HARDEN = [
     "-e",
     "HOME=/tmp",
 ]
-LABEL = "paranoai.managed=1"
+LABEL = "paranoid-ai.managed=1"
 
 
 def docker(*args, required=True):
-    proc = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=60)
+    try:
+        proc = subprocess.run(
+            ["docker", *args], capture_output=True, text=True, timeout=60
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(
+            f"Docker {args[0]} timed out. Check the Docker daemon and available memory."
+        ) from None
     if required and proc.returncode:
         raise RuntimeError(proc.stderr.strip()[:1500])
     return proc.stdout.strip() if not proc.returncode else ""
@@ -35,7 +42,7 @@ def stop(container):
         docker(
             "inspect",
             "-f",
-            '{{index .Config.Labels "paranoai.managed"}}',
+            '{{index .Config.Labels "paranoid-ai.managed"}}',
             container,
             required=False,
         )
@@ -49,6 +56,57 @@ def integer(data, key, low, high):
     if type(value) is not int or not low <= value <= high:
         raise ValueError(f"{key} must be an integer between {low} and {high}")
     return value
+
+
+def model_settings(data):
+    """The only fields shared by presets, the worker and a terminal handoff."""
+    if not isinstance(data, dict):
+        raise ValueError("Expected model settings")
+    settings = {"top_k": 20, "retries": 1}
+    settings.update(
+        {
+            k: data[k]
+            for k in (
+                "file",
+                "repo",
+                "folder",
+                "context",
+                "temperature",
+                "budget",
+                "critical",
+                "top_k",
+                "top_p",
+                "mtp",
+                "layers",
+                "memory",
+                "batch",
+                "cache",
+                "repairs",
+                "retries",
+                "pushbacks",
+                "compromises",
+                "final_reviews",
+            )
+            if k in data
+        }
+    )
+    shards(settings["file"])
+    integer(settings, "batch", 32, 2048)
+    integer(settings, "cache", 0, 8192)
+    integer({"layers": 999, **settings}, "layers", 0, 999)
+    integer({"memory": 48, **settings}, "memory", 4, 48)
+    configure(
+        {
+            **settings,
+            "mode": "harness",
+            "project": "settings",
+            "prompt": "validate",
+            "access": True,
+            "internet": True,
+        },
+        "",
+    )
+    return settings
 
 
 def configure(data, endpoint):
@@ -69,6 +127,10 @@ def configure(data, endpoint):
         raise ValueError(
             "Critical budget cannot be smaller than normal thinking budget"
         )
+    if critical and not budget:
+        raise ValueError(
+            "Set normal thinking tokens above zero before setting a critical budget"
+        )
     if not data["pushbacks"] and not data["compromises"]:
         raise ValueError("Keep at least one step review")
     prompt = data["prompt"]
@@ -79,10 +141,12 @@ def configure(data, endpoint):
     for key in ("internet", "access", "mtp"):
         if type(data[key]) is not bool:
             raise ValueError(f"Expected boolean {key}")
-    temperature = float(data["temperature"])
-    top_p = float(data.get("top_p", 0.95))
-    if not 0 <= temperature <= 2 or not 0 < top_p <= 1:
-        raise ValueError("Invalid sampling settings")
+    temperature = data["temperature"]
+    top_p = data.get("top_p", 0.95)
+    if type(temperature) not in (int, float) or not 0 <= temperature <= 2:
+        raise ValueError("Temperature must be between 0 and 2")
+    if type(top_p) not in (int, float) or not 0 < top_p <= 1:
+        raise ValueError("Top P must be greater than 0 and at most 1")
     return dict(
         mode=data["mode"],
         internet=data["internet"],
@@ -153,19 +217,19 @@ class Llama:
     def start(self, data, log, cancel):
         for file in shards(data["file"]):
             check(self.root / "models" / file)
-        device = os.getenv("PARANO_DEVICE", "amd")
-        node = os.getenv("PARANO_RENDER_NODE", "/dev/dri/renderD128")
+        device = os.getenv("PARANOID_DEVICE", "amd")
+        node = os.getenv("PARANOID_RENDER_NODE", "/dev/dri/renderD128")
         if not re.fullmatch(r"/dev/dri/renderD[0-9]+", node):
-            raise ValueError("PARANO_RENDER_NODE must be a DRM render node")
+            raise ValueError("PARANOID_RENDER_NODE must be a DRM render node")
         gpu = {
             "amd": [f"--device={node}"],
             "cpu": [],
             "nvidia": ["--gpus", "all"],
         }[device]
-        image = os.getenv("PARANO_ENGINE") or (
+        image = os.getenv("PARANOID_ENGINE") or (
             "ghcr.io/ggml-org/llama.cpp:server-cuda"
             if device == "nvidia"
-            else "paranoai-engine"
+            else "paranoid-ai-engine"
         )
         args = [
             "--host",
@@ -220,8 +284,7 @@ class Llama:
         limit = min(46, integer({"memory": 48, **data}, "memory", 4, 48))
         log("Loading " + data["file"])
         self.container = docker(
-            "run",
-            "-d",
+            "create",
             "--name",
             MODEL,
             "--label",
@@ -241,6 +304,7 @@ class Llama:
             image,
             *args,
         )
+        docker("start", self.container)
         if self.local_api_key:
             port = docker("port", MODEL, "8080/tcp").split(":")[-1]
             self.endpoint = f"http://127.0.0.1:{int(port)}/v1"
@@ -255,12 +319,14 @@ class Llama:
             ["docker", "logs", "--tail", "12", MODEL], capture_output=True, text=True
         )
         raise RuntimeError(
-            "Inference startup failed: " + (logs.stderr + logs.stdout)[-1600:]
+            "Model failed to start. Check GPU access, choose a smaller preset or reduce context. "
+            "Disable MTP for unsupported models.\n"
+            + (logs.stderr + logs.stdout)[-1200:]
         )
 
     def healthy(self):
         # A third-party server image need not contain a shell or curl.
-        if os.getenv("PARANO_DEVICE") == "nvidia" or os.getenv("PARANO_ENGINE"):
+        if os.getenv("PARANOID_DEVICE") == "nvidia" or os.getenv("PARANOID_ENGINE"):
             probe = (
                 "run",
                 "--rm",
@@ -268,7 +334,7 @@ class Llama:
                 f"container:{self.container}",
                 "--entrypoint",
                 "curl",
-                "paranoai-worker",
+                "paranoid-ai-worker",
             )
         else:
             probe = ("exec", self.container, "curl")
@@ -293,7 +359,7 @@ class Runtime:
         )
         self.host = next(m["Source"] for m in mounts if m["Destination"] == "/data")
         self.local = Llama(root, self.host)
-        self.external = os.getenv("PARANO_ENDPOINT", "")
+        self.external = os.getenv("PARANOID_ENDPOINT", "")
         if not docker("network", "inspect", NETWORK, required=False):
             docker("network", "create", "--internal", NETWORK)
         if docker("network", "inspect", "-f", "{{.Internal}}", NETWORK) != "true":
@@ -303,6 +369,26 @@ class Runtime:
         if self.worker:
             stop(self.worker)
         self.local.close()
+
+    def validate(self, data):
+        if type(data.get("external", False)) is not bool:
+            raise ValueError("Invalid engine selection")
+        if data.get("external") and not self.external:
+            raise ValueError(
+                "External engine is not configured. Select local inference."
+            )
+        if data.get("external") and not data.get("internet"):
+            raise ValueError(
+                "External inference requires Internet access. Choose a local model for offline tasks."
+            )
+        model_settings(data)
+        configure(data, "")
+        if not data.get("external"):
+            for part in shards(data["file"]):
+                if not (self.root / "models" / part).is_file():
+                    raise ValueError(
+                        f"Missing {part}. Install the selected model in Manage models."
+                    )
 
     def run(self, data, log, cancel):
         engine: Engine = (
@@ -342,11 +428,11 @@ class Runtime:
                 NETWORK,
                 "--memory=5g",
                 "-e",
-                "PARANO_STATS=1",
+                "PARANOID_STATS=1",
                 *mount,
                 "--entrypoint",
                 "python",
-                "paranoai-worker",
+                "paranoid-ai-worker",
                 "-u",
                 "-m",
                 "feedback_agent.worker",
@@ -367,8 +453,19 @@ class Runtime:
                 process.stdin.close()
                 for line in process.stdout:
                     log(line.rstrip())
-                if process.wait():
-                    raise RuntimeError("Worker exited with an error")
+                code = process.wait()
+                if code == 3 and job["mode"] == "harness":
+                    raise RuntimeError(
+                        "Harness did not resolve every step. Review the final report and any partial changes."
+                    )
+                if code == 137:
+                    raise RuntimeError(
+                        "Worker was killed. Check available memory and try a smaller task."
+                    )
+                if code:
+                    raise RuntimeError(
+                        f"Worker exited with code {code}. See the last message in this task."
+                    )
         finally:
             if self.worker:
                 stop(self.worker)

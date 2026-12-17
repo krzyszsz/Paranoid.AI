@@ -2,16 +2,17 @@
 
 import argparse
 import os
-from pathlib import Path
 import secrets
 import sys
 import threading
+from pathlib import Path
 
 from feedback_agent.agent import FeedbackLoopAgent
 from feedback_agent.config import config_from_dict
 from feedback_agent.model_server_guard import assert_no_model_server_running
 
 from .catalog import PRESETS
+from .handoff import review
 from .runtime import Llama, configure
 
 
@@ -26,9 +27,7 @@ def host_agent(task, workspace, preset, endpoint, key):
     ):
         raise ValueError("Unset workspace and endpoint overrides before a host session")
     options = dict(
-        **preset,
-        top_k=20,
-        retries=1,
+        **{"top_k": 20, "retries": 1, **preset},
         mode="harness",
         prompt=task,
         project="host",
@@ -51,20 +50,36 @@ def host_agent(task, workspace, preset, endpoint, key):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--preset", default="48", choices=PRESETS)
-    parser.add_argument("--workspace", type=Path, default=Path("host-work"))
+    parser = argparse.ArgumentParser(
+        prog="python3 -m paranoid_ai.host", description=__doc__
+    )
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument(
+        "--preset",
+        default="48",
+        choices=PRESETS,
+        help="Installed local model preset (default: 48)",
+    )
+    source.add_argument("--request", help="Single-use task ID from Paranoid.AI")
+    parser.add_argument(
+        "--workspace",
+        type=Path,
+        default=Path("host-work"),
+        help="Initial working folder, not a sandbox (default: host-work)",
+    )
     args = parser.parse_args()
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         parser.error("Host execution requires an interactive terminal")
     if os.geteuid() == 0:
         parser.error("Use an ordinary user account, not root")
-    root = Path(os.getenv("PARANO_DATA", "data")).resolve()
+    root = Path(os.getenv("PARANOID_DATA", "data")).resolve()
     workspace = args.workspace.resolve()
     if workspace == Path(workspace.anchor):
         parser.error("Choose a working directory, not the filesystem root")
     preset = PRESETS[args.preset]
-    print("HOST EXECUTION / NO SANDBOX")
+    if args.request:
+        file, task, preset = review(root, args.request)
+    print("Paranoid.AI | HOST EXECUTION / NO SANDBOX")
     print(
         "Commands run as you, without per-command confirmation. They can read, "
         "delete or transmit files outside the working directory and change services. "
@@ -72,11 +87,18 @@ def main():
     )
     print("Model:", preset["file"], "\nWorking directory:", repr(str(workspace)))
     print("The harness writes workflow files and logs there. One task only.")
-    task = input("Task: ").strip()
+    if args.request:
+        print("Requested task:", ascii(task))
+    else:
+        task = input("Task: ").strip()
     if not task or input("Type RUN ON HOST to grant access: ") != "RUN ON HOST":
         print("Cancelled")
         return 1
     assert_no_model_server_running()
+    if args.request:
+        # Exactly one consenting terminal may claim this request.
+        review(root, args.request)
+        file.unlink()
     key = secrets.token_urlsafe(32)
     model = Llama(root, root, local_api_key=key)
     try:
@@ -94,4 +116,7 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except (ValueError, RuntimeError, OSError, EOFError, KeyboardInterrupt) as exc:
+        raise SystemExit(f"Host task stopped: {exc or 'cancelled'}") from None

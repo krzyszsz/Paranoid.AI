@@ -1,29 +1,30 @@
-name: paranoai
+name: paranoid-ai
 services:
   app:
     build:
       context: .
       dockerfile: docker/controller.Dockerfile
     depends_on: [worker, engine]
-    ports: ["127.0.0.1:8090:8090"]
+    ports: ["127.0.0.1:${PARANOID_PORT:-8090}:8090"]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - ${PARANO_DATA:-./data}:/data:Z
+      - ${PARANOID_DATA:-./data}:/data:Z
     environment:
-      PARANO_DEVICE: ${PARANO_DEVICE:-amd}
-      PARANO_PRESET: ${PARANO_PRESET:-}
-      PARANO_INSTALL: ${PARANO_INSTALL:-}
-      PARANO_ENDPOINT: ${PARANO_ENDPOINT:-}
-      PARANO_ENGINE: ${PARANO_ENGINE:-}
-      PARANO_RENDER_NODE: ${PARANO_RENDER_NODE:-/dev/dri/renderD128}
+      PARANOID_DEVICE: ${PARANOID_DEVICE:-amd}
+      PARANOID_PRESET: ${PARANOID_PRESET:-}
+      PARANOID_INSTALL: ${PARANOID_INSTALL:-auto}
+      PARANOID_PORT: ${PARANOID_PORT:-8090}
+      PARANOID_ENDPOINT: ${PARANOID_ENDPOINT:-}
+      PARANOID_ENGINE: ${PARANOID_ENGINE:-}
+      PARANOID_RENDER_NODE: ${PARANOID_RENDER_NODE:-/dev/dri/renderD128}
     security_opt: [label=disable]
     stop_grace_period: 30s
   worker:
-    image: paranoai-worker
+    image: paranoid-ai-worker
     build: .
     scale: 0
   engine:
-    image: paranoai-engine
+    image: paranoid-ai-engine
     build:
       context: .
       dockerfile: docker/llama-cpp-vulkan.Dockerfile

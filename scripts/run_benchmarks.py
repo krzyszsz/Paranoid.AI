@@ -868,7 +868,7 @@ def run_docker_post_validation_commands(
     workspace: Path,
     commands: list[list[str] | dict[str, Any]],
     *,
-    image: str = "paranoai-worker",
+    image: str = "paranoid-ai-worker",
     timeout_seconds: int = 120,
     max_timeout_seconds: int = 21600,
     output_limit_chars: int = 8000,
@@ -975,7 +975,7 @@ def grade_task(
     *,
     repo_root: Path | None = None,
     docker_post_validation: bool = False,
-    docker_image: str = "paranoai-worker",
+    docker_image: str = "paranoid-ai-worker",
     manual_grader_profile: str | None = None,
     manual_grader_reasoning_budget_tokens: int | None = None,
     manual_grader_max_tokens: int = 8192,
@@ -1326,7 +1326,7 @@ def _main() -> int:
         seed_workspace(workspace, task)
         config_path = output_dir / f"{task['id']}.json"
         single_shot_metadata: dict[str, Any] = {}
-        docker_image = "paranoai-worker"
+        docker_image = "paranoid-ai-worker"
         if args.mode == "harness":
             cfg = benchmark_config(
                 task,

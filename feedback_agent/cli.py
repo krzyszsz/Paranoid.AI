@@ -36,7 +36,7 @@ def _compact_summary(summary: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def main() -> int:
+def main(*, report_incomplete: bool = False) -> int:
     parser = argparse.ArgumentParser(description="Run the configurable feedback-loop coding agent.")
     parser.add_argument("--config", required=True)
     parser.add_argument("--workspace", help="Override runtime.workspace from the config.")
@@ -79,6 +79,8 @@ def main() -> int:
         print(json.dumps(summary, indent=2))
     elif mode != "none":
         print(json.dumps(_compact_summary(summary), indent=2))
+    if report_incomplete and summary.get("final_status") not in {"resolved", "resolved_with_compromise"}:
+        return 3
     return 0
 
 

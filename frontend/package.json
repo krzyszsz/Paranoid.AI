@@ -2,7 +2,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild main.jsx --bundle --minify --jsx=automatic --jsx-import-source=preact --outfile=../paranoai/web/app.js",
+    "build": "esbuild main.jsx --bundle --minify --jsx=automatic --jsx-import-source=preact --outfile=../paranoid_ai/web/app.js",
     "test": "node --test *.test.js"
   },
   "dependencies": {

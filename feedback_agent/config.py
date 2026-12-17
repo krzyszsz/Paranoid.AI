@@ -203,7 +203,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "runtime": {
         "docker_isolation": True,
-        "docker_image": "paranoai-worker",
+        "docker_image": "paranoid-ai-worker",
         "docker_user": "host",
         "workspace": "workspaces/my-agentic-project",
         "plan_file": "PLAN.md",
@@ -724,7 +724,7 @@ def config_from_dict(raw_data: dict, repo_root: Path) -> AgentConfig:
         mcp_tools=ToolConfig(**data["mcp_tools"]),
         runtime=RuntimeConfig(
             docker_isolation=bool(runtime_data.get("docker_isolation", True)),
-            docker_image=str(runtime_data.get("docker_image", "paranoai-worker")),
+            docker_image=str(runtime_data.get("docker_image", "paranoid-ai-worker")),
             docker_user=str(runtime_data.get("docker_user", "host")),
             workspace=workspace,
             plan_file=str(runtime_data.get("plan_file", "PLAN.md")),

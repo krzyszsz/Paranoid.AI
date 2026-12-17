@@ -1,7 +1,7 @@
-import re
 import hashlib
+import re
+import shutil
 from pathlib import Path
-
 
 SWIFT = "Swift-Qwen4-35B-A3B-QUASAR-Q4_K_XL-00001-of-00002.gguf"
 ORIGINAL = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
@@ -73,6 +73,21 @@ def check(file):
             raise ValueError("Invalid GGUF header")
 
 
+def check_response(response):
+    if response.ok:
+        return
+    status = response.status_code
+    if status in (401, 403):
+        advice = "Check the repository name, access token and model license."
+    elif status == 404:
+        advice = "Check the repository and exact filename, including subfolders."
+    elif status == 429:
+        advice = "Rate limit reached. Wait and retry to resume."
+    else:
+        advice = "Check your connection and retry to resume."
+    raise ValueError(f"Hugging Face HTTP {status}. {advice}")
+
+
 class Catalog:
     def __init__(self, root):
         self.models = root / "models"
@@ -96,6 +111,25 @@ class Catalog:
                 continue
         return installed
 
+    def unfinished(self, installed):
+        partial = set()
+        for p in self.models.iterdir():
+            if (
+                p.suffix not in {".gguf", ".partial"}
+                or p.is_symlink()
+                or not p.is_file()
+            ):
+                continue
+            first = re.sub(r"-\d{5}-of-", "-00001-of-", p.with_suffix(".gguf").name)
+            try:
+                if first not in installed and p.with_suffix(".gguf").name in shards(
+                    first
+                ):
+                    partial.add(first)
+            except ValueError:
+                continue
+        return sorted(partial)
+
     def download(self, data, log, cancel):
         import requests
 
@@ -105,9 +139,15 @@ class Catalog:
         path = Path(data["file"])
         if path.is_absolute() or ".." in path.parts:
             raise ValueError("Invalid path")
+        if self.key.is_symlink():
+            raise ValueError("Unexpected credential link")
         if data.get("token"):
-            if self.key.is_symlink():
-                raise ValueError("Unexpected credential link")
+            if (
+                not isinstance(data["token"], str)
+                or not data["token"].strip().isascii()
+                or any(not 33 <= ord(c) <= 126 for c in data["token"].strip())
+            ):
+                raise ValueError("Invalid Hugging Face token")
             self.key.touch(mode=0o600, exist_ok=True)
             self.key.chmod(0o600)
             self.key.write_text(data["token"].strip())
@@ -121,15 +161,15 @@ class Catalog:
             headers=headers,
             timeout=30,
         )
-        metadata.raise_for_status()
+        check_response(metadata)
         info = metadata.json()
-        hashes = {
-            item["rfilename"]: item.get("lfs", {}).get("sha256")
-            for item in info["siblings"]
+        entries = {
+            item["rfilename"]: item.get("lfs") or {} for item in info["siblings"]
         }
         for part in shards(path.name):
             remote = str(path.with_name(part))
-            expected = hashes.get(remote)
+            entry = entries.get(remote, {})
+            expected = entry.get("sha256")
             if not expected:
                 raise ValueError(
                     "GGUF file or SHA-256 missing in repository: " + remote
@@ -148,29 +188,39 @@ class Catalog:
             if tmp.is_symlink():
                 raise ValueError("Unexpected download link")
             offset = tmp.stat().st_size if tmp.exists() else 0
+            size = entry.get("size")
+            if size and offset > size:
+                tmp.unlink()
+                offset = 0
+            if size and size - offset > shutil.disk_usage(self.models).free:
+                raise ValueError(
+                    f"Not enough disk space for {part}. Free space in the data directory and retry."
+                )
             url = f"https://huggingface.co/{repo}/resolve/{info['sha']}/{remote}"
-            with requests.get(
-                url,
-                headers={**headers, "Range": f"bytes={offset}-"},
-                timeout=(15, 90),
-                stream=True,
-            ) as r:
-                if not r.ok:
-                    raise ValueError(
-                        f"Hugging Face HTTP {r.status_code}. Check path and access."
-                    )
-                if r.status_code != 206:
-                    offset = 0
-                total = offset + int(r.headers.get("Content-Length", 0))
-                with tmp.open("ab" if offset else "wb") as out:
-                    for i, chunk in enumerate(r.iter_content(1024**2)):
-                        if cancel.is_set():
-                            return
-                        out.write(chunk)
-                        if i % 128 == 0:
-                            log(
-                                f"{part}: {out.tell() // 2**20} MiB / {total // 2**20} MiB"
-                            )
+            if not size or offset != size:
+                with requests.get(
+                    url,
+                    headers={**headers, "Range": f"bytes={offset}-"},
+                    timeout=(15, 90),
+                    stream=True,
+                ) as r:
+                    check_response(r)
+                    if r.status_code != 206:
+                        offset = 0
+                    total = size or offset + int(r.headers.get("Content-Length", 0))
+                    with tmp.open("ab" if offset else "wb") as out:
+                        for i, chunk in enumerate(r.iter_content(1024**2)):
+                            if cancel.is_set():
+                                return
+                            out.write(chunk)
+                            if i % 128 == 0:
+                                log(
+                                    f"{part}: {out.tell() // 2**20} MiB / {total // 2**20} MiB"
+                                )
+            if cancel.is_set():
+                return
+            if size and tmp.stat().st_size < size:
+                raise ValueError("Incomplete download. Retry to resume.")
             log("Verifying " + part)
             with tmp.open("rb") as f:
                 if hashlib.file_digest(f, "sha256").hexdigest() != expected:

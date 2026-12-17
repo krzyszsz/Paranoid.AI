@@ -18,36 +18,60 @@ def direct(config):
     body["messages"] = [{"role": "user", "content": config["project_design"]["prompt"]}]
     if model["send_reasoning_budget"]:
         body["reasoning_budget"] = model["reasoning_budget_tokens"]
-    response = requests.post(
-        model["base_url"] + "/chat/completions", json=body, timeout=(15, 21600)
-    )
-    response.raise_for_status()
-    result = response.json()
-    choice = result["choices"][0]
-    message = choice["message"]
+    try:
+        response = requests.post(
+            model["base_url"] + "/chat/completions", json=body, timeout=(15, 21600)
+        )
+        response.raise_for_status()
+        result = response.json()
+        choice = result["choices"][0]
+        message = choice["message"]
+        if not isinstance(message, dict):
+            raise ValueError
+    except requests.HTTPError as exc:
+        raise ValueError(
+            f"Model returned HTTP {exc.response.status_code}. Check the endpoint and context size."
+        ) from None
+    except (ValueError, KeyError, IndexError, TypeError):
+        raise ValueError(
+            "Unexpected model response. Check chat completion support."
+        ) from None
+    except requests.RequestException:
+        raise ValueError(
+            "Cannot reach inference. Check the engine, network and available memory."
+        ) from None
     if message.get("reasoning_content"):
         print("===== Reasoning =====")
         print(message["reasoning_content"])
     print("===== Assistant =====")
     print(message.get("content") or "")
-    timing = result.get("timings", {})
+    timing = result.get("timings") or {}
     print("===== Usage =====")
     print(json.dumps(result.get("usage", {})))
     if timing.get("predicted_per_second"):
         print(f"{timing['predicted_per_second']:.1f} tokens/s")
     if choice.get("finish_reason") == "length":
-        raise ValueError("Generation reached the output limit")
+        raise ValueError(
+            "Generation reached the output limit. Reduce thinking tokens or increase context."
+        )
+    if not isinstance(message.get("content"), str) or not message["content"].strip():
+        raise ValueError(
+            "The model returned no answer. Check its thinking budget or choose another model."
+        )
 
 
 if __name__ == "__main__":
     job = json.load(sys.stdin)
     config = job["config"]
     if job["mode"] == "direct":
-        direct(config)
+        try:
+            direct(config)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
     else:
         path = Path("/tmp/task.json")
         path.write_text(json.dumps(config))
         sys.argv = ["worker", "--config", str(path)]
         if not job["internet"]:
             sys.argv.append("--offline")
-        raise SystemExit(main())
+        raise SystemExit(main(report_incomplete=True))

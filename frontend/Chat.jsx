@@ -73,10 +73,12 @@ export function Chat({
   open,
   act,
   error,
+  connection,
+  prompt,
+  write,
   manage,
 }) {
-  const [prompt, write] = useState(""),
-    [mode, setMode] = useState("direct");
+  const [mode, setMode] = useState("direct");
   const [uploading, setUploading] = useState(false);
   const text = session.text;
   const stats = useMemo(() => text.match(/[\d.]+ tokens\/s/g)?.at(-1), [text]);
@@ -166,7 +168,15 @@ export function Chat({
             e.target.value = "";
             if (file.size > 32 * 1024 ** 2)
               throw Error("Conversation exceeds 32 MiB");
-            await start("import", JSON.parse(await file.text()));
+            let data;
+            try {
+              data = JSON.parse(await file.text());
+            } catch {
+              throw Error(
+                "Choose a JSON conversation exported by Paranoid.AI.",
+              );
+            }
+            await start("import", data);
           })}
         />
       </nav>
@@ -179,7 +189,7 @@ export function Chat({
       )}
       <footer>
         <div id="error" role="alert">
-          {error}
+          {connection || error || info.error || info.warning}
         </div>
         <div class="composer">
           <textarea
@@ -267,7 +277,12 @@ export function Chat({
         </div>
         <div id="meta">
           <span id="modelLabel">
-            {modelName(options.file)}
+            {permissions.external ? "External engine" : modelName(options.file)}
+            {!permissions.external &&
+            !info.models.includes(options.file) &&
+            info.status !== "Downloading"
+              ? " · Not installed"
+              : ""}
             {options.mtp && !permissions.external ? " · MTP" : ""}
           </span>
           <span id="stats">

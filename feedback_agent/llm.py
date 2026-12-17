@@ -326,7 +326,7 @@ class OpenAICompatClient:
             usage = body.get("usage")
             if isinstance(usage, dict):
                 self.last_response_usage = dict(usage)
-                if os.environ.get("PARANO_STATS") == "1":
+                if os.environ.get("PARANOID_STATS") == "1":
                     speed = (body.get("timings") or {}).get("predicted_per_second")
                     rate = f", {speed:.1f} tokens/s" if isinstance(speed, (float, int)) else ""
                     print(f"[usage] {usage.get('prompt_tokens', '?')} input, "

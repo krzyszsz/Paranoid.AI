@@ -3,11 +3,18 @@ export class LocalApi {
     this.key = key;
   }
   async request(route, data) {
-    const response = await fetch("/" + route, {
-      headers: { "X-Session": this.key },
-      method: data ? "POST" : "GET",
-      body: data instanceof File ? data : JSON.stringify(data),
-    });
+    let response;
+    try {
+      response = await fetch("/" + route, {
+        headers: { "X-Session": this.key },
+        method: data ? "POST" : "GET",
+        body: data instanceof File ? data : JSON.stringify(data),
+      });
+    } catch {
+      throw Error(
+        "Cannot reach Paranoid.AI. Check Docker Compose. Reconnecting automatically.",
+      );
+    }
     const result = await response.json();
     if (!response.ok) throw Error(result.error || response.status);
     return result;
@@ -49,7 +56,7 @@ export function transcript(text) {
   const parts = text.split(/(^===== .*? =====$)/gm);
   const turns = [];
   if (parts[0].trim())
-    turns.push({ title: "Activity", body: parts[0], fold: true });
+    turns.push({ title: "Activity", body: parts[0], fold: false });
   for (let i = 1; i < parts.length; i += 2) {
     const title = parts[i].slice(6, -6),
       body = parts[i + 1].trim();

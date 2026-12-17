@@ -2,7 +2,7 @@
 /data/*
 !/data/.gitkeep
 /frontend/node_modules/
-/paranoai/web/app.js
+/paranoid_ai/web/app.js
 /host-work/
 workspaces/
 runs/

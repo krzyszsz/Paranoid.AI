@@ -324,10 +324,52 @@ h2 {
   text-align: center;
   border-radius: 6px;
 }
-#error,
+[role="alert"],
 #notice {
-  color: #dc5555;
+  color: var(--think);
   overflow-wrap: anywhere;
+}
+[role="alert"]:not(:empty) {
+  color: var(--sub);
+  font-size: 13px;
+  border-left: 3px solid #ed665d;
+  padding: 4px 10px;
+  margin: 8px;
+  max-height: 15dvh;
+  overflow: auto;
+}
+#hostTask {
+  background: var(--side);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 10px;
+}
+#hostTask:focus {
+  border-color: var(--accent);
+}
+.hostModel {
+  overflow-wrap: anywhere;
+  color: var(--sub);
+}
+#copyCommand {
+  margin-top: 12px;
+  color: var(--accent);
+}
+#file,
+#preset {
+  text-overflow: ellipsis;
+}
+.ack {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.field {
+  margin-top: 12px;
+}
+.field label {
+  display: inline;
+  margin-right: 6px;
 }
 #settings {
   display: none;
@@ -442,6 +484,7 @@ dialog::backdrop {
   color: #ed665d;
   font-weight: 700;
 }
+#status[data-status="Offline"]:before,
 #status[data-status="Error"]:before {
   background: #ed665d;
 }

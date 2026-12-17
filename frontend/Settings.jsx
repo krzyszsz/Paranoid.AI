@@ -1,4 +1,4 @@
-import { useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import {
   FolderOpen,
   Folder,
@@ -16,17 +16,48 @@ import {
 import { modelName, chooseModel, profile } from "./session.js";
 
 const fields = {
-  context: ["Context tokens", "Input and output combined.", 8192, 262144],
-  temperature: ["Temperature", "Lower values reduce variation.", 0, 2, 0.01],
-  budget: ["Thinking tokens", "Zero for non-reasoning models.", 0],
-  critical: [
-    "Critical thinking tokens",
-    "Zero uses up to four times the normal budget, within the output limit.",
+  context: [
+    "Context tokens",
+    "Space for your prompt, conversation and answer, measured in pieces of text called tokens. Larger windows use more memory.",
+    8192,
+    262144,
+  ],
+  temperature: [
+    "Temperature",
+    "Lower values make answers more predictable. Higher values encourage different ideas.",
+    0,
+    2,
+    0.01,
+  ],
+  budget: [
+    "Thinking tokens",
+    "How much reasoning to request before the answer. More can take longer. Zero sends no thinking limit, suitable for non-reasoning models.",
     0,
   ],
-  top_k: ["Top K", "Candidate tokens per step.", 0, 500],
-  top_p: ["Top P", "Cumulative probability threshold.", 0.01, 1, 0.01],
-  batch: ["Microbatch", "Tokens per prompt evaluation step.", 32, 2048],
+  critical: [
+    "Critical thinking tokens",
+    "Extra thinking for difficult Harness reviews and repairs. Zero automatically uses up to four times the normal budget, within the output limit.",
+    0,
+  ],
+  top_k: [
+    "Top K",
+    "Keep only this many likely choices for each next piece of text. Zero removes this filter.",
+    0,
+    500,
+  ],
+  top_p: [
+    "Top P",
+    "How much of the probability range to keep. Lower values leave fewer unlikely choices. One removes this filter.",
+    0.01,
+    1,
+    0.01,
+  ],
+  batch: [
+    "Microbatch",
+    "How much input to process at once. Reduce this if loading a long prompt runs out of memory.",
+    32,
+    2048,
+  ],
   layers: [
     "GPU layers",
     "999 offloads all eligible layers. Reduce to move work to the CPU.",
@@ -35,7 +66,7 @@ const fields = {
   ],
   cache: [
     "Prompt cache (MiB)",
-    "RAM for returning to previous prompts.",
+    "Memory for reusing earlier input. This can speed up reviews. Zero disables this extra cache.",
     0,
     8192,
   ],
@@ -110,24 +141,101 @@ function Close() {
     </form>
   );
 }
-export function Host() {
+export function Host({ api, options, info, prompt, close }) {
+  const dialog = useRef(null);
+  const [task, setTask] = useState(prompt);
+  const [enabled, enable] = useState(false);
+  const [command, setCommand] = useState("");
+  const [error, report] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [copied, copy] = useState(false);
+  useEffect(() => dialog.current.showModal(), []);
+  const installed = info.models.includes(options.file);
+  async function prepare() {
+    report("");
+    setBusy(true);
+    try {
+      const { id } = await api.request("host-request", {
+        prompt: task,
+        settings: options,
+      });
+      if (!/^[0-9a-f]{64}$/.test(id)) throw Error("Invalid request ID");
+      setCommand("python3 -m paranoid_ai.host --request " + id);
+    } catch (err) {
+      report(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
-    <dialog id="review">
+    <dialog id="review" ref={dialog} onClose={close}>
       <Close />
       <h2>Host execution</h2>
       <p class="danger">
         No sandbox. Commands run as your user, without asking again.
       </p>
       <p>
-        One task can read, delete or send files anywhere your account can reach
-        and modify services. Model review cannot prevent every mistake. Avoid
-        untrusted prompts, projects and unrestricted models.
+        Harness can change services, delete files or send secrets online.
+        Browser permissions do not apply. Only use trusted models, tasks and
+        projects.
       </p>
-      <p>
-        Start a separate session from the checkout. Enter the task and confirm
-        in your terminal. Browser permissions do not apply.
-      </p>
-      <code id="reviewCommand">python3 -m paranoai.host</code>
+      <p class="hostModel">Local model: {modelName(options.file)}</p>
+      {!installed ? (
+        <p>Install this model in Manage models first.</p>
+      ) : command ? (
+        <>
+          <p>
+            Run from the checkout in a Linux terminal within 10 minutes. Check
+            the task and folder before confirming. The command works once.
+          </p>
+          <code id="reviewCommand">{command}</code>
+          <button
+            id="copyCommand"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(command);
+                copy(true);
+              } catch {
+                report("Select the command above and copy it manually.");
+              }
+            }}
+          >
+            <Copy />
+            {copied ? "Copied" : "Copy command"}
+          </button>
+        </>
+      ) : (
+        <>
+          <label for="hostTask">
+            One task in host-work (Linux, Python 3.11+)
+          </label>
+          <textarea
+            id="hostTask"
+            rows="4"
+            value={task}
+            onInput={(e) => setTask(e.target.value)}
+          />
+          <label class="ack">
+            <input
+              id="hostConsent"
+              type="checkbox"
+              checked={enabled}
+              onChange={(e) => enable(e.target.checked)}
+            />{" "}
+            Allow host access for this task after terminal confirmation
+          </label>
+          <button
+            id="prepareHost"
+            class="primary"
+            disabled={!enabled || !task.trim() || busy}
+            onClick={prepare}
+          >
+            <Terminal />
+            Prepare terminal command
+          </button>
+        </>
+      )}
+      <div role="alert">{error}</div>
     </dialog>
   );
 }
@@ -146,6 +254,7 @@ export function Sidebar({
   act,
   visible,
   manage,
+  openHost,
 }) {
   const profiles = { ...info.presets, ...info.custom };
   const set = (name, value) => setOptions((old) => ({ ...old, [name]: value }));
@@ -155,7 +264,9 @@ export function Sidebar({
   };
   const location = info.host + "/projects/" + project;
   const [copied, copy] = useState(false);
-  const files = [...new Set([options.file, ...info.models])];
+  const files = [
+    ...new Set([options.file, ...info.models, ...info.unfinished]),
+  ];
   const permission = (key) => (value) =>
     setPermissions((old) => ({ ...old, [key]: value }));
   const save = act(async () => {
@@ -172,8 +283,9 @@ export function Sidebar({
         <FolderOpen />
         Workspace
       </h3>
-      <label>
-        Project
+      <div class="field">
+        <label for="project">Project</label>
+        <Help text="The folder inside data/projects that Harness may edit. Use a short name with letters, numbers, dots, dashes or underscores. New folders are created on first use." />
         <input
           id="project"
           list="projects"
@@ -181,7 +293,7 @@ export function Sidebar({
           maxlength="80"
           onInput={(e) => setProject(e.target.value)}
         />
-      </label>
+      </div>
       <datalist id="projects">
         {info.projects.map((k) => (
           <option key={k} value={k} />
@@ -204,8 +316,9 @@ export function Sidebar({
         <Cpu />
         Inference
       </h3>
-      <label>
-        Preset
+      <div class="field">
+        <label for="preset">Preset</label>
+        <Help text="Choose the memory you can spare for the model, leaving room for other apps. This sets a suggested model and its defaults. Use Manage models to install it." />
         <select
           id="preset"
           value={preset}
@@ -226,9 +339,10 @@ export function Sidebar({
             </option>
           ))}
         </select>
-      </label>
-      <label>
-        Model
+      </div>
+      <div class="field">
+        <label for="file">Model</label>
+        <Help text="Choose an installed GGUF model. Switching models loads matching defaults when available. Save any custom settings first." />
         <select
           id="file"
           title={options.file}
@@ -239,12 +353,15 @@ export function Sidebar({
         >
           {files.map((k) => (
             <option key={k} value={k}>
-              {modelName(k) +
-                (info.models.includes(k) ? "" : " (not installed)")}
+              {(info.models.includes(k)
+                ? ""
+                : info.unfinished.includes(k)
+                  ? "Incomplete: "
+                  : "Not installed: ") + modelName(k)}
             </option>
           ))}
         </select>
-      </label>
+      </div>
       <button id="manage" onClick={manage}>
         <PackageOpen />
         Manage models
@@ -293,7 +410,7 @@ export function Sidebar({
           checked={options.mtp}
           onChange={(v) => set("mtp", v)}
           label="Native MTP"
-          help="Speculative decoding requires a compatible model and engine."
+          help="Multi-token prediction can speed up replies by drafting several tokens at once. Turn it off unless both model and engine support it."
         />
         {info.external && (
           <Toggle
@@ -309,10 +426,7 @@ export function Sidebar({
           Save preset
         </button>
       </details>
-      <button
-        id="hostReview"
-        onClick={() => document.querySelector("#review").showModal()}
-      >
+      <button id="hostReview" onClick={openHost}>
         <Terminal />
         Host execution
       </button>
@@ -321,12 +435,14 @@ export function Sidebar({
 }
 export function Library({
   api,
+  info,
   options,
   refresh,
   selectFile,
   start,
   installed,
 }) {
+  const unfinished = info.unfinished.includes(options.file);
   const [notice, report] = useState("");
   const [busy, setBusy] = useState(false);
   const guarded = (fn) => async (e) => {
@@ -373,6 +489,7 @@ export function Library({
       >
         <label>
           Hugging Face repository
+          <Help text="The owner and repository name on huggingface.co, for example Qwen/Qwen2.5-Coder-3B-Instruct-GGUF. The preset fills this in for you." />
           <input
             required
             id="repo"
@@ -382,6 +499,7 @@ export function Library({
         </label>
         <label>
           File in repository
+          <Help text="Use the exact GGUF filename with any subfolder. For a split model, enter the first file; the rest download automatically." />
           <input
             required
             id="remote"
@@ -391,11 +509,12 @@ export function Library({
         </label>
         <label>
           Access token (optional, saved locally)
+          <Help text="Public models normally need no token. For restricted models use a Hugging Face read token. It is stored in data/.huggingface. Leave blank to reuse it." />
           <input type="password" name="token" id="token" autocomplete="off" />
         </label>
         <button class="primary" id="download" disabled={busy}>
           <Download />
-          Download
+          {unfinished ? "Resume download" : "Download"}
         </button>
       </form>
       <label id="drop" onDragOver={(e) => e.preventDefault()} onDrop={upload}>
@@ -411,7 +530,7 @@ export function Library({
       </label>
       <button
         id="remove"
-        disabled={busy || !installed}
+        disabled={busy || (!installed && !unfinished)}
         onClick={guarded(async () => {
           if (!confirm("Remove all shards of " + options.file + "?")) return;
           await api.request("remove", { file: options.file });
@@ -420,7 +539,7 @@ export function Library({
         })}
       >
         <Trash2 />
-        Remove selected model
+        {unfinished ? "Remove incomplete files" : "Remove selected model"}
       </button>
       <p id="notice" role="status">
         {notice}

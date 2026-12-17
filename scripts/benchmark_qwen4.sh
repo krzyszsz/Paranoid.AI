@@ -7,11 +7,11 @@ case "$MODEL_PROFILE" in
   gemma4-26b-qat-xl|gemma4-31b-qat-mtp|qwen3.8-27b|huihui-qwen3.8-27b-abliterated) ;;
   *) echo "Unsupported suite profile" >&2; exit 2 ;;
 esac
-export AGENT_IMAGE="${AGENT_IMAGE:-paranoai-worker}"
+export AGENT_IMAGE="${AGENT_IMAGE:-paranoid-ai-worker}"
 export BENCHMARK_PRIVATE_NETWORK=agentic-q4-egress
 export DOCKER_NETWORK="$BENCHMARK_PRIVATE_NETWORK"
 eval "$(python3 -m feedback_agent.model_profiles env "$MODEL_PROFILE")"
-image="${SERVER_IMAGE:-paranoai-engine}"
+image="${SERVER_IMAGE:-paranoid-ai-engine}"
 cache_mib=1024
 ubatch=256
 spec_args=""
@@ -50,7 +50,7 @@ docker image inspect "$AGENT_IMAGE" >/dev/null
 test -s "$MODEL_PATH"
 test -s "${MODEL_PATH/00001-of/00002-of}"
 # Atomically claim the same Docker name as interactive and host sessions.
-server=$(docker run --name paranoai-inference --network-alias "$CONTAINER" -d --network "$DOCKER_NETWORK" \
+server=$(docker run --name paranoid-ai-inference --network-alias "$CONTAINER" -d --network "$DOCKER_NETWORK" \
   --label agentic-feedback.model-server=1 --label "agentic-feedback.model-profile=$MODEL_PROFILE" \
   --memory="$MEM_LIMIT" --memory-swap="$MEM_LIMIT" --pids-limit=512 \
   --user="$(id -u):$(id -g)" --cap-drop=ALL --security-opt=no-new-privileges --security-opt label=disable \

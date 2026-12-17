@@ -4,15 +4,15 @@ from unittest.mock import Mock
 
 import pytest
 
-from paranoai import host
-from paranoai.catalog import PRESETS
-from paranoai.runtime import Llama
+from feedback_agent import model_server_guard
 from feedback_agent.config import DEFAULT_CONFIG
 from feedback_agent.model_profiles import MODEL_PROFILES
-from feedback_agent import model_server_guard
-from scripts.judge_matrix import JUDGE, submissions
-from scripts import run_benchmarks as bench
+from paranoid_ai import host
+from paranoid_ai.catalog import PRESETS
+from paranoid_ai.runtime import Llama
 from scripts import judge_matrix
+from scripts import run_benchmarks as bench
+from scripts.judge_matrix import JUDGE, submissions
 
 
 def test_matrix_requires_a_running_model_server(monkeypatch):
@@ -66,6 +66,64 @@ def test_host_rejects_casual_confirmation(monkeypatch, terminal):
     terminal.assert_not_called()
 
 
+def test_browser_handoff_is_scoped_to_one_terminal_task(
+    terminal, tmp_path, monkeypatch
+):
+    from paranoid_ai.handoff import prepare, review
+
+    monkeypatch.setenv("PARANOID_DATA", str(tmp_path))
+    settings = dict(
+        PRESETS["48"],
+        budget=2048,
+        top_k=7,
+        endpoint="untrusted",
+        workspace="/",
+        token="private",
+    )
+    prompt = "Inspect the local workspace\nCheck the changes."
+    request = prepare(tmp_path, prompt, settings)
+    path, task, selected = review(tmp_path, request)
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert task == prompt
+    assert not {"endpoint", "token", "workspace"}.intersection(selected)
+    assert selected["budget"] == 2048 and selected["top_k"] == 7
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["host", "--request", request, "--workspace", str(tmp_path / "local")],
+    )
+    monkeypatch.setattr("builtins.input", lambda _: "no")
+    assert host.main() == 1
+    terminal.assert_not_called()
+    monkeypatch.setattr("builtins.input", lambda _: "RUN ON HOST")
+    agent = Mock()
+    agent.return_value.run.return_value = {"final_status": "resolved"}
+    monkeypatch.setattr(host, "host_agent", agent)
+    assert host.main() == 0
+    assert agent.call_args.args[:3] == (prompt, tmp_path / "local", selected)
+    terminal.return_value.close.assert_called_once()
+    with pytest.raises(ValueError, match="already used"):
+        host.main()
+    agent.assert_called_once()
+
+
+def test_host_rejects_tampered_or_expired_tasks(tmp_path, monkeypatch):
+    from paranoid_ai import handoff
+
+    request = handoff.prepare(tmp_path, "Example", PRESETS["8"])
+    path, *_ = handoff.review(tmp_path, request)
+    path.write_text("{}")
+    with pytest.raises(ValueError, match="changed"):
+        handoff.review(tmp_path, request)
+    request = handoff.prepare(tmp_path, "Example", PRESETS["8"])
+    now = handoff.time.time()
+    monkeypatch.setattr(handoff.time, "time", lambda: now + 601)
+    with pytest.raises(ValueError, match="expired"):
+        handoff.review(tmp_path, request)
+    with pytest.raises(ValueError, match="Invalid"):
+        handoff.review(tmp_path, "../task")
+
+
 def test_host_unloads_even_if_workflow_fails(monkeypatch, terminal):
     prompts = iter(["Inspect this file", "RUN ON HOST"])
     monkeypatch.setattr("builtins.input", lambda _: next(prompts))
@@ -79,7 +137,7 @@ def test_host_unloads_even_if_workflow_fails(monkeypatch, terminal):
 
 
 def test_host_is_not_a_web_mode():
-    from paranoai.runtime import configure
+    from paranoid_ai.runtime import configure
 
     with pytest.raises(ValueError, match="Unknown mode"):
         configure({**PRESETS["48"], "prompt": "test", "mode": "host"}, "local")
@@ -116,11 +174,12 @@ def test_host_rejects_redirected_state(tmp_path, filename):
 def test_container_limits_and_no_browser_publication(monkeypatch, tmp_path, key):
     preset = PRESETS[key]
     seen = Mock(return_value="id")
-    monkeypatch.setattr("paranoai.runtime.docker", seen)
-    monkeypatch.setattr("paranoai.runtime.check", Mock())
+    monkeypatch.setattr("paranoid_ai.runtime.docker", seen)
+    monkeypatch.setattr("paranoid_ai.runtime.check", Mock())
     engine = Llama(tmp_path, tmp_path)
     engine.start({**preset, "local_api_key": "ignored"}, print, Mock())
-    args = seen.call_args.args
+    args = seen.call_args_list[0].args
+    assert args[0] == "create" and seen.call_args.args == ("start", "id")
     assert (
         float(args[args.index("--min-p") + 1])
         == DEFAULT_CONFIG["implementation_model"]["min_p"]

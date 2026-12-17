@@ -298,7 +298,7 @@ def write_config(
         "mcp_tools": {"terminal": True, "web_scraping": False, "web_interaction": True},
         "runtime": {
             "docker_isolation": False,
-            "docker_image": "paranoai-worker",
+            "docker_image": "paranoid-ai-worker",
             "workspace": str(workspace),
             "command_timeout_seconds": 30,
             "max_command_timeout_seconds": 300,
@@ -833,7 +833,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                     },
                     repo_root=root,
                     docker_post_validation=True,
-                    docker_image="paranoai-worker",
+                    docker_image="paranoid-ai-worker",
                 )
             finally:
                 run_benchmarks.run_bounded_process = original  # type: ignore[assignment]
@@ -846,7 +846,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assertIn(f"{workspace}:/workspace/project", docker_command)
             self.assertIn("--entrypoint", docker_command)
             self.assertIn("/usr/bin/env", docker_command)
-            self.assertEqual(docker_command[-3:], ["paranoai-worker", "python", "validate_site.py"])
+            self.assertEqual(docker_command[-3:], ["paranoid-ai-worker", "python", "validate_site.py"])
 
     @patch.dict("os.environ", BENCHMARK_PRIVATE_NETWORK="test-net")
     def test_benchmark_docker_post_validation_can_run_as_root(self) -> None:
@@ -885,7 +885,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                     },
                     repo_root=root,
                     docker_post_validation=True,
-                    docker_image="paranoai-worker",
+                    docker_image="paranoid-ai-worker",
                 )
             finally:
                 run_benchmarks.run_bounded_process = original  # type: ignore[assignment]
@@ -1041,7 +1041,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             "agentic-gemma4-31b-mtp-server\tagentic-feedback-llama-vulkan:local"
             "\t1\tgemma4-31b-qat-mtp\n"
             "agentic-qwen36-server\tllama.cpp:server-vulkan\t\t\n"
-            "agentic-bench-task-123\tparanoai-worker\t\t\n"
+            "agentic-bench-task-123\tparanoid-ai-worker\t\t\n"
         )
         with patch.object(
             model_server_guard.subprocess,
@@ -5435,8 +5435,8 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assertIn("harness owns", results[1]["stderr"])
 
     def test_host_session_executes_verified_mock_command_outside_working_directory(self) -> None:
-        from paranoai.host import host_agent
-        from paranoai.catalog import PRESETS
+        from paranoid_ai.host import host_agent
+        from paranoid_ai.catalog import PRESETS
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
