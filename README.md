@@ -18,26 +18,34 @@ Request → Analyse → Plan → Work → Review the evidence → Report
 
 ## Quick start
 
-**Linux with AMD graphics** · Docker Engine with BuildKit and Compose ·
-[NVIDIA, WSL2 or CPU](docs/setup.md#hardware)
+**Linux** · Docker Engine with BuildKit and Compose · [WSL2 or CPU](docs/setup.md#hardware)
 
-The default model needs about **35 GB of disk and 40–50 GiB of available memory**.
-To choose a smaller model before downloading, put `PARANOID_INSTALL=none`
-immediately before `docker compose`.
+Run one command where you want to create the `Paranoid.AI` folder.
 
-Run this where you want to create the `Paranoid.AI` folder:
+**AMD (Vulkan)** · The default model needs **35 GB of disk and 40–50 GiB of available memory**.
 
 ```bash
-docker build -o Paranoid.AI -f docker/install.Dockerfile https://github.com/krzyszsz/Paranoid.AI.git#2ac5d8b04143d179ca3fb37e255a912c482114cf && cd Paranoid.AI && docker compose up --build
+docker build -o Paranoid.AI -f docker/install.Dockerfile https://github.com/krzyszsz/Paranoid.AI.git#a555a482cffe22b41fc820f91224e8ad0b7ec794 && cd Paranoid.AI && docker compose up --build
 ```
 
-Already cloned the repo? Run `docker compose up --build` instead.
+**NVIDIA (CUDA)** · Requires the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
+Starts with Qwen3.5 9B, tested on a 16 GB RTX 4060 Ti.
 
-Models, projects and chat history live in `./data` beside `compose.yaml`;
-to mount another directory, run `PARANOID_DATA=/path/to/data docker compose up --build`.
+```bash
+docker build -o Paranoid.AI -f docker/install.Dockerfile https://github.com/krzyszsz/Paranoid.AI.git#a555a482cffe22b41fc820f91224e8ad0b7ec794 && cd Paranoid.AI && docker compose -f compose.yaml -f compose.nvidia.yaml up --build
+```
 
-Open the **private localhost link** printed in the terminal. Once the model
-downloads, try this in the default `sandbox` project:
+Already cloned the repo? Run just the `docker compose` part for your GPU.
+To choose a model before downloading, put `PARANOID_INSTALL=none` immediately before it.
+
+Models, projects and chat history live in `./data` beside `compose.yaml`.
+To use another directory, prefix your Compose command with `PARANOID_DATA=/path/to/data`.
+
+Open the **private localhost link** printed in the terminal. If Docker runs on
+another machine, run `ssh -N -L 8090:127.0.0.1:8090 user@server` locally and
+open the same link. [Remote access and LAN sharing](docs/setup.md#network-access)
+
+Once the model downloads, try this in the default `sandbox` project:
 
 > Write a Python tool that finds duplicate files by content. Test it with
 > two identical files with different names and two different files with the
