@@ -1,8 +1,8 @@
 # Paranoid.AI
 
-[![From Docker Compose to a reviewed result in Paranoid.AI](docs/preview.gif)](https://cdn.jsdelivr.net/gh/krzyszsz/agenticFeedbackCoding@e1860e381f8e/docs/demo.mp4)
+[![From Docker Compose to a reviewed result in Paranoid.AI](docs/preview.gif)](https://cdn.jsdelivr.net/gh/krzyszsz/Paranoid.AI@3f970b5607dc90a7d007e9c2073946e6c8b70206/docs/demo.mp4)
 
-**[Watch with sound · 30 seconds](https://cdn.jsdelivr.net/gh/krzyszsz/agenticFeedbackCoding@e1860e381f8e/docs/demo.mp4)** · [Download MP4](https://raw.githubusercontent.com/krzyszsz/agenticFeedbackCoding/e1860e381f8e1113a72e0766e6cc7f850e3ab062/docs/demo.mp4)
+**[Watch with sound · 30 seconds](https://cdn.jsdelivr.net/gh/krzyszsz/Paranoid.AI@3f970b5607dc90a7d007e9c2073946e6c8b70206/docs/demo.mp4)** · [Download MP4](https://raw.githubusercontent.com/krzyszsz/Paranoid.AI/3f970b5607dc90a7d007e9c2073946e6c8b70206/docs/demo.mp4)
 
 **A local coding agent that checks its own work.**
 
@@ -28,7 +28,7 @@ immediately before `docker compose`.
 Run this where you want to create the `Paranoid.AI` folder:
 
 ```bash
-docker build -o Paranoid.AI -f docker/install.Dockerfile https://github.com/krzyszsz/agenticFeedbackCoding.git#06de4a7725ba847101d39410c7604b9d580e8046 && cd Paranoid.AI && docker compose up --build
+docker build -o Paranoid.AI -f docker/install.Dockerfile https://github.com/krzyszsz/Paranoid.AI.git#3f970b5607dc90a7d007e9c2073946e6c8b70206 && cd Paranoid.AI && docker compose up --build
 ```
 
 Already cloned the repo? Run `docker compose up --build` instead.
