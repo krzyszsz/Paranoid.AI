@@ -343,6 +343,19 @@ h2 {
 .hubAccess svg {
   width: 14px;
 }
+#forgetToken {
+  font-size: 13px;
+  color: var(--sub);
+  padding: 6px 0;
+}
+#webAccess {
+  color: var(--sub);
+  font-size: 12px;
+}
+#retryDownload,
+#retryReason a {
+  color: var(--accent);
+}
 #models .help {
   margin-left: 6px;
 }

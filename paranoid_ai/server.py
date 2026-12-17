@@ -1,3 +1,4 @@
+import codecs
 import errno
 import json
 import os
@@ -11,7 +12,7 @@ from urllib.parse import parse_qs, urlparse
 
 from .catalog import PRESETS, Catalog, check, name, shards
 from .handoff import prepare
-from .hub_token import TokenRequired
+from .hub_token import HubAccessError
 from .runtime import Runtime, model_settings
 
 
@@ -46,7 +47,7 @@ class Controller:
         self.status = "Ready"
         self.error = ""
         self.default = os.getenv("PARANOID_PRESET") or "48"
-        self.startup_download = False
+        self.download_issue = None
 
     def setup(self, install):
         installed = self.catalog.installed()
@@ -62,9 +63,6 @@ class Controller:
             return
         preset = PRESETS[self.default]
         if preset["file"] not in installed:
-            self.startup_download = True
-            if not self.catalog.token.saved():
-                return
             self.start(
                 "download",
                 {
@@ -104,16 +102,13 @@ class Controller:
                 return first or file.stem
 
         installed = self.catalog.installed()
-        saved_token = self.catalog.token.saved()
         return dict(
             models=installed,
-            token_saved=saved_token,
-            prompt_for_token=(
-                self.startup_download
-                and not saved_token
-                and not self.active
-                and PRESETS[self.default]["file"] not in installed
-            ),
+            token_saved=self.catalog.token.saved(),
+            token_present=self.catalog.token.path.exists()
+            or self.catalog.token.path.is_symlink(),
+            download_issue=self.download_issue,
+            network_access=os.getenv("PARANOID_BIND") == "0.0.0.0",
             unfinished=self.catalog.unfinished(installed),
             presets=PRESETS,
             custom=saved,
@@ -136,6 +131,7 @@ class Controller:
             ident = time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3)
             (self.history / (ident + ".log")).touch(exist_ok=False)
             self.active = ident
+            self.download_issue = None
             self.error = ""
             self.status = "Running" if kind == "run" else "Downloading"
             self.cancel.clear()
@@ -150,6 +146,7 @@ class Controller:
 
     def execute(self, kind, data, ident):
         status, error = "Error", ""
+        access_hint = ""
         try:
             with (self.history / (ident + ".log")).open("a", buffering=1) as f:
 
@@ -165,7 +162,8 @@ class Controller:
                         self.catalog.download(data, log, self.cancel)
                     status = "Finished"
                 except Exception as exc:
-                    if isinstance(exc, TokenRequired):
+                    if isinstance(exc, HubAccessError):
+                        access_hint = exc.hint
                         print(str(exc), flush=True)
                     if isinstance(exc, OSError) and exc.errno:
                         error = storage_error(exc)
@@ -186,6 +184,16 @@ class Controller:
             status, error = "Error", storage_error(exc)
         finally:
             with self.lock:
+                if kind == "download" and status in ("Error", "Stopped"):
+                    self.download_issue = dict(
+                        id=ident,
+                        repo=data.get("repo", ""),
+                        file=data.get("file", ""),
+                        access=bool(access_hint) and status == "Error",
+                        message=(access_hint or error)
+                        if status == "Error"
+                        else "Download stopped. Retry to resume.",
+                    )
                 self.status, self.error, self.active = status, error, ""
 
     def action(self, kind, data):
@@ -203,16 +211,20 @@ class Controller:
             return {"id": prepare(self.root, data["prompt"], settings)}
         if kind in ("run", "download"):
             if kind == "run":
-                if (
-                    not data.get("external")
-                    and data.get("file")
-                    and data["file"] not in self.catalog.installed()
-                ):
-                    self.catalog.token.require()
                 self.runtime.validate(data)
             else:
-                self.catalog.token.require(data.get("token"))
+                if not isinstance(data.get("repo"), str) or not isinstance(
+                    data.get("file"), str
+                ):
+                    raise ValueError("Enter a repository and GGUF file.")
+                self.catalog.token.read(data.get("token"))
             return self.start(kind, data)
+        if kind == "forget-token":
+            with self.lock:
+                if self.active:
+                    raise ValueError("Wait until the current task finishes")
+                self.catalog.token.path.unlink(missing_ok=True)
+            return {}
         if kind == "stop":
             with self.lock:
                 if self.active:
@@ -240,8 +252,13 @@ class Controller:
                 pending.write_text(json.dumps(saved))
                 pending.replace(self.presets)
         elif kind == "import":
-            if data.get("version") != 1 or not isinstance(data.get("text"), str):
-                raise ValueError("Invalid conversation file")
+            if (
+                type(data.get("version")) is not int
+                or data["version"] != 1
+                or not isinstance(data.get("text"), str)
+                or not data["text"].strip()
+            ):
+                raise ValueError("Expected a non-empty version 1 conversation file")
             ident = "import-" + secrets.token_hex(6)
             (self.history / (ident + ".log")).write_text(data["text"])
             return dict(id=ident)
@@ -345,13 +362,15 @@ class API(BaseHTTPRequestHandler):
                 with file.open("rb") as f:
                     f.seek(int(params["offset"][0]))
                     block = f.read(256 * 1024)
-                    if len(block) == 256 * 1024:
-                        block = block.decode(errors="ignore").encode()
+                    more = f.tell() < os.fstat(f.fileno()).st_size
+                    # An offset counts source bytes, never re-encoded characters.
+                    # Leave a split UTF-8 character for the next page.
+                    text, consumed = codecs.utf_8_decode(block, "replace", not more)
                     return self.reply(
                         dict(
-                            text=block.decode(),
-                            size=len(block),
-                            more=f.tell() < file.stat().st_size or len(block) >= 262140,
+                            text=text,
+                            size=consumed,
+                            more=more,
                         )
                     )
             return self.reply({}, 404)
@@ -414,6 +433,10 @@ class API(BaseHTTPRequestHandler):
 
 
 def main():
+    if os.getenv("PARANOID_BIND", "127.0.0.1") not in ("127.0.0.1", "0.0.0.0"):
+        raise SystemExit(
+            "Set PARANOID_BIND to 127.0.0.1 (local) or 0.0.0.0 (all IPv4 interfaces)"
+        )
     if os.getenv("PARANOID_DEVICE", "amd") not in ("cpu", "nvidia", "amd"):
         raise SystemExit("Set PARANOID_DEVICE to amd, nvidia or cpu")
     install = os.getenv("PARANOID_INSTALL", "auto")
@@ -441,9 +464,12 @@ def main():
         + "/#"
         + app.key
     )
-    if app.startup_download and not app.catalog.token.saved():
-        print(app.catalog.token.instructions)
-    elif app.active:
+    if os.getenv("PARANOID_BIND") == "0.0.0.0":
+        print(
+            "Network access enabled on all IPv4 interfaces. Replace localhost with the host IP. "
+            "HTTP is not encrypted. Use only on a trusted network and keep the session link private."
+        )
+    if app.active:
         print(
             "Downloading "
             + PRESETS[app.default]["file"]

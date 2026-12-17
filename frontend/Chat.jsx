@@ -9,6 +9,7 @@ import {
   Layers,
   Square,
   ArrowUp,
+  RefreshCw,
 } from "lucide-preact";
 import { Help } from "./Settings.jsx";
 import { modelName, transcript } from "./session.js";
@@ -77,6 +78,7 @@ export function Chat({
   prompt,
   write,
   manage,
+  retryDownload,
 }) {
   const [mode, setMode] = useState("direct");
   const [uploading, setUploading] = useState(false);
@@ -146,7 +148,7 @@ export function Chat({
         <button
           id="export"
           title="Export conversation"
-          disabled={!text || info.active === session.id}
+          disabled={!text || !session.complete || info.active === session.id}
           onClick={save}
         >
           <Download />
@@ -166,6 +168,7 @@ export function Chat({
           onChange={act(async (e) => {
             const file = e.target.files[0];
             e.target.value = "";
+            if (!file) return;
             if (file.size > 32 * 1024 ** 2)
               throw Error("Conversation exceeds 32 MiB");
             let data;
@@ -176,7 +179,15 @@ export function Chat({
                 "Choose a JSON conversation exported by Paranoid.AI.",
               );
             }
-            await start("import", data);
+            if (
+              data?.version !== 1 ||
+              typeof data.text !== "string" ||
+              !data.text.trim()
+            )
+              throw Error(
+                "Choose a non-empty version 1 conversation exported by Paranoid.AI.",
+              );
+            await start("import", { version: 1, text: data.text });
           })}
         />
       </nav>
@@ -189,7 +200,18 @@ export function Chat({
       )}
       <footer>
         <div id="error" role="alert">
-          {connection || error || info.error || info.warning}
+          {connection ||
+            error ||
+            (info.download_issue ? (
+              <button id="retryDownload" onClick={retryDownload}>
+                <RefreshCw />{" "}
+                {info.download_issue.access
+                  ? "Check access and retry"
+                  : "Retry download"}
+              </button>
+            ) : (
+              info.error || info.warning
+            ))}
         </div>
         <div class="composer">
           <textarea

@@ -1,6 +1,12 @@
 import { render, Component } from "preact";
 import { ScanEye, Play, SunMoon, SlidersHorizontal } from "lucide-preact";
-import { LocalApi, Session, profile, chooseModel } from "./session.js";
+import {
+  LocalApi,
+  Session,
+  chooseModel,
+  rememberWorkspace,
+  restoreWorkspace,
+} from "./session.js";
 import { Sidebar, Library, Host } from "./Settings.jsx";
 import { Chat } from "./Chat.jsx";
 
@@ -26,6 +32,19 @@ class Workspace extends Component {
   componentWillUnmount() {
     clearInterval(this.timer);
   }
+  componentDidUpdate(_, previous) {
+    const state = this.state;
+    if (
+      state.options &&
+      (previous.preset !== state.preset ||
+        previous.options?.file !== state.options.file ||
+        previous.project !== state.project ||
+        previous.permissions !== state.permissions ||
+        previous.session.id !== state.session.id)
+    ) {
+      sessionStorage.setItem("paranoid.workspace", rememberWorkspace(state));
+    }
+  }
   setTheme = (dark) => {
     document.documentElement.classList.toggle("dark", dark);
     localStorage.dark = dark;
@@ -41,25 +60,33 @@ class Workspace extends Component {
   };
   refresh = async () => {
     const info = await this.props.api.request("info");
-    const initial = {};
+    let initial = {};
     if (!this.state.options) {
-      const profiles = { ...info.presets, ...info.custom };
-      const preset = Object.hasOwn(profiles, info.default)
-        ? info.default
-        : "48";
-      initial.options = profile(profiles[preset]);
-      initial.preset = preset;
-      initial.session = new Session(info.active);
+      let saved;
+      try {
+        saved = JSON.parse(sessionStorage.getItem("paranoid.workspace"));
+      } catch {
+        sessionStorage.removeItem("paranoid.workspace");
+      }
+      initial = restoreWorkspace(info, saved);
     }
     this.setState({ info, connection: "", ...initial }, () => {
-      if (initial.options && info.prompt_for_token) this.manage();
+      const issue = info.download_issue;
+      if (
+        issue?.access &&
+        issue.id !== sessionStorage.getItem("paranoid.accessIssue") &&
+        !document.querySelector("dialog[open]")
+      ) {
+        sessionStorage.setItem("paranoid.accessIssue", issue.id);
+        this.retryDownload();
+      }
     });
     if (
       this.install &&
       info.history.includes(this.install.id) &&
       !info.active
     ) {
-      const { file, previous } = this.install;
+      const { file, previous, source } = this.install;
       this.install = null;
       if (
         info.status === "Finished" &&
@@ -67,7 +94,7 @@ class Workspace extends Component {
         this.state.options?.file === previous &&
         file !== previous
       )
-        this.selectFile(file, info);
+        this.selectFile(file, info, source);
     }
     return info;
   };
@@ -77,7 +104,11 @@ class Workspace extends Component {
     try {
       const info = await this.refresh();
       const { session } = this.state;
-      if (session.id && (session.id === info.active || !session.complete)) {
+      if (
+        session.id &&
+        info.history.includes(session.id) &&
+        !session.complete
+      ) {
         await session.read(this.props.api);
         session.complete = info.active !== session.id;
         if (this.state.session === session) this.setState({ session });
@@ -97,6 +128,10 @@ class Workspace extends Component {
       this.install = {
         id: result.id,
         file: data.file.split("/").at(-1),
+        source: {
+          repo: data.repo,
+          folder: data.file.slice(0, data.file.lastIndexOf("/") + 1),
+        },
         previous: this.state.options.file,
       };
     }
@@ -104,18 +139,24 @@ class Workspace extends Component {
     this.setState({ visible: false });
     this.open(result.id);
   };
-  manage = () => {
-    const library = document.querySelector("#models");
-    library.showModal();
-    library.querySelector("#token:required")?.focus();
-  };
-  selectFile = (file, info) => {
+  manage = () => this.showLibrary(null);
+  retryDownload = () => this.showLibrary(this.state.info.download_issue);
+  showLibrary = (retry) =>
+    this.setState({ retry }, () => {
+      const library = document.querySelector("#models");
+      library.showModal();
+      if (retry?.access) library.querySelector("#token").focus();
+    });
+  selectFile = (file, info, source) => {
     const [preset, options] = chooseModel(
       { ...info.presets, ...info.custom },
       this.state.options,
       file,
     );
-    this.setState({ preset, options });
+    this.setState({
+      preset,
+      options: !preset && source ? { ...options, ...source } : options,
+    });
   };
   set = (key) => (value) =>
     this.setState((s) => ({
@@ -129,6 +170,7 @@ class Workspace extends Component {
       api,
       act: this.act,
       manage: this.manage,
+      retryDownload: this.retryDownload,
       start: this.start,
     };
     return (
@@ -182,7 +224,7 @@ class Workspace extends Component {
             />
             <Chat {...props} open={this.open} write={this.set("prompt")} />
             <Library
-              key={options.file}
+              key={state.retry?.id || options.file}
               {...props}
               selectFile={this.selectFile}
               refresh={this.refresh}

@@ -35,6 +35,7 @@ export class Session {
     this.offset = 0;
     this.text = "";
     this.more = false;
+    this.complete = false;
   }
   async read(api) {
     if (!this.id) return;
@@ -50,6 +51,60 @@ export class Session {
   export() {
     return JSON.stringify({ version: 1, text: this.text });
   }
+}
+
+// Keep only navigation and access choices in this tab. Named presets and
+// transcripts are authoritative on the server and may have been removed.
+export function restoreWorkspace(info, saved) {
+  const profiles = { ...info.presets, ...info.custom };
+  const preset =
+    typeof saved?.preset === "string" && Object.hasOwn(profiles, saved.preset)
+      ? saved.preset
+      : Object.hasOwn(profiles, info.default)
+        ? info.default
+        : "48";
+  const options = profile(profiles[preset]);
+  const choice = saved?.file;
+  const custom = !saved?.preset && info.models.includes(choice);
+  return {
+    preset: custom ? "" : preset,
+    options: custom ? chooseModel(profiles, options, choice)[1] : options,
+    project:
+      typeof saved?.project === "string" &&
+      /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(saved.project)
+        ? saved.project
+        : "sandbox",
+    permissions: {
+      access: saved?.access !== false,
+      internet: saved?.internet !== false,
+      external: false,
+    },
+    session: new Session(
+      info.active ||
+        (info.history.includes(saved?.history)
+          ? saved.history
+          : saved
+            ? ""
+            : info.download_issue?.id),
+    ),
+  };
+}
+
+export function rememberWorkspace({
+  preset,
+  project,
+  options,
+  permissions,
+  session,
+}) {
+  return JSON.stringify({
+    preset,
+    project,
+    file: options.file,
+    access: permissions.access,
+    internet: permissions.internet,
+    history: session.id,
+  });
 }
 
 export function transcript(text) {

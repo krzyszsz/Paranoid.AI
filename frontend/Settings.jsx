@@ -13,6 +13,7 @@ import {
   X,
   Download,
   Trash2,
+  Network,
 } from "lucide-preact";
 import { modelName, chooseModel, profile } from "./session.js";
 
@@ -32,12 +33,12 @@ const fields = {
   ],
   budget: [
     "Thinking tokens",
-    "How much reasoning to request before the answer. More can take longer. Zero sends no thinking limit, suitable for non-reasoning models.",
+    "How much reasoning to request before answering. Higher values can take longer and leave less room for the answer. Zero leaves this up to the model.",
     0,
   ],
   critical: [
     "Critical thinking tokens",
-    "Extra thinking for difficult Harness reviews and repairs. Zero automatically uses up to four times the normal budget, within the output limit.",
+    "Harness can spend more on difficult reviews and repairs. Zero automatically uses up to four times the normal budget. To set this manually, enable Thinking tokens and use at least that amount.",
     0,
   ],
   top_k: [
@@ -48,7 +49,7 @@ const fields = {
   ],
   top_p: [
     "Top P",
-    "How much of the probability range to keep. Lower values leave fewer unlikely choices. One removes this filter.",
+    "Keep likely choices until their combined probability reaches this value. Lower values make replies more predictable. One removes this filter.",
     0.01,
     1,
     0.01,
@@ -61,7 +62,7 @@ const fields = {
   ],
   layers: [
     "GPU layers",
-    "999 offloads all eligible layers. Reduce to move work to the CPU.",
+    "Parts of the model to run on the graphics card. 999 uses all eligible layers. Lower this to save GPU memory by using the slower CPU.",
     0,
     999,
   ],
@@ -73,29 +74,33 @@ const fields = {
   ],
   memory: [
     "Server limit (GiB)",
-    "Docker memory limit, capped at 46 GiB. GPU allocations may not be counted.",
+    "Limits system memory for the model server, not the size of the model. Docker caps this at 46 GiB even if you enter more. GPU memory may be counted separately.",
     4,
     48,
   ],
   repairs: [
     "Implementation attempts",
-    "Maximum attempts per step, including the first.",
+    "Maximum tries for each Harness step, including the first. More tries give the model time to repair errors.",
     1,
   ],
   pushbacks: [
     "Strict reviews",
-    "Review rounds before considering compromise.",
+    "Rounds per step that require the model to address important issues before a compromise can be considered. Keep at least one strict or compromise review.",
     0,
   ],
   compromises: [
     "Compromise reviews",
-    "Rounds that may accept documented limitations.",
+    "After strict reviews, these rounds can accept a useful partial result with documented limitations. Set to zero to skip this stage.",
     0,
   ],
-  final_reviews: ["Final reviews", "Review rounds on the complete project.", 0],
+  final_reviews: [
+    "Final corrections",
+    "Extra repair rounds after checking the whole result against the original request. Zero keeps the final check but skips corrections.",
+    0,
+  ],
   retries: [
     "Approach attempts",
-    "Total plans allowed, including the first.",
+    "Total plans allowed, including the first. Above one, Harness can try a different approach after review. Each new plan can repeat several steps.",
     1,
   ],
 };
@@ -304,7 +309,12 @@ export function Sidebar({
         id="path"
         title={"Copy " + location}
         onClick={act(async () => {
-          await navigator.clipboard.writeText(location);
+          try {
+            await navigator.clipboard.writeText(location);
+          } catch {
+            window.prompt("Copy this project path", location);
+            return;
+          }
           copy(true);
           setTimeout(() => copy(false), 1500);
         })}
@@ -318,8 +328,8 @@ export function Sidebar({
         Inference
       </h3>
       <div class="field">
-        <label for="preset">Preset</label>
-        <Help text="Choose the memory you can spare for the model, leaving room for other apps. This sets a suggested model and its defaults. Use Manage models to install it." />
+        <label for="preset">Memory preset</label>
+        <Help text="GB is the memory budget you can spare for inference, not a download size. B means billions of model parameters. Leave room for the system and other apps. A preset selects the model and its settings." />
         <select
           id="preset"
           value={preset}
@@ -328,17 +338,22 @@ export function Sidebar({
           }
         >
           {!preset && <option value="">Custom</option>}
-          {Object.keys(profiles).map((k) => (
-            <option key={k} value={k}>
-              {info.presets[k] && k !== "Original"
-                ? k +
-                  " GB · " +
-                  (k === "48"
-                    ? "Swift QUASAR"
-                    : info.presets[k].repo.split("-")[2] + " Coder")
-                : k}
-            </option>
-          ))}
+          <optgroup label="Available memory">
+            {Object.entries(info.presets).map(([k, p]) => (
+              <option key={k} value={k}>
+                {p.memory || 48} GB RAM · {p.label}
+              </option>
+            ))}
+          </optgroup>
+          {Object.keys(info.custom).length > 0 && (
+            <optgroup label="Saved presets">
+              {Object.keys(info.custom).map((k) => (
+                <option key={k} value={k}>
+                  {k}
+                </option>
+              ))}
+            </optgroup>
+          )}
         </select>
       </div>
       <div class="field">
@@ -383,7 +398,7 @@ export function Sidebar({
         checked={permissions.internet}
         onChange={permission("internet")}
         label="Internet"
-        help="Tools may send project contents online. Off isolates the worker from external networks."
+        help="Tools may send project contents online. Off isolates the worker from external networks. This does not affect model downloads or who can open the Web UI."
       />
       <details>
         <summary>Advanced</summary>
@@ -426,6 +441,19 @@ export function Sidebar({
           <Bookmark />
           Save preset
         </button>
+        <div id="webAccess" class="check">
+          <Network />
+          {info.network_access
+            ? "Web UI: all IPv4 addresses"
+            : "Web UI: localhost only"}
+          <Help
+            text={
+              info.network_access
+                ? "The UI is reachable on this computer's network addresses. HTTP is unencrypted. Return to local access with PARANOID_BIND=127.0.0.1 docker compose up -d."
+                : "Only this computer can connect. On a trusted network, restart with PARANOID_BIND=0.0.0.0 docker compose up -d to allow other devices. HTTP is unencrypted. Keep the private link secret."
+            }
+          />
+        </div>
       </details>
       <button id="hostReview" onClick={openHost}>
         <Terminal />
@@ -442,8 +470,10 @@ export function Library({
   selectFile,
   start,
   installed,
+  retry,
 }) {
-  const unfinished = info.unfinished.includes(options.file);
+  const file = retry?.file.split("/").at(-1) || options.file;
+  const unfinished = info.unfinished.includes(file);
   const tokenInput = useRef(null);
   const [notice, report] = useState("");
   const [busy, setBusy] = useState(false);
@@ -463,6 +493,11 @@ export function Library({
   const upload = guarded(async (e) => {
     const files = [...(e.dataTransfer?.files || e.target.files)];
     if (!files.length) return;
+    if (!e.dataTransfer) e.target.value = "";
+    if (info.active)
+      throw Error(
+        "Wait for the current task to finish or stop it before uploading.",
+      );
     for (const f of files) {
       report("Uploading " + f.name);
       await api.upload(f);
@@ -473,7 +508,9 @@ export function Library({
       "-00001-of-$1.gguf",
     );
     if (!state.models.includes(first))
-      throw Error("Select all GGUF shards, including the first.");
+      throw Error(
+        "Model incomplete. Add the remaining GGUF parts, or remove the incomplete model and start again.",
+      );
     selectFile(first, state);
     report("Installed");
   });
@@ -482,12 +519,33 @@ export function Library({
       id="models"
       aria-labelledby="libraryTitle"
       onClose={() => {
-        tokenInput.current.value = "";
+        if (tokenInput.current) tokenInput.current.value = "";
         report("");
       }}
     >
       <Close />
-      <h2 id="libraryTitle">Model library</h2>
+      <h2 id="libraryTitle">{retry ? "Retry download" : "Model library"}</h2>
+      {info.active && (
+        <p role="status">
+          Close this window to see progress or stop the current task before
+          installing another model.
+        </p>
+      )}
+      {retry && (
+        <div id="retryReason" role="alert">
+          {retry.message}
+          {retry.access && /^[\w.-]+\/[\w.-]+$/.test(retry.repo) && (
+            <a
+              href={"https://huggingface.co/" + retry.repo}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {" "}
+              View model on Hugging Face
+            </a>
+          )}
+        </div>
+      )}
       <form
         class="download"
         method="post"
@@ -501,12 +559,12 @@ export function Library({
           <label for="token">
             {info.token_saved
               ? "Hugging Face token saved"
-              : "Hugging Face read token required"}
+              : "Hugging Face token (optional)"}
           </label>
           <p id="tokenHint">
             {info.token_saved
               ? "Leave blank to use your saved token."
-              : "Saved locally in data/.huggingface for future downloads."}
+              : "Public models usually need no token. For private or gated models, paste a read token with access. Saved locally after a successful download."}
           </p>
           <input
             ref={tokenInput}
@@ -514,7 +572,6 @@ export function Library({
             name="token"
             id="token"
             aria-describedby="tokenHint"
-            required={!info.token_saved}
             placeholder={info.token_saved ? "Replace token" : "hf_..."}
             autocomplete="off"
             spellcheck={false}
@@ -527,6 +584,27 @@ export function Library({
           >
             Create a read token <ExternalLink />
           </a>
+          {info.token_present && (
+            <button
+              type="button"
+              id="forgetToken"
+              disabled={busy || !!info.active}
+              onClick={guarded(async () => {
+                if (
+                  !confirm(
+                    "Remove the saved Hugging Face token from this computer?",
+                  )
+                )
+                  return;
+                await api.request("forget-token", {});
+                tokenInput.current.value = "";
+                await refresh();
+                report("Token removed. Downloads will use public access.");
+              })}
+            >
+              <Trash2 /> Forget token
+            </button>
+          )}
         </div>
         <p id="notice" role="status">
           {notice}
@@ -538,7 +616,7 @@ export function Library({
             required
             id="repo"
             name="repo"
-            defaultValue={options.repo || ""}
+            defaultValue={retry?.repo ?? options.repo ?? ""}
           />
         </label>
         <label>
@@ -548,12 +626,16 @@ export function Library({
             required
             id="remote"
             name="file"
-            defaultValue={(options.folder || "") + options.file}
+            defaultValue={retry?.file ?? (options.folder || "") + options.file}
           />
         </label>
-        <button class="primary" id="download" disabled={busy}>
+        <button class="primary" id="download" disabled={busy || !!info.active}>
           <Download />
-          {unfinished ? "Resume download" : "Download"}
+          {unfinished
+            ? "Resume download"
+            : retry
+              ? "Retry download"
+              : "Download"}
         </button>
       </form>
       <label id="drop" onDragOver={(e) => e.preventDefault()} onDrop={upload}>
@@ -563,16 +645,20 @@ export function Library({
           id="gguf"
           multiple
           accept=".gguf"
-          disabled={busy}
+          disabled={busy || !!info.active}
           onChange={upload}
         />
       </label>
       <button
         id="remove"
-        disabled={busy || (!installed && !unfinished)}
+        disabled={
+          busy ||
+          !!info.active ||
+          (!(installed && file === options.file) && !unfinished)
+        }
         onClick={guarded(async () => {
-          if (!confirm("Remove all shards of " + options.file + "?")) return;
-          await api.request("remove", { file: options.file });
+          if (!confirm("Remove all shards of " + file + "?")) return;
+          await api.request("remove", { file });
           await refresh();
           report("Removed");
         })}

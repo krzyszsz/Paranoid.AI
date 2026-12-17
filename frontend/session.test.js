@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Session, profile, chooseModel, transcript } from "./session.js";
+import {
+  Session,
+  profile,
+  chooseModel,
+  transcript,
+  restoreWorkspace,
+  rememberWorkspace,
+} from "./session.js";
 test("paging uses server byte counts and exports verbatim", async () => {
   const s = new Session("one");
   const calls = [];
@@ -34,4 +41,70 @@ test("changing model never transfers speculative decoding or thinking to unknown
 test("small presets retain memory caps, including zero-valued overrides", () => {
   assert.equal(profile({ memory: 8 }).memory, 8);
   assert.equal(profile({ layers: 0 }).layers, 0);
+});
+
+test("tab state excludes drafts, credentials, transient settings and external or host consent", () => {
+  const stored = JSON.parse(
+    rememberWorkspace({
+      preset: "mine",
+      project: "test",
+      options: { file: "a", temperature: 0.4, token: "private" },
+      permissions: { access: false, internet: true, external: true },
+      hostOpen: true,
+      prompt: "draft",
+      session: { id: "123", text: "conversation" },
+    }),
+  );
+  assert.deepEqual(stored, {
+    preset: "mine",
+    project: "test",
+    file: "a",
+    access: false,
+    internet: true,
+    history: "123",
+  });
+});
+
+test("deleted choices fall back to server defaults without switching permissions or inventing a run", () => {
+  const info = {
+    presets: { 8: { file: "small", memory: 8 } },
+    custom: {},
+    models: ["small"],
+    history: [],
+    default: "8",
+  };
+  const restored = restoreWorkspace(info, {
+    preset: "deleted",
+    file: "gone",
+    project: "../x",
+    access: false,
+    internet: false,
+    external: true,
+    history: "missing",
+  });
+  assert.equal(restored.options.file, "small");
+  assert.equal(restored.project, "sandbox");
+  assert.equal(restored.session.id, "");
+  assert.deepEqual(restored.permissions, {
+    access: false,
+    internet: false,
+    external: false,
+  });
+  assert.equal(restoreWorkspace(info, { preset: "constructor" }).preset, "8");
+  assert.equal(
+    restoreWorkspace({ ...info, active: "live" }, null).session.id,
+    "live",
+  );
+});
+test("first visit surfaces failed setup, but an explicit new task stays blank", () => {
+  const info = {
+    presets: { 48: { file: "model" } },
+    custom: {},
+    default: "48",
+    models: [],
+    history: ["failed"],
+    download_issue: { id: "failed" },
+  };
+  assert.equal(restoreWorkspace(info, null).session.id, "failed");
+  assert.equal(restoreWorkspace(info, { history: "" }).session.id, "");
 });

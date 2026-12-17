@@ -3,12 +3,13 @@ import re
 import shutil
 from pathlib import Path
 
-from .hub_token import HubToken
+from .hub_token import HubAccessError, HubToken
 
 SWIFT = "Swift-Qwen4-35B-A3B-QUASAR-Q4_K_XL-00001-of-00002.gguf"
 ORIGINAL = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
 PRESETS = {
     "48": dict(
+        label="Swift 35B",
         file=SWIFT,
         repo="QUASAR-QAT/Swift-Qwen4-35B-A3B-GGUF",
         context=65536,
@@ -19,6 +20,7 @@ PRESETS = {
         batch=2048,
     ),
     "Original": dict(
+        label="Original 35B",
         file=ORIGINAL,
         repo="unsloth/Qwen4-35B-A3B-GGUF",
         folder="UD-Q4_K_XL/",
@@ -32,6 +34,7 @@ PRESETS = {
 }
 for size, params in [(8, 3), (12, 7), (24, 14)]:
     PRESETS[str(size)] = dict(
+        label=f"Coder {params}B",
         memory=size,
         file=f"qwen2.5-coder-{params}b-instruct-q4_k_m.gguf",
         repo=f"Qwen/Qwen2.5-Coder-{params}B-Instruct-GGUF",
@@ -75,20 +78,24 @@ def check(file):
             raise ValueError("Invalid GGUF header")
 
 
-def check_response(response):
+def check_response(response, credentials):
     if response.ok:
         return
     status = response.status_code
     if status == 401:
-        advice = (
-            "Check the repository name and replace your read token in Manage models."
+        raise HubAccessError(
+            "Hugging Face HTTP 401. Check the repository name.",
+            credentials.instructions,
         )
     elif status == 403:
-        advice = "Check token permissions and accept the model license on Hugging Face."
+        raise HubAccessError(
+            "Hugging Face HTTP 403. Request access or accept the model license first.",
+            credentials.instructions,
+        )
     elif status == 404:
         advice = "Check the repository and exact filename, including subfolders."
     elif status == 429:
-        advice = "Rate limit reached. Wait and retry to resume."
+        advice = "Rate limit reached. Wait and retry, or paste a read token in Manage models."
     else:
         advice = "Check your connection and retry to resume."
     raise ValueError(f"Hugging Face HTTP {status}. {advice}")
@@ -147,16 +154,14 @@ class Catalog:
             raise ValueError("Invalid path")
         parts = shards(path.name)
         token = self.token.verified(data.get("token"))
-        headers = {"Authorization": "Bearer " + token}
+        headers = {"Authorization": "Bearer " + token} if token else {}
         metadata = requests.get(
             f"https://huggingface.co/api/models/{repo}?blobs=true",
             headers=headers,
             timeout=30,
         )
-        check_response(metadata)
+        check_response(metadata, self.token)
         info = metadata.json()
-        if data.get("token"):
-            self.token.save(token)
         entries = {
             item["rfilename"]: item.get("lfs") or {} for item in info["siblings"]
         }
@@ -198,7 +203,7 @@ class Catalog:
                     timeout=(15, 90),
                     stream=True,
                 ) as r:
-                    check_response(r)
+                    check_response(r, self.token)
                     if r.status_code != 206:
                         offset = 0
                     total = size or offset + int(r.headers.get("Content-Length", 0))
@@ -223,3 +228,5 @@ class Catalog:
             check(tmp)
             tmp.replace(dest)
             log(f"Installed {part}")
+        if token and data.get("token"):
+            self.token.save(token)

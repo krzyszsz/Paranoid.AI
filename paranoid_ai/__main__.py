@@ -43,7 +43,7 @@ def main():
     parser.add_argument(
         "--download",
         action="store_true",
-        help="Download the selected preset using the saved Hugging Face read token, then exit",
+        help="Download a preset and exit. Public models need no token.",
     )
     parser.add_argument(
         "--project",

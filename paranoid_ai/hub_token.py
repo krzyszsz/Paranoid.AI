@@ -11,8 +11,10 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
-class TokenRequired(ValueError):
-    pass
+class HubAccessError(ValueError):
+    def __init__(self, reason, instructions):
+        super().__init__(reason + " " + instructions)
+        self.hint = reason + " Paste a Hugging Face read token with access and retry."
 
 
 class HubToken:
@@ -21,60 +23,66 @@ class HubToken:
         self.rejected = None
         location = Path(host or root) / self.path.name
         self.instructions = (
-            "Cannot download from Hugging Face without a valid read token. "
-            "Enter it in Manage models or save it in "
+            "Paste a Hugging Face read token in Manage models or save it in "
             f"{location} as one line starting with hf_ (no quotes, no HF_TOKEN= prefix). "
             "Create a read token at https://huggingface.co/settings/tokens."
         )
 
-    def require(self, supplied=None):
+    def read(self, supplied=None):
         if self.path.is_symlink():
-            raise TokenRequired("Remove the credential symlink. " + self.instructions)
+            raise HubAccessError("Remove the credential symlink.", self.instructions)
         from_file = supplied is None or supplied == ""
         if from_file:
             try:
                 with self.path.open(encoding="ascii") as stream:
                     supplied = stream.read(1025)
+            except FileNotFoundError:
+                return None
             except (OSError, UnicodeError):
-                raise TokenRequired(self.instructions) from None
+                raise HubAccessError(
+                    "Cannot read the saved token.", self.instructions
+                ) from None
         if not isinstance(supplied, str) or len(supplied) > 1024:
-            raise TokenRequired(self.instructions)
+            raise HubAccessError("Invalid token.", self.instructions)
         token = supplied.strip()
+        if not token:
+            return None
         if not re.fullmatch(r"hf_[a-zA-Z0-9_-]+", token):
-            raise TokenRequired(self.instructions)
+            raise HubAccessError("Invalid token.", self.instructions)
         if from_file and hashlib.sha256(token.encode()).digest() == self.rejected:
-            raise TokenRequired("The saved token was rejected. " + self.instructions)
+            raise HubAccessError("The saved token was rejected.", self.instructions)
         return token
 
     def saved(self):
         try:
-            self.require()
-        except TokenRequired:
+            return bool(self.read())
+        except HubAccessError:
             return False
-        return True
 
     def verified(self, supplied=None):
         # Public model metadata can succeed even with an invalid bearer token.
-        token = self.require(supplied)
+        token = self.read(supplied)
+        if token is None:
+            return None
         request = Request("https://huggingface.co/api/whoami-v2")
         request.add_unredirected_header("Authorization", "Bearer " + token)
         try:
             with urlopen(request, timeout=20) as response:
                 if response.status != 200 or response.url != request.full_url:
-                    raise TokenRequired(
+                    raise ValueError(
                         "Hugging Face did not confirm this token. Retry later."
                     )
         except HTTPError as exc:
             if exc.code in (401, 403):
                 self.rejected = hashlib.sha256(token.encode()).digest()
-                raise TokenRequired(
-                    "Hugging Face rejected the token. " + self.instructions
+                raise HubAccessError(
+                    "Hugging Face rejected the token.", self.instructions
                 ) from None
-            raise TokenRequired(
+            raise ValueError(
                 f"Hugging Face HTTP {exc.code}. Cannot verify the token. Retry later."
             ) from None
         except (URLError, OSError):
-            raise TokenRequired(
+            raise ValueError(
                 "Cannot verify the Hugging Face token. Check your connection and retry."
             ) from None
         self.rejected = None
@@ -100,8 +108,9 @@ def download(url, target):
     if not url.startswith("https://huggingface.co/"):
         raise ValueError("Expected a Hugging Face download URL")
     root = Path(os.getenv("PARANOID_DATA") or "data").absolute()
-    token = HubToken(root).verified()
-    return subprocess.run(
+    credentials = HubToken(root)
+    token = credentials.verified()
+    result = subprocess.run(
         [
             "curl",
             "-q",
@@ -112,15 +121,22 @@ def download(url, target):
             "-",
             "-o",
             target,
-            "--header",
-            "@-",
+            *(["--header", "@-"] if token else []),
             "--proto",
             "=https",
+            "--write-out",
+            "%{response_code}",
             url,
         ],
-        input=f"Authorization: Bearer {token}\n",
+        input=f"Authorization: Bearer {token}\n" if token else None,
         text=True,
-    ).returncode
+        stdout=subprocess.PIPE,
+    )
+    if result.stdout in {"401", "403"}:
+        raise HubAccessError(
+            "Access denied. Check model access.", credentials.instructions
+        )
+    return result.returncode
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@ services:
       context: .
       dockerfile: docker/controller.Dockerfile
     depends_on: [worker, engine]
-    ports: ["127.0.0.1:${PARANOID_PORT:-8090}:8090"]
+    ports: ["${PARANOID_BIND:-127.0.0.1}:${PARANOID_PORT:-8090}:8090"]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ${PARANOID_DATA:-./data}:/data:Z
@@ -14,6 +14,7 @@ services:
       PARANOID_PRESET: ${PARANOID_PRESET:-}
       PARANOID_INSTALL: ${PARANOID_INSTALL:-auto}
       PARANOID_PORT: ${PARANOID_PORT:-8090}
+      PARANOID_BIND: ${PARANOID_BIND:-127.0.0.1}
       PARANOID_ENDPOINT: ${PARANOID_ENDPOINT:-}
       PARANOID_ENGINE: ${PARANOID_ENGINE:-}
       PARANOID_RENDER_NODE: ${PARANOID_RENDER_NODE:-/dev/dri/renderD128}
