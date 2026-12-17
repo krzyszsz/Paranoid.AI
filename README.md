@@ -6,6 +6,8 @@
 
 **A local coding agent that checks its own work.**
 
+Paranoid.AI downloads and installs your chosen model on demand.
+
 In **Harness** mode, the model edits files and runs tests in
 Docker. A separate review checks the evidence against your request and can
 send the work back for another pass. **Direct** gives one answer without tools.
@@ -25,14 +27,14 @@ Run one command where you want to create the `Paranoid.AI` folder.
 **AMD (Vulkan)** · The default model needs **35 GB of disk and 40–50 GiB of available memory**.
 
 ```bash
-docker build -o Paranoid.AI -f docker/install.Dockerfile https://github.com/krzyszsz/Paranoid.AI.git#a555a482cffe22b41fc820f91224e8ad0b7ec794 && cd Paranoid.AI && docker compose up --build
+docker build -o Paranoid.AI -f docker/install.Dockerfile https://github.com/krzyszsz/Paranoid.AI.git#99ff8433cd55d37d284ed47459d90d214e065c45 && cd Paranoid.AI && docker compose up --build
 ```
 
 **NVIDIA (CUDA)** · Requires the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
 Starts with Qwen3.5 9B, tested on a 16 GB RTX 4060 Ti.
 
 ```bash
-docker build -o Paranoid.AI -f docker/install.Dockerfile https://github.com/krzyszsz/Paranoid.AI.git#a555a482cffe22b41fc820f91224e8ad0b7ec794 && cd Paranoid.AI && docker compose -f compose.yaml -f compose.nvidia.yaml up --build
+docker build -o Paranoid.AI -f docker/install.Dockerfile https://github.com/krzyszsz/Paranoid.AI.git#99ff8433cd55d37d284ed47459d90d214e065c45 && cd Paranoid.AI && docker compose -f compose.yaml -f compose.nvidia.yaml up --build
 ```
 
 Already cloned the repo? Run just the `docker compose` part for your GPU.
