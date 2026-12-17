@@ -4,11 +4,9 @@
 
 **[Watch with sound · 30 seconds](https://cdn.jsdelivr.net/gh/krzyszsz/agenticFeedbackCoding@e1860e381f8e/docs/demo.mp4)** · [Download MP4](https://raw.githubusercontent.com/krzyszsz/agenticFeedbackCoding/e1860e381f8e1113a72e0766e6cc7f850e3ab062/docs/demo.mp4) · [Local player with captions](http://localhost:8090/watch/) after startup
 
-A local coding assistant that checks its own work. **Direct** gives you a fast,
-zero-shot answer. **Harness** lets the model edit a project, test the result,
-challenge its assumptions and repair mistakes. The clip replays a real review
-in which the file was right and the model's test was wrong. Startup and
-inference are shortened; the narration is synthetic.
+**Run a local model that checks its own work.** Choose **Direct** for a quick
+answer or **Harness** to edit a project, run tests and challenge the result.
+In the walkthrough, the model finds the mistake in its own test.
 
 ```text
 Browser or CLI → Local controller → Direct  → Answer
@@ -17,7 +15,7 @@ Browser or CLI → Local controller → Direct  → Answer
                                                         └── Repair ───┘
 ```
 
-## Start
+## Quick start
 
 On Linux with AMD graphics, install Docker Engine with BuildKit and Compose.
 Start in a directory that doesn't already contain a `Paranoid.AI` folder.
@@ -26,16 +24,15 @@ of available memory.** For a smaller machine, put `PARANOID_INSTALL=12` just
 before `docker compose` in the command below. [Other GPUs and CPU](#other-hardware).
 
 ```bash
-docker build -o Paranoid.AI -f docker/install.Dockerfile https://github.com/krzyszsz/agenticFeedbackCoding.git#56c77099a622b5cd7e5417b375a2d71fa4c805af && cd Paranoid.AI && docker compose up --build
+docker build -o Paranoid.AI -f docker/install.Dockerfile https://github.com/krzyszsz/agenticFeedbackCoding.git#d51faf4355c50a1c1279d7754a5805dab703b208 && cd Paranoid.AI && docker compose up --build
 ```
 
 Already in the source checkout? Just run **`docker compose up --build`**.
 The first build compiles llama.cpp. Open the private localhost link printed
 by the app to follow the download. **A Hugging Face token is optional.**
 Some models [require access](#when-a-download-needs-a-token).
-Once the model is installed, type a prompt and choose
-**Direct** for an answer or **Harness** for work that needs tools and review.
-The model loads on demand. Stop with Ctrl+C; restart with `docker compose up`.
+The model loads when you send your first prompt. Stop Compose with Ctrl+C;
+restart with `docker compose up`.
 Recover the private link with `docker compose logs app`.
 
 The [Docker export](https://docs.docker.com/build/exporters/local-tar/) creates
@@ -43,6 +40,41 @@ a local app folder, not a Git checkout. No host Git, Python or Node installation
 is needed for normal use. The **controller** has [Docker administration
 access](https://docs.docker.com/engine/security/); the model and task worker do
 not. Only install trusted code on a machine you control.
+
+## Work on a project
+
+Put a copy of your project in `data/projects/myproject`. Enter `myproject`
+under **Workspace** and describe the change. The Web UI starts in **Harness**
+mode. Switch to **Direct** for a single answer without tools. The folder
+button copies the path. Reserve `PLAN.md`, `REQUIREMENTS.md`, `RESEARCH.md`
+and `.agent_state/` in the project root for the workflow.
+
+- **Stop** interrupts a Docker task. Edits already made stay on disk.
+  **Follow up** starts a new run with the original request and recent user
+  turns and final answers from the same project. Earlier text may be clipped.
+  **New task** starts with no earlier conversation. It does not delete files:
+  with project access on, the model can still inspect the project.
+- **Advanced** lets you set a task deadline or response timeout in minutes.
+  Both are blank by default. A deadline includes loading and reviews. The
+  response timeout applies to individual inference calls. Startup checks,
+  tool limits and review counts are separate.
+- **Run statistics** above the chat shows elapsed time, token speed, context
+  and system load. Open it for cache hits, call counts and draft acceptance.
+  RAM and GPU readings cover the machine, not just this task. Unsupported
+  counters show `n/a`.
+
+### Images
+
+Paste, drop or attach up to four images (20 MiB combined) with **Project
+files** enabled. The prompt shows a path in `/project`; remove the reference
+to omit the image. Original uploads are kept in `data/attachments/<project>`
+beside history, separate from the editable project copy. Attach images again
+for follow-ups that need the pixels.
+
+With a compatible local preset, the first image request needs Internet to
+download the matching [vision adapter](https://github.com/ggml-org/llama.cpp/blob/master/docs/multimodal.md).
+Later requests can use it offline. Coder 3B is text-only. External endpoints
+must support image input and receive the selected images.
 
 ## Choose a model
 
@@ -102,42 +134,46 @@ plaintext file, `data/.huggingface`. Leave the field blank to reuse it, enter a
 replacement, or choose **Forget token** to return to anonymous downloads.
 Local GGUF uploads and installed models never need a token.
 
-## Work on a project
+## History and shared tabs
 
-Put a copy in `data/projects/myproject`, enter `myproject` under **Workspace**,
-choose **Harness** and describe the change. The folder button copies its path.
-Reserve `PLAN.md`, `REQUIREMENTS.md`, `RESEARCH.md` and `.agent_state/` at the
-project root for the workflow. Back up existing files with those names first.
-Paste or drop images to insert project file references, not vision input.
+Open the private link in another tab to share the draft, project, settings,
+permissions and selected conversation. Everyone using that link can see
+these changes and stop a run. The controller accepts one task at a time,
+including CLI submissions. Tabs reconnect automatically after a short outage.
 
-Click the **statistics bar** above a running or saved conversation to see
-tokens per second, elapsed time, context use, prompt caching, call totals
-and MTP draft acceptance. The active rate is sampled; completed calls use
-engine timings. Unreported metrics show as `n/a`. Statistics stay with the
-local run, not exported or imported text.
+Save a named preset to keep your tuning after closing the workspace.
+Projects, models, presets and run history live under `data/`. Export a
+finished transcript as JSON to read it elsewhere. Imported v1 archives
+(up to 32 MiB) are read-only and exclude images and statistics.
+Set `PARANOID_DATA` to relocate storage. Keep it and the private URL out
+of version control.
 
-### What gets saved
+## Command line and cron
 
-- The data directory holds projects, models, named presets and history. After
-  a run finishes, export its transcript as JSON. Import a version 1 archive
-  (up to 32 MiB) to read it elsewhere. Imports never run commands. Each
-  submission starts a new task.
-- Reloading a tab restores the project, selected preset or local model,
-  file and Internet permissions, and the active or last selected conversation.
-  Save a preset before reloading to keep parameter edits. Drafts, external
-  engine selection and host consent are not restored.
-- The theme follows you across tabs. After the controller restarts, open
-  the latest link from `docker compose logs app`. Interrupted tasks do
-  not restart automatically. Review any partial edits before retrying.
-
-### Command line
-
-From a second terminal in the app folder, use the same controller:
+From a second terminal in the app folder, use the same controller. The CLI
+defaults to **Direct** so scripts must opt in to tool use:
 
 ```bash
 docker compose exec app python -m paranoid_ai "Explain a stable sort"
 docker compose exec app python -m paranoid_ai --harness --project myproject --offline "Verify the build"
 ```
+
+For a scheduled job, leave Compose running (`docker compose up -d`) and use
+`-T` from the app folder. For example, create `data/daily.json`:
+
+```json
+{"preset":"48","mode":"harness","project":"myproject","internet":false,"deadline_minutes":90}
+```
+
+```bash
+docker compose exec -T app python -m paranoid_ai --settings /data/daily.json "Run the project tests and report failures"
+```
+
+`--settings` prints only the Direct answer or Harness final report to stdout.
+Errors go to stderr with a nonzero exit code, including when another job is
+running. Use `--settings - "Check the build" < daily.json` to read a file
+outside the mount. For default settings use
+`--answer-only`. Use `--scratch` for disposable storage.
 
 To download a preset without opening the browser:
 
@@ -149,11 +185,6 @@ On an access denial the CLI exits with the host path and expected token format.
 Put the read token in `data/.huggingface` (`$PARANOID_DATA/.huggingface` with
 custom storage), one line starting with `hf_` without quotes or `HF_TOKEN=`.
 Restrict the file to your account (`chmod 600 data/.huggingface`) and retry.
-
-Use `--preset NAME` for a built-in or saved preset and `--scratch` for disposable
-storage. Set `PARANOID_DATA` to relocate the data directory. Keep it and the
-private URL out of version control. If you use the host terminal, export the
-same data path there too.
 
 ## Access
 
@@ -173,25 +204,29 @@ to the public Internet. To switch back, run
 `PARANOID_BIND=127.0.0.1 docker compose up -d`. This setting is separate from
 Internet access for tools.
 
-- **Direct** sends just the prompt. **Harness** runs tools in a disposable
-  container. Project files and Internet default to on. Tools can delete files
+- **Direct** makes one model call with no tools. **Harness** runs tools in a
+  disposable container. Neither requires human approval. Project files and
+  Internet default to on. Tools can delete files
   and send contents online. Disable either permission independently. Uploads
   are saved before execution, even if you later switch off file access.
 - **Heretic v3** starts in disposable storage without Internet. Selecting it
   or reloading the page resets both permissions to off. The CLI keeps it
   offline and uses scratch storage unless you explicitly pass `--project`.
   Isolation limits access; it cannot guarantee a model is harmless.
-- **Host execution is unsandboxed.** One command can change services, delete
-  unrelated files or transmit secrets. Browser
-  permissions do not apply. Never use untrusted prompts, projects or models.
-  The model still runs in Docker; the workflow and commands run as you.
+
+### Optional host execution
+
+**No sandbox.** One command can change services, delete unrelated files or
+transmit secrets. Browser permissions do not apply. Never use untrusted
+prompts, projects or models. The model runs in Docker; commands run as you.
 
 To grant host access on Linux, select an installed local model, open **Host
 execution**, enter the task and choose a terminal approval mode:
 
 - **Ask every time** (default): review each model command and proposed file
-  write in the terminal. Enter the displayed code to approve. Declining
-  stops the task but does not undo earlier actions. Approved commands can
+  write in the terminal. Type the displayed code to allow one action, type
+  `all <code>` to approve the rest of this task, or press Enter to stop.
+  Stopping does not undo earlier actions. Approved commands can
   start other processes. The harness writes its own logs and runbook.
 - **Unattended**: the command includes `--unattended`. One terminal
   confirmation gives the workflow access for the entire task.
@@ -199,8 +234,9 @@ execution**, enter the task and choose a terminal approval mode:
 Check the warning and copy the exact single-use
 command into a terminal in the app folder within ten minutes (Python 3.11+).
 Check the task, model and working directory before confirming. Output appears
-in that terminal. No browser request or imported transcript can start host
-execution by itself. For a terminal-only task use `python3 -m paranoid_ai.host`
+in that terminal. **Use Ctrl+C there to interrupt the host process.**
+If you changed `PARANOID_DATA`, export the same path there. No browser
+request can grant host access. For a terminal-only task use `python3 -m paranoid_ai.host`
 with optional `--workspace PATH` (default `host-work`) and `--preset 8`.
 
 ## Other hardware
@@ -231,6 +267,7 @@ settings. Stop other model servers before starting a managed run.
 | Hugging Face rejected a download | For 401/403, [check access and retry](#when-a-download-needs-a-token). For 429, wait or use a read token. For 404, check the repository, subfolder and filename. |
 | Model does not load | Check GPU access, try a smaller preset or reduce context. Turn off MTP for incompatible models. Only one managed server can run at a time. |
 | A task is incomplete | Read the final report and review any partial edits before retrying. Stopping a task does not undo edits. |
+| Docker cleanup failed | Check the Docker daemon, then run `docker compose restart app`. New tasks are blocked until the controller can remove its remaining containers. Keep `data/.active-task` for recovery. |
 
 ## Why Paranoid.AI?
 
@@ -238,6 +275,8 @@ The name means **paranoid about quality**. In Harness mode the model checks
 each step against the request and the evidence, challenges its own conclusions,
 and can repair mistakes before a final review. Those checks take time and can
 still miss things. Direct mode skips them when you just want a quick answer.
+The video replays a real review with shortened startup and inference times
+and synthetic narration.
 
 ## Benchmarks
 
