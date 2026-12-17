@@ -8,7 +8,7 @@ RUN npm test && npm run build
 
 FROM python:3.12-slim
 COPY --from=cli /usr/local/bin/docker /usr/local/bin/docker
-RUN pip install --no-cache-dir requests==2.32.5
+RUN pip install --no-cache-dir requests==2.32.5 wsproto==1.2.0 h11==0.16.0
 WORKDIR /app
 COPY paranoid_ai /app/paranoid_ai
 COPY --from=ui /src/paranoid_ai/web/app.js /app/paranoid_ai/web/

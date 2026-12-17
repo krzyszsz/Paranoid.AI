@@ -14,6 +14,7 @@ import {
   Download,
   Trash2,
   Network,
+  TriangleAlert,
 } from "lucide-preact";
 import { modelName, chooseModel, profile } from "./session.js";
 
@@ -201,7 +202,8 @@ export function Host({ api, options, info, prompt, close }) {
           <p>
             Start this separate process in a Linux terminal from the app folder
             within 10 minutes. Review the task and working folder before
-            confirming. The command works once.
+            confirming. The command works once. Stop a host run in that terminal
+            with Ctrl+C.
           </p>
           <code id="reviewCommand">{command}</code>
           <button
@@ -227,7 +229,7 @@ export function Host({ api, options, info, prompt, close }) {
               [
                 false,
                 "Ask every time",
-                "Review each model command and file write. A command can start other processes.",
+                "Review each model command and file write. Allow once, allow the rest of this task, or stop. A command can start other processes.",
               ],
               [
                 true,
@@ -312,6 +314,9 @@ export function Sidebar({
   openHost,
 }) {
   const profiles = { ...info.presets, ...info.custom };
+  const card = Object.entries(info.presets).find(
+    ([, p]) => p.file === options.file,
+  );
   const set = (name, value) => setOptions((old) => ({ ...old, [name]: value }));
   const select = (id, p) => {
     setPreset(id);
@@ -409,6 +414,28 @@ export function Sidebar({
           )}
         </select>
       </div>
+      {card && (
+        <div id="modelCard">
+          {
+            {
+              48: "Swift Q4 for coding and review, with native token drafting.",
+              24: "Swift Q3 trades speed for lower memory use. An SSD is recommended.",
+              12: "A smaller Qwen for everyday coding and questions.",
+              8: "Compact text-only Qwen Coder for short tasks.",
+              Original: "Original Qwen4 for general work and coding.",
+              Gemma: "Google’s Gemma for writing, analysis and coding.",
+              Heretic: "Reduced safeguards. Avoid host access.",
+            }[card[0]]
+          }{" "}
+          <a
+            href={"https://huggingface.co/" + card[1].repo}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Model card <ExternalLink />
+          </a>
+        </div>
+      )}
       <div class="field">
         <label for="file">Model</label>
         <Help text="Choose an installed GGUF model. Switching models loads matching defaults when available. Save any custom settings first." />
@@ -450,7 +477,7 @@ export function Sidebar({
         checked={permissions.access}
         onChange={permission("access")}
         label="Project files"
-        help="Harness can modify the selected folder. Off uses temporary storage. Direct only receives your prompt."
+        help="Harness can modify the selected folder. Off uses temporary storage. Direct only receives your prompt, selected history and attached images."
       />
       <Toggle
         id="internet"
@@ -461,6 +488,39 @@ export function Sidebar({
       />
       <details>
         <summary>Advanced</summary>
+        {[
+          [
+            "deadline_minutes",
+            "Task deadline (min)",
+            "Stops the whole task, including model loading and reviews. Leave blank for no deadline.",
+          ],
+          [
+            "request_minutes",
+            "Response timeout (min)",
+            "Limits how long to wait without a response from the model per call. Leave blank for no timeout.",
+          ],
+        ].map(([key, label, hint]) => (
+          <div class="field" key={key}>
+            <label for={key}>{label}</label>
+            <Help text={hint} />
+            <input
+              type="number"
+              id={key}
+              min="1"
+              max="10000000"
+              placeholder="No limit"
+              value={options[key] ?? ""}
+              onInput={(e) =>
+                set(key, e.target.value === "" ? null : Number(e.target.value))
+              }
+            />
+          </div>
+        ))}
+        {options.deadline_minutes || options.request_minutes ? (
+          <p id="timeWarning" class="danger">
+            <TriangleAlert /> Time limits can stop work before completion.
+          </p>
+        ) : null}
         <div class="field">
           <label for="engine">Inference engine</label>
           <Help text="Local llama.cpp uses the device selected at startup. External sends prompts to the engine set by PARANOID_ENDPOINT. It needs networking and ignores local loading settings." />

@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import secrets
+import signal
 import sys
 import threading
 from pathlib import Path
@@ -21,13 +22,25 @@ class HostDeclined(KeyboardInterrupt):
     """Stop the whole workflow. A refusal is not a failed tool to retry."""
 
 
-def approve_action(action, details):
-    # Escape control characters, including terminal escapes and bidi overrides.
-    print(f"\nParanoid.AI | {action} as your user (no sandbox)")
-    print(json.dumps(details, ensure_ascii=True, indent=2))
-    code = secrets.token_hex(2)
-    if input(f"Type {code} to allow this action, or Enter to stop: ").strip() != code:
-        raise HostDeclined("Host action declined. No later actions were started.")
+class HostApproval:
+    """One grant lives only as long as this host agent."""
+
+    def __init__(self):
+        self.remaining = False
+
+    def __call__(self, action, details):
+        if self.remaining:
+            return
+        print(f"\nParanoid.AI | {action} as your user (no sandbox)")
+        print(json.dumps(details, ensure_ascii=True, indent=2))
+        code = secrets.token_hex(2)
+        choice = input(
+            f"{code}: allow once | all {code}: allow all commands and writes for this task | Enter: stop task\n> "
+        ).strip()
+        if choice == f"all {code}":
+            self.remaining = True
+        elif choice != code:
+            raise HostDeclined("Host action declined. No later actions were started.")
 
 
 def host_agent(task, workspace, preset, endpoint, key, *, unattended=False):
@@ -63,7 +76,7 @@ def host_agent(task, workspace, preset, endpoint, key, *, unattended=False):
     return FeedbackLoopAgent(
         config_from_dict(settings, workspace),
         host_session=True,
-        approve_action=None if unattended else approve_action,
+        approve_action=None if unattended else HostApproval(),
     )
 
 
@@ -129,6 +142,14 @@ def main():
         file.unlink()
     key = secrets.token_urlsafe(32)
     model = Llama(root, root, local_api_key=key)
+
+    def expired(*_):
+        raise HostDeclined("Host task deadline reached")
+
+    minutes = preset.get("deadline_minutes")
+    if minutes:
+        signal.signal(signal.SIGALRM, expired)
+        signal.setitimer(signal.ITIMER_REAL, minutes * 60)
     try:
         model.start(preset, print, threading.Event())
         agent = host_agent(
@@ -146,6 +167,8 @@ def main():
             else 1
         )
     finally:
+        if minutes:
+            signal.setitimer(signal.ITIMER_REAL, 0)
         model.close()
 
 

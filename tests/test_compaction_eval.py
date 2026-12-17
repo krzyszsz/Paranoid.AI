@@ -133,7 +133,7 @@ class ContextCompactionEvaluationTests(unittest.TestCase):
     def test_extract_freezes_first_event_and_strips_visible_reasoning(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            state = root / "benchmarks" / "run" / "harness" / "task-one" / ".agent_state"
+            state = root / "benchmarks" / "run" / "harness" / "task-one" / ".agent_state" / "run-example"
             state.mkdir(parents=True)
             transcript = state / "conversation.full.jsonl"
             turns = [
@@ -168,6 +168,7 @@ class ContextCompactionEvaluationTests(unittest.TestCase):
             self.assertEqual(summary["eligible_snapshots"], 1)
             self.assertEqual(len(cases), 1)
             self.assertEqual(cases[0]["snapshot_kind"], "exact-first-compaction-active-state")
+            self.assertEqual(cases[0]["task_id"], "task-one")
             active_response = cases[0]["turns"][-1]["content"]
             self.assertIn("alpha remains pivotal", active_response)
             self.assertNotIn("scratch only", active_response)

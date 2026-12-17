@@ -22,6 +22,9 @@ Playwright when running tests directly from the checkout.
 
 - [Playwright tests](../tests/test_web_ui.py) use the real HTTP controller and
   temporary storage, with inference and Hugging Face responses simulated.
+  The two-tab scenario closes a live WebSocket, checks the replacement
+  connection, reloads during a run, stops from the mobile settings drawer and
+  continues in a new task with the prior turns.
   They cover optional sign-in, access denial, replacement and removal of
   credentials, resumed downloads, split GGUF uploads, settings help, mobile
   layouts, attachments, both host approval modes and playback with captions. Persistence
@@ -34,6 +37,15 @@ Playwright when running tests directly from the checkout.
   `docker compose config --format json` with and without `PARANOID_BIND=0.0.0.0`.
   The app's only published port should have `host_ip` matching the override
   or `127.0.0.1` by default.
+- [Workspace integration tests](../tests/test_workspace.py) race simultaneous
+  submissions, delay cancellation cleanup and check restart recovery. Real CLI
+  subprocesses read both JSON files and stdin. Image tests inspect both outgoing
+  model requests without using a GPU. A controlled download finishes during
+  a library scan to check status consistency.
+- [Runtime tests](../tests/test_runtime.py) inspect both model roles after
+  reusing a project locally or switching to an external endpoint. They also
+  simulate Docker inspection and removal errors, including a restart with
+  a container still present, and check that the host key stays out of argv.
 - The Python suite also tests both CLI entry points, phase contracts, autonomy
   during repairs, context, command checks, cancellation and Docker arguments.
   Host execution uses a scripted model and a disposable test directory. The test

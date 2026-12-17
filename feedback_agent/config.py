@@ -539,8 +539,8 @@ def validate_config(config: AgentConfig) -> None:
             errors.append(f"{label}.presence_penalty must be between -2 and 2")
         if model.repeat_penalty is not None and model.repeat_penalty <= 0:
             errors.append(f"{label}.repeat_penalty must be greater than zero")
-        if model.request_timeout_seconds <= 0:
-            errors.append(f"{label}.request_timeout_seconds must be greater than zero")
+        if model.request_timeout_seconds < 0:
+            errors.append(f"{label}.request_timeout_seconds must be nonnegative")
         if model.retry_attempts <= 0:
             errors.append(f"{label}.retry_attempts must be greater than zero")
         if model.retry_sleep_seconds < 0:

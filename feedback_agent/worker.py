@@ -10,18 +10,22 @@ from . import telemetry
 from .cli import main
 
 
-def direct(config):
+def direct(config, history=(), images=()):
     model = config["implementation_model"]
     body = {
         key: model[key]
         for key in ("model", "temperature", "top_p", "top_k", "max_tokens")
     }
-    body["messages"] = [{"role": "user", "content": config["project_design"]["prompt"]}]
+    prompt = config["project_design"]["prompt"]
+    content = [{"type": "text", "text": prompt}, *images] if images else prompt
+    body["messages"] = [*history, {"role": "user", "content": content}]
     if model["send_reasoning_budget"]:
         body["reasoning_budget"] = model["reasoning_budget_tokens"]
     try:
         response = requests.post(
-            model["base_url"] + "/chat/completions", json=body, timeout=(15, 21600)
+            model["base_url"] + "/chat/completions",
+            json=body,
+            timeout=(15, model.get("request_timeout_seconds") or None),
         )
         response.raise_for_status()
         result = response.json()
@@ -36,6 +40,10 @@ def direct(config):
     except (ValueError, KeyError, IndexError, TypeError):
         raise ValueError(
             "Unexpected model response. Check chat completion support."
+        ) from None
+    except requests.Timeout:
+        raise ValueError(
+            "Inference timed out. Check the engine or increase the response timeout."
         ) from None
     except requests.RequestException:
         raise ValueError(
@@ -63,6 +71,7 @@ def direct(config):
         raise ValueError(
             "The model returned no answer. Check its thinking budget or choose another model."
         )
+    telemetry.answer(message["content"])
 
 
 if __name__ == "__main__":
@@ -74,10 +83,14 @@ if __name__ == "__main__":
     )
     if job["mode"] == "direct":
         try:
-            direct(config)
+            direct(config, job.get("history", []), job.get("images", []))
         except ValueError as exc:
             raise SystemExit(str(exc)) from None
     else:
+        if job.get("images"):
+            from .llm import task_images
+
+            task_images.set(job["images"])
         path = Path("/tmp/task.json")
         path.write_text(json.dumps(config))
         sys.argv = ["worker", "--config", str(path)]

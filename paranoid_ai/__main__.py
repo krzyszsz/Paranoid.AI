@@ -3,12 +3,14 @@
 import argparse
 import json
 import os
+import sys
 import time
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from .catalog import HERETIC
+from .runtime import TUNING_FIELDS
 
 
 def call(route, data=None):
@@ -20,8 +22,16 @@ def call(route, data=None):
             raise SystemExit(
                 "Run the CLI with docker compose exec app python -m paranoid_ai ..."
             ) from None
+    try:
+        port = int(os.getenv("PARANOID_CLI_PORT", "8090"))
+        if not 1 <= port <= 65535:
+            raise ValueError
+    except ValueError:
+        raise SystemExit(
+            "PARANOID_CLI_PORT must be a port number (1 to 65535)."
+        ) from None
     request = Request(
-        "http://localhost:8090/" + route,
+        f"http://localhost:{port}/" + route,
         headers={"X-Session": key},
         data=json.dumps(data).encode() if data else None,
     )
@@ -29,7 +39,11 @@ def call(route, data=None):
         with urlopen(request, timeout=30) as reply:
             return json.load(reply)
     except HTTPError as exc:
-        raise SystemExit(json.load(exc).get("error", str(exc))) from None
+        try:
+            message = json.load(exc).get("error", str(exc))
+        except (ValueError, AttributeError):
+            message = str(exc)
+        raise SystemExit(message) from None
     except (OSError, ValueError):
         raise SystemExit(
             "Cannot reach Paranoid.AI. Check docker compose logs app."
@@ -42,6 +56,16 @@ def main():
         description="Run a task in Paranoid.AI. Direct gives one answer without tools.",
     )
     parser.add_argument("prompt", nargs="?", help="Question or task, in quotes")
+    parser.add_argument(
+        "--settings",
+        metavar="FILE",
+        help="Read task settings from JSON (- for stdin); print only the final answer",
+    )
+    parser.add_argument(
+        "--answer-only",
+        action="store_true",
+        help="Print the answer without the transcript",
+    )
     parser.add_argument(
         "--download",
         action="store_true",
@@ -72,26 +96,62 @@ def main():
     )
     args = parser.parse_args()
     if args.download:
-        if args.prompt or args.offline or args.harness or args.scratch:
+        if (
+            args.prompt
+            or args.offline
+            or args.harness
+            or args.scratch
+            or args.settings
+            or args.answer_only
+        ):
             parser.error(
                 "Use --download with just --preset NAME, without a task or execution options."
             )
     elif not args.prompt:
         parser.error("Enter a prompt or use --download.")
+    settings = {}
+    if args.settings:
+        try:
+            settings = json.loads(
+                sys.stdin.read()
+                if args.settings == "-"
+                else Path(args.settings).read_text()
+            )
+        except (OSError, ValueError) as exc:
+            parser.error(f"Cannot read settings JSON: {exc}")
+        allowed = TUNING_FIELDS | {
+            "preset",
+            "mode",
+            "project",
+            "access",
+            "internet",
+            "external",
+        }
+        if not isinstance(settings, dict):
+            parser.error("Expected a JSON object for settings")
+        if unknown := settings.keys() - allowed:
+            parser.error("Unknown settings: " + ", ".join(sorted(unknown)))
     state = call("info")
     profiles = state["presets"] | state["custom"]
-    chosen = args.preset or state["default"]
-    if chosen not in profiles:
+    selected = settings.pop("preset", state["default"])
+    chosen = args.preset or selected
+    if not isinstance(chosen, str) or chosen not in profiles:
         parser.error("Choose a preset: " + ", ".join(profiles))
     preset = profiles[chosen]
     options = dict(top_k=20, retries=1)
     options.update(preset)
+    options.update(settings)
+    project = args.project or settings.get("project")
     options.update(
-        project=args.project or "sandbox",
+        project=project or "sandbox",
         prompt=args.prompt,
-        mode="harness" if args.harness else "direct",
-        internet=not args.offline and preset["file"] != HERETIC,
-        access=not args.scratch and (preset["file"] != HERETIC or bool(args.project)),
+        mode="harness" if args.harness else settings.get("mode", "direct"),
+        internet=not args.offline
+        and preset["file"] != HERETIC
+        and settings.get("internet", True),
+        access=not args.scratch
+        and (preset["file"] != HERETIC or bool(project))
+        and settings.get("access", True),
     )
     if args.download:
         if preset["file"] in state["models"]:
@@ -110,6 +170,17 @@ def main():
         )["id"]
     else:
         ident = call("run", options)["id"]
+    if args.settings or args.answer_only:
+        while call("info")["active"] == ident:
+            time.sleep(0.5)
+        result = call(f"result?id={ident}")
+        if result["status"] != "Finished" or not result["answer"]:
+            raise SystemExit(
+                result["error"]
+                or f"No final answer for {ident} ({result['status']}). Check the transcript."
+            )
+        print(result["answer"])
+        return 0
     offset = 0
     while True:
         state = call("info")
@@ -117,7 +188,7 @@ def main():
         print(event["text"], end="", flush=True)
         offset += event["size"]
         if state["active"] != ident and not event["more"]:
-            return int(state["status"] != "Finished")
+            return int(event.get("status", state["status"]) != "Finished")
         time.sleep(0.5)
 
 

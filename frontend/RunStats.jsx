@@ -6,6 +6,8 @@ import {
   Gauge,
   X,
   ChevronRight,
+  MemoryStick,
+  Cpu,
 } from "lucide-preact";
 import { useRef } from "preact/hooks";
 import { modelName } from "./session.js";
@@ -14,6 +16,8 @@ const count = (value) =>
   Number.isFinite(value) ? value.toLocaleString("en-US") : "n/a";
 const rate = (speed) =>
   Number.isFinite(speed) ? speed.toFixed(1) + " tok/s" : "n/a";
+const gib = (bytes) =>
+  Number.isFinite(bytes) ? (bytes / 2 ** 30).toFixed(1) + " GiB" : "n/a";
 const ratio = (n, d) =>
   d > 0 && Number.isFinite(n) ? ((100 * n) / d).toFixed(1) + "%" : "n/a";
 function time(seconds) {
@@ -26,6 +30,7 @@ function time(seconds) {
 
 export function RunStats({ data: d, active }) {
   const dialog = useRef(null);
+  const hw = d.machine || {};
   const live = active && d.live;
   const speed = live ? live.speed : d.last?.speed;
   const context = live
@@ -46,6 +51,17 @@ export function RunStats({ data: d, active }) {
       : "Run statistics";
   const fields = [
     ["Elapsed", time(d.elapsed)],
+    ...(d.deadline_minutes
+      ? [
+          [
+            "Time remaining",
+            time(Math.max(0, d.deadline_minutes * 60 - d.elapsed)),
+          ],
+        ]
+      : []),
+    ["System RAM", gib(hw.ram_used) + " / " + gib(hw.ram_total)],
+    ["GPU activity", ratio(hw.gpu, 100)],
+    ["GPU memory", gib(hw.vram_used) + " / " + gib(hw.vram_total)],
     ["Completed calls", count(d.calls)],
     [live ? "Live decode" : "Last decode", rate(speed)],
     ["Mean decode", rate(d.mean_speed ?? (d.calls === 1 ? speed : null))],
@@ -102,6 +118,12 @@ export function RunStats({ data: d, active }) {
         <span class="metricCtx" title="Current or last context">
           <Gauge />
           {ratio(context, d.context)}
+        </span>
+        <span class="machine" title="System RAM in use">
+          <MemoryStick /> RAM {gib(hw.ram_used)}
+        </span>
+        <span class="machine" title="System GPU activity">
+          <Cpu /> GPU {ratio(hw.gpu, 100)}
         </span>
         <span title="Elapsed">
           <Timer />

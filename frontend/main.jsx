@@ -1,11 +1,20 @@
 import { render, Component } from "preact";
-import { ScanEye, Play, SunMoon, SlidersHorizontal } from "lucide-preact";
+import {
+  ScanEye,
+  Play,
+  SunMoon,
+  SlidersHorizontal,
+  Square,
+  X,
+} from "lucide-preact";
 import {
   LocalApi,
+  WorkspaceLink,
   Session,
   chooseModel,
   rememberWorkspace,
   restoreWorkspace,
+  profile,
 } from "./session.js";
 import { Sidebar, Library, Host } from "./Settings.jsx";
 import { Chat } from "./Chat.jsx";
@@ -16,6 +25,9 @@ class Workspace extends Component {
     error: "",
     connection: "",
     prompt: "",
+    mode: "harness",
+    attachments: [],
+    parent: "",
     hostOpen: false,
     info: null,
     options: null,
@@ -25,15 +37,63 @@ class Workspace extends Component {
     session: new Session(),
   };
   componentDidMount() {
+    window.addEventListener("keydown", this.escape);
     this.setTheme(this.state.dark);
     window.addEventListener("storage", this.syncTheme);
+    window.addEventListener("pagehide", this.disconnect);
+    window.addEventListener("pageshow", this.resume);
     this.poll();
     this.timer = setInterval(this.poll, 1100);
   }
   componentWillUnmount() {
+    window.removeEventListener("keydown", this.escape);
     clearInterval(this.timer);
     window.removeEventListener("storage", this.syncTheme);
+    this.disconnect();
+    window.removeEventListener("pagehide", this.disconnect);
+    window.removeEventListener("pageshow", this.resume);
   }
+  disconnect = () => this.link?.close();
+  escape = (e) => {
+    if (
+      e.key === "Escape" &&
+      !document.querySelector("dialog[open], :popover-open")
+    )
+      this.setState({ visible: false });
+  };
+  resume = (e) => {
+    if (e.persisted) this.link?.connect();
+  };
+  snapshot = () => {
+    const {
+      project,
+      options,
+      permissions,
+      preset,
+      session,
+      prompt,
+      mode,
+      parent,
+    } = this.state;
+    return {
+      project,
+      options,
+      permissions,
+      preset,
+      history: session.id,
+      prompt,
+      mode,
+      parent,
+      attachments: this.state.attachments,
+    };
+  };
+  receive = ({ history, ...patch }) => {
+    if (this.state.prompt.length > 262144) delete patch.prompt;
+    if (history !== undefined && history !== this.state.session.id)
+      patch.session = new Session(history);
+    if (patch.options) patch.options = profile(patch.options);
+    this.setState(patch, patch.session ? this.poll : undefined);
+  };
   componentDidUpdate(_, previous) {
     const state = this.state;
     if (
@@ -76,7 +136,26 @@ class Workspace extends Component {
       }
       initial = restoreWorkspace(info, saved);
     }
+    if (
+      !this.link?.connected &&
+      this.latest !== undefined &&
+      info.latest &&
+      info.latest !== this.latest &&
+      info.latest !== this.state.session.id
+    ) {
+      initial.session = new Session(info.latest);
+      initial.parent = "";
+    }
+    this.latest = info.latest;
     this.setState({ info, connection: "", ...initial }, () => {
+      if (!this.link) {
+        this.link = new WorkspaceLink(
+          this.props.api.key,
+          this.snapshot,
+          this.receive,
+        );
+        this.link.connect();
+      }
       const issue = info.download_issue;
       if (
         issue?.access &&
@@ -105,7 +184,10 @@ class Workspace extends Component {
     return info;
   };
   poll = async () => {
-    if (this.pending) return;
+    if (this.pending) {
+      this.again = true;
+      return;
+    }
     this.pending = true;
     try {
       const info = await this.refresh();
@@ -123,10 +205,18 @@ class Workspace extends Component {
       this.setState({ connection: err.message });
     } finally {
       this.pending = false;
+      if (this.again) {
+        this.again = false;
+        this.poll();
+      }
     }
   };
   open = (id) => {
-    this.setState({ session: new Session(id), error: "" }, this.poll);
+    this.link?.send({ history: id, parent: "" });
+    this.setState(
+      { session: new Session(id), parent: "", error: "" },
+      this.poll,
+    );
   };
   start = async (route, data) => {
     const result = await this.props.api.request(route, data);
@@ -143,7 +233,11 @@ class Workspace extends Component {
     }
     document.querySelector("#models").close();
     this.setState({ visible: false });
-    this.open(result.id);
+    if (route === "import") this.open(result.id);
+    else {
+      this.latest = result.id;
+      this.setState({ session: new Session(result.id), parent: "" }, this.poll);
+    }
   };
   manage = () => this.showLibrary(null);
   retryDownload = () => this.showLibrary(this.state.info.download_issue);
@@ -159,18 +253,28 @@ class Workspace extends Component {
       this.state.options,
       file,
     );
-    this.setState({
-      preset,
-      options: !preset && source ? { ...options, ...source } : options,
-      ...(options.isolated
-        ? { permissions: { external: false, access: false, internet: false } }
-        : {}),
-    });
+    this.setState(
+      {
+        preset,
+        options: !preset && source ? { ...options, ...source } : options,
+        ...(options.isolated
+          ? { permissions: { external: false, access: false, internet: false } }
+          : {}),
+      },
+      () => this.share(["preset", "options", "permissions"]),
+    );
   };
+  share = (keys) =>
+    this.link?.send(
+      Object.fromEntries(keys.map((key) => [key, this.state[key]])),
+    );
   set = (key) => (value) =>
-    this.setState((s) => ({
-      [key]: typeof value === "function" ? value(s[key]) : value,
-    }));
+    this.setState(
+      (s) => ({
+        [key]: typeof value === "function" ? value(s[key]) : value,
+      }),
+      () => this.share([key]),
+    );
   render({ api }, state) {
     const { info, dark, options, visible, connection } = state;
     const status = connection ? "Offline" : info?.status || "Connecting";
@@ -194,6 +298,16 @@ class Workspace extends Component {
           <span id="status" role="status" data-status={status}>
             {status}
           </span>
+          {info?.active && visible && (
+            <button
+              id="stopDrawer"
+              title="Stop task"
+              disabled={status === "Stopping"}
+              onClick={this.act(() => api.request("stop", { id: info.active }))}
+            >
+              <Square />
+            </button>
+          )}
           <a
             id="watch"
             href="/watch/"
@@ -217,7 +331,7 @@ class Workspace extends Component {
             aria-expanded={visible}
             onClick={() => this.setState({ visible: !visible })}
           >
-            <SlidersHorizontal />
+            {visible ? <X /> : <SlidersHorizontal />}
           </button>
         </header>
         {info ? (
@@ -229,9 +343,18 @@ class Workspace extends Component {
               setPermissions={this.set("permissions")}
               setOptions={this.set("options")}
               setPreset={this.set("preset")}
-              openHost={() => this.setState({ hostOpen: true })}
+              openHost={() =>
+                this.setState({ hostOpen: { options, prompt: state.prompt } })
+              }
             />
-            <Chat {...props} open={this.open} write={this.set("prompt")} />
+            <Chat
+              {...props}
+              open={this.open}
+              write={this.set("prompt")}
+              setMode={this.set("mode")}
+              setParent={this.set("parent")}
+              setAttachments={this.set("attachments")}
+            />
             <Library
               key={state.retry?.id || options.file}
               {...props}
@@ -242,6 +365,7 @@ class Workspace extends Component {
             {state.hostOpen && (
               <Host
                 {...props}
+                {...state.hostOpen}
                 close={() => this.setState({ hostOpen: false })}
               />
             )}

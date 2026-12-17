@@ -103,12 +103,19 @@ def test_live_history_reconnects_and_preserves_reading_position(service, page):
 
     app.runtime.run = stream
     try:
+        page.click("label:has([value=harness])")
+        page.click("aside summary")
+        page.fill("#temperature", "0.25")
+        page.fill("#request_minutes", "22")
         page.fill("#prompt", "keep track")
         page.click("#send")
         output = page.locator("#output")
         expect(output).to_contain_text("checkpoint one")
         page.reload()
         expect(output).to_contain_text("checkpoint one")
+        expect(page.locator("#temperature")).to_have_value("0.25")
+        expect(page.locator("#request_minutes")).to_have_value("22")
+        expect(page.locator("[value=harness]")).to_be_checked()
         expect(page.locator("#export")).to_be_disabled()
         page.set_viewport_size({"width": 390, "height": 844})
         output.evaluate("e => {e.scrollTop=0; e.dispatchEvent(new Event('scroll'))}")
@@ -187,8 +194,9 @@ def test_preset_project_and_tab_have_distinct_lifetimes(service, page):
     )
     fresh = page.context.new_page()
     fresh.goto(url + "/#" + app.key)
-    expect(fresh.locator("#project")).to_have_value("sandbox")
-    expect(fresh.locator("#preset")).to_have_value("48")
+    expect(fresh.locator("#project")).to_have_value("case-42")
+    expect(fresh.locator("#preset")).to_have_value("my-settings")
+    expect(fresh.locator("#access")).not_to_be_checked()
     expect(fresh.locator("html")).not_to_have_class("dark")
     fresh.select_option("#preset", "my-settings")
     expect(fresh.locator("#temperature")).to_have_value("0.45")
@@ -229,6 +237,8 @@ def test_all_model_controls_have_accessible_help(service, page, monkeypatch):
         page.locator("#numbers input").evaluate_all("els=>els.map(e=>e.id)")
     ) == set(hints)
     hints.update(
+        deadline_minutes="no deadline",
+        request_minutes="no timeout",
         preset="billions",
         file="defaults",
         mtp="Multi-token",
@@ -501,8 +511,19 @@ def test_anonymous_rejection_prompts_once_and_reuses_token(
     expect(page.locator("#notice")).to_contain_text("hf_")
     verified_hub.assert_not_called()
     page.fill("#token", "hf_privateTestValue")
-    page.click("#download")
-    expect(page.locator("#status")).to_have_text("Finished")
+
+    def download_and_check_selection():
+        with page.expect_response("**/download") as request:
+            page.click("#download")
+        ident = request.value.json()["id"]
+        expect(page.locator("#models")).not_to_be_visible()
+        expect(page.locator("#history")).to_have_value(ident)
+        expect(page.locator("#output")).to_contain_text("Installed " + file)
+        expect(page.locator("#status")).to_have_text("Finished")
+        expect(page.locator("#file")).to_have_value(file)
+        expect(page.locator("#remove")).to_be_enabled()
+
+    download_and_check_selection()
     assert app.info()["token_saved"] and file in app.info()["models"]
     assert "hf_privateTestValue" not in json.dumps(app.info())
     page.reload()
@@ -515,8 +536,7 @@ def test_anonymous_rejection_prompts_once_and_reuses_token(
     page.once("dialog", lambda d: d.accept())
     page.click("#remove")
     expect(page.locator("#notice")).to_have_text("Removed")
-    page.click("#download")
-    expect(page.locator("#remove")).to_be_enabled()
+    download_and_check_selection()
     assert get.call_count == 5
     assert verified_hub.call_count == 2
     for call in get.call_args_list[1:]:
@@ -533,8 +553,7 @@ def test_anonymous_rejection_prompts_once_and_reuses_token(
     page.once("dialog", lambda d: d.accept())
     page.click("#remove")
     expect(page.locator("#notice")).to_have_text("Removed")
-    page.click("#download")
-    expect(page.locator("#remove")).to_be_enabled()
+    download_and_check_selection()
     assert get.call_count == 7
     assert verified_hub.call_count == 2
     assert all(
@@ -750,12 +769,168 @@ def test_stats_live_history_and_untrusted_chat(page, service):
     expect(page.locator("#stats")).to_have_count(0)
 
 
+def test_shared_tabs_reconnect_rehydrate_stop_and_follow_up(service, page):
+    app, url = service
+
+    def run(data, log, cancel):
+        log("===== Assistant =====")
+        log("answer to " + data["prompt"])
+        if data["prompt"] == "running":
+            cancel.wait(25)
+        return "answer to " + data["prompt"]
+
+    app.runtime.run = Mock(side_effect=run)
+    page.fill("#project", "shared")
+    page.click("aside summary")
+    page.fill("#top_k", "35")
+    page.click("label:has([value=direct])")
+    page.fill("#prompt", "shared unsent draft")
+    second = page.context.new_page()
+    second.add_init_script("""window.sockets=[];window.WebSocket=class extends WebSocket {
+      constructor(...args){ super(...args); window.sockets.push(this) }
+    }""")
+    try:
+        second.goto(url + "/#" + app.key)
+        expect(second.locator("#prompt")).to_have_value("shared unsent draft")
+        expect(second.locator("#project")).to_have_value("shared")
+        expect(second.locator("#top_k")).to_have_value("35")
+        expect(second.locator("[value=direct]")).to_be_checked()
+        with second.expect_websocket(timeout=5000) as connection:
+            second.evaluate("sockets[0].close()")
+            page.fill("#prompt", "running")
+        assert connection.value.url.endswith("/sync")
+        expect(second.locator("#prompt")).to_have_value("running")
+        second.click("#send")
+        for tab in [page, second]:
+            expect(tab.locator("#stop")).to_be_visible()
+            expect(tab.locator("#working")).to_be_visible()
+            expect(tab.locator("#output")).to_contain_text("answer to running")
+        ident = app.active
+        second.reload()
+        expect(second.locator("#history")).to_have_value(ident)
+        expect(second.locator("#output")).to_contain_text("answer to running")
+        page.set_viewport_size({"width": 320, "height": 568})
+        page.click("#settings")
+        expect(page.locator("#stopDrawer")).to_be_visible()
+        page.click("#stopDrawer")
+        page.click("#settings")
+        for tab in [page, second]:
+            expect(tab.locator("#status")).to_have_text("Stopped", timeout=3000)
+            expect(tab.locator("#working")).to_have_count(0)
+        second.click("#continue")
+        expect(page.locator("#continue")).to_have_attribute("aria-pressed", "true")
+        second.fill("#prompt", "one more request")
+        second.click("#send")
+        expect(page.locator("#output")).to_contain_text("answer to one more request")
+        expect(page.locator("#output")).to_contain_text("Earlier user")
+        assert app.runtime.run.call_count == 2
+        assert app.runtime.run.call_args.args[0]["history"] == [
+            {"role": "user", "content": "running"},
+            {"role": "assistant", "content": "answer to running"},
+        ]
+        expect(page.locator("#history")).not_to_have_value(ident)
+        page.click("#new")
+        expect(second.locator("#history")).to_have_value("")
+        expect(second.locator("#prompt")).to_have_value("")
+    finally:
+        app.stop()
+        second.close()
+
+
+def test_task_finishes_while_tab_disconnected_no_resubmit(service, page):
+    app, url = service
+    app.runtime.run = Mock(return_value="one answer")
+    second = page.context.new_page()
+    try:
+        second.goto(url + "/#" + app.key)
+        page.fill("#prompt", "shared before disconnect")
+        expect(second.locator("#prompt")).to_have_value("shared before disconnect")
+        second.goto("about:blank")
+        page.click("#send")
+        expect(page.locator("#status")).to_have_text("Finished")
+        ident = app.latest
+        page.fill("#prompt", "my next question")
+        second.goto(url + "/")
+        expect(second.locator("#history")).to_have_value(ident)
+        expect(second.locator("#output")).to_contain_text("shared before disconnect")
+        expect(second.locator("#prompt")).to_have_value("my next question")
+        assert app.runtime.run.call_count == 1
+    finally:
+        second.close()
+
+
+def test_small_screen_advanced_deadlines_and_model_card(service, page):
+    app, _ = service
+    for field in ("deadline_minutes", "request_minutes"):
+        expect(page.locator("#" + field)).to_have_value("")
+    expect(page.locator("#modelCard a")).to_have_attribute(
+        "href", "https://huggingface.co/" + PRESETS["48"]["repo"]
+    )
+    page.set_viewport_size({"width": 320, "height": 568})
+    page.click("#settings")
+    page.click("aside summary")
+    page.fill("#deadline_minutes", "90")
+    page.fill("#request_minutes", "12")
+    expect(page.locator("#timeWarning")).to_contain_text("stop work")
+    for width, height in [(320, 568), (375, 640), (700, 320), (844, 390), (1280, 720)]:
+        page.set_viewport_size({"width": width, "height": height})
+        assert page.locator("aside").evaluate("el=>el.scrollWidth<=el.clientWidth")
+        for selector in (
+            "#project",
+            "#deadline_minutes",
+            "#layers",
+            "#savePreset",
+            "#hostReview",
+        ):
+            control = page.locator(selector)
+            control.scroll_into_view_if_needed()
+            box = control.bounding_box()
+            assert (
+                0 <= box["x"]
+                and box["x"] + box["width"] <= width
+                and 0 <= box["y"]
+                and box["y"] + box["height"] <= height
+            )
+    page.fill("#prompt", "deadline")
+    page.click("#send")
+    expect(page.locator("#status")).to_have_text("Finished")
+    assert (
+        app.runtime.data["deadline_minutes"] == 90
+        and app.runtime.data["request_minutes"] == 12
+    )
+
+
+def test_paste_reaches_controller_with_only_referenced_image(service, page):
+    app, _ = service
+    page.evaluate("""async () => {
+        const canvas=document.createElement('canvas');
+        canvas.width=canvas.height=2;
+        const blob=await new Promise(resolve=>canvas.toBlob(resolve));
+        const dt=new DataTransfer();
+        dt.items.add(new File([blob],"screenshot.png",{type:"image/png"}));
+        document.querySelector('#prompt').dispatchEvent(new ClipboardEvent("paste",{bubbles:true,clipboardData:dt}));
+    }""")
+    expect(page.locator("#prompt")).to_have_value(re.compile("/project/attachment-"))
+    file = page.input_value("#prompt").strip().split("/")[-1]
+    assert (app.root / "attachments" / "sandbox" / file).read_bytes() == (
+        app.projects / "sandbox" / file
+    ).read_bytes()
+    page.click("#send")
+    expect(page.locator("#output")).to_contain_text(file)
+    expect(page.locator("#output .turn").first).not_to_contain_text("Activity")
+    expect(page.locator("#output")).to_contain_text("Activity")
+    assert app.runtime.data["images"][0]["image_url"]["url"].startswith(
+        "data:image/png;base64,"
+    )
+    assert "base64" not in page.inner_text("#output")
+
+
 def test_browser(service, page, tmp_path):
 
     app, url = service
     expect(page.locator("#status")).to_have_text("Ready")
     expect(page.locator("html")).to_have_class("dark")
-    expect(page.locator("input[value=direct]")).to_be_checked()
+    expect(page.locator("input[value=harness]")).to_be_checked()
     expect(page.locator("#preset")).to_have_value("48")
     for field in ("access", "internet", "mtp"):
         expect(page.locator("#" + field)).to_be_checked()
@@ -809,7 +984,6 @@ def test_browser(service, page, tmp_path):
     expect(page.locator("#prompt")).not_to_have_value("")
     assert list((app.projects / "sandbox").glob("*.png"))
     page.fill("#prompt", "test task")
-    page.click("label:has([value=harness])")
     page.uncheck("#internet")
     page.click("#send")
     expect(page.locator("#output")).to_contain_text("<script>")

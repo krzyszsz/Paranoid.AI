@@ -182,7 +182,9 @@ def test_container_limits_and_no_browser_publication(monkeypatch, tmp_path, key)
     monkeypatch.setattr("paranoid_ai.runtime.docker", seen)
     monkeypatch.setattr("paranoid_ai.runtime.check", Mock())
     engine = Llama(tmp_path, tmp_path)
-    engine.start({**preset, "local_api_key": "ignored"}, print, Mock())
+    cancel = Mock()
+    cancel.is_set.return_value = False
+    engine.start({**preset, "local_api_key": "ignored"}, print, cancel)
     args = seen.call_args_list[0].args
     assert args[0] == "create" and seen.call_args.args == ("start", "id")
     assert (

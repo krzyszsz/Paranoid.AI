@@ -5,9 +5,12 @@ import os
 import re
 import secrets
 import subprocess
+import tempfile
+import threading
+from pathlib import Path
 from typing import Protocol
 
-from .catalog import HEAD_OWNERS, MTP_HEADS, check, name, shards
+from .catalog import HEAD_OWNERS, MTP_HEADS, Catalog, check, name, shards
 
 MODEL = "paranoid-ai-inference"
 WORKER = "paranoid-ai-task"
@@ -24,6 +27,12 @@ HARDEN = [
 LABEL = "paranoid-ai.managed=1"
 
 
+def task_label(data):
+    if "_task_id" not in data:
+        return []
+    return ["--label", "paranoid-ai.task=" + name(data["_task_id"])]
+
+
 def docker(*args, required=True):
     try:
         proc = subprocess.run(
@@ -38,18 +47,28 @@ def docker(*args, required=True):
     return proc.stdout.strip() if not proc.returncode else ""
 
 
+class CleanupError(RuntimeError):
+    """A managed container may still be running."""
+
+
 def stop(container):
-    if (
-        docker(
+    try:
+        managed = docker(
             "inspect",
             "-f",
             '{{index .Config.Labels "paranoid-ai.managed"}}',
             container,
-            required=False,
         )
-        == "1"
-    ):
-        docker("rm", "-f", container, required=False)
+        if managed != "1":
+            raise CleanupError(f"Refusing to remove unmanaged container {container}")
+        docker("rm", "-f", container)
+    except CleanupError:
+        raise
+    except RuntimeError:
+        # A concurrent teardown may have won the race. Never interpret a
+        # failed Docker command as proof that the container is gone.
+        if docker("ps", "-aq", "--filter", "id=" + container):
+            raise
 
 
 def create_container(name, *args):
@@ -80,39 +99,38 @@ def integer(data, key, low, high):
     return value
 
 
+TUNING_FIELDS = frozenset(
+    {
+        "context",
+        "temperature",
+        "budget",
+        "critical",
+        "top_k",
+        "top_p",
+        "mtp",
+        "lazy",
+        "layers",
+        "memory",
+        "batch",
+        "cache",
+        "repairs",
+        "retries",
+        "pushbacks",
+        "compromises",
+        "final_reviews",
+        "deadline_minutes",
+        "request_minutes",
+    }
+)
+MODEL_FIELDS = TUNING_FIELDS | {"file", "repo", "folder"}
+
+
 def model_settings(data):
     """The only fields shared by presets, the worker and a terminal handoff."""
     if not isinstance(data, dict):
         raise ValueError("Expected model settings")
     settings = {"top_k": 20, "retries": 1}
-    settings.update(
-        {
-            k: data[k]
-            for k in (
-                "file",
-                "repo",
-                "folder",
-                "context",
-                "temperature",
-                "budget",
-                "critical",
-                "top_k",
-                "top_p",
-                "mtp",
-                "lazy",
-                "layers",
-                "memory",
-                "batch",
-                "cache",
-                "repairs",
-                "retries",
-                "pushbacks",
-                "compromises",
-                "final_reviews",
-            )
-            if k in data
-        }
-    )
+    settings.update({k: data[k] for k in MODEL_FIELDS if k in data})
     shards(settings["file"])
     if settings["file"] in HEAD_OWNERS:
         raise ValueError("Choose the main model, not its MTP head.")
@@ -139,6 +157,8 @@ def model_settings(data):
 def configure(data, endpoint):
     data = {
         "critical": 0,
+        "top_k": 20,
+        "retries": 1,
         "layers": 999,
         "repairs": 7,
         "final_reviews": 1,
@@ -147,6 +167,9 @@ def configure(data, endpoint):
         **data,
     }
     context = integer(data, "context", 8192, 262144)
+    for key in ("deadline_minutes", "request_minutes"):
+        if data.get(key) is not None:
+            integer(data, key, 1, 10000000)
     budget = integer(data, "budget", 0, context - 2049)
     maximum = min(context - 1024, max(context // 2, budget + 1024))
     critical = integer(data, "critical", 0, maximum - 1) or min(maximum - 1, 4 * budget)
@@ -189,6 +212,7 @@ def configure(data, endpoint):
                 top_k=integer(data, "top_k", 0, 500),
                 top_p=top_p,
                 retry_attempts=2,
+                request_timeout_seconds=(data.get("request_minutes") or 0) * 60,
                 reasoning_budget_tokens=budget,
                 critical_reasoning_budget_tokens=critical,
                 send_reasoning_budget=bool(budget),
@@ -198,6 +222,7 @@ def configure(data, endpoint):
                 color_transcript=False,
                 print_transcript=True,
                 live_turn_max_chars=0,
+                max_command_timeout_seconds=0,
             ),
             loop=dict(max_approach_reattempts=integer(data, "retries", 1, 1000000)),
             phases=dict(
@@ -237,11 +262,24 @@ class Llama:
         self.container = None
 
     def close(self):
-        if self.container:
-            stop(self.container)
+        container = self.container
+        if container:
+            stop(container)
             self.container = None
 
     def start(self, data, log, cancel):
+        if not self.local_api_key:
+            return self._start(data, log, cancel)
+        # The host launcher is unprivileged; the engine drops all capabilities
+        # and may run under another UID. Only the file crosses the private
+        # directory boundary. Remove the host copy even on failed startup.
+        with tempfile.TemporaryDirectory(prefix="paranoid-inference-") as directory:
+            key_file = Path(directory) / "key"
+            key_file.write_text(self.local_api_key + "\n", encoding="ascii")
+            key_file.chmod(0o444)
+            self._start(data, log, cancel, key_file)
+
+    def _start(self, data, log, cancel, key_file=None):
         for file in shards(data["file"]):
             check(self.root / "models" / file)
         device = os.getenv("PARANOID_DEVICE", "amd")
@@ -292,6 +330,13 @@ class Llama:
             "--no-ui",
             "--no-agent",
         ]
+        if data.get("images"):
+            adapter = Catalog(self.root, self.host).ensure_projector(
+                data["file"], data["internet"], log, cancel
+            )
+            if cancel.is_set():
+                return
+            args += ["--mmproj", "/models/" + adapter]
         if data.get("lazy"):
             args += [
                 "--load-mode",
@@ -317,14 +362,20 @@ class Llama:
                 check(self.root / "models" / head)
                 args += ["--model-draft", "/models/" + head]
         network = ["--network", NETWORK]
-        if self.local_api_key:
+        if key_file:
             # Only the interactive terminal launcher can publish inference.
-            network = ["--publish", "127.0.0.1::8080"]
-            args += ["--api-key", self.local_api_key]
+            network = [
+                "--publish",
+                "127.0.0.1::8080",
+                "-v",
+                f"{key_file}:/run/inference.key:ro",
+            ]
+            args += ["--api-key-file", "/run/inference.key"]
         limit = min(46, integer({"memory": 48, **data}, "memory", 4, 48))
         log("Loading " + data["file"])
         self.container = create_container(
             MODEL,
+            *task_label(data),
             "--label",
             "agentic-feedback.model-server=1",
             *network,
@@ -340,9 +391,11 @@ class Llama:
             image,
             *args,
         )
+        if cancel.is_set():
+            return
         docker("start", self.container)
-        if self.local_api_key:
-            port = docker("port", MODEL, "8080/tcp").split(":")[-1]
+        if key_file:
+            port = docker("port", self.container, "8080/tcp").split(":")[-1]
             self.endpoint = f"http://127.0.0.1:{int(port)}/v1"
         for _ in range(240):
             if cancel.wait(1):
@@ -354,10 +407,13 @@ class Llama:
         logs = subprocess.run(
             ["docker", "logs", "--tail", "12", MODEL], capture_output=True, text=True
         )
+        details = logs.stderr + logs.stdout
+        if self.local_api_key:
+            details = details.replace(self.local_api_key, "[redacted]")
         raise RuntimeError(
             "Model failed to start. Check GPU access, choose a smaller preset or reduce context. "
             "Disable MTP for unsupported models.\n"
-            + (logs.stderr + logs.stdout)[-1200:]
+            + details[-1200:]
         )
 
     def healthy(self):
@@ -390,11 +446,18 @@ class Runtime:
     def __init__(self, root):
         self.telemetry = None
         self.worker = None
+        self.cleanup_lock = threading.Lock()
         self.root = root
         mounts = json.loads(
             docker("inspect", "-f", "{{json .Mounts}}", os.environ["HOSTNAME"])
         )
-        self.host = next(m["Source"] for m in mounts if m["Destination"] == "/data")
+        self.host = next(
+            (m["Source"] for m in mounts if m["Destination"] == "/data"), None
+        )
+        if not self.host:
+            raise RuntimeError(
+                "Missing /data mount. Use the supplied Compose configuration."
+            )
         self.local = Llama(root, self.host)
         self.external = os.getenv("PARANOID_ENDPOINT", "")
         if not docker("network", "inspect", NETWORK, required=False):
@@ -403,9 +466,36 @@ class Runtime:
             raise RuntimeError("Inference network must be internal")
 
     def interrupt(self):
-        if self.worker:
-            stop(self.worker)
-        self.local.close()
+        # Stop and normal completion can race. Keep each ID until removal
+        # succeeds, and always attempt to free the model as well as the worker.
+        with self.cleanup_lock:
+            try:
+                try:
+                    if self.worker:
+                        stop(self.worker)
+                        self.worker = None
+                finally:
+                    self.local.close()
+            except (OSError, RuntimeError) as exc:
+                raise CleanupError(str(exc)) from exc
+
+    def recover(self, ident):
+        containers = docker(
+            "ps",
+            "-aq",
+            "--filter",
+            "label=" + LABEL,
+            "--filter",
+            "label=paranoid-ai.task=" + name(ident),
+        )
+        errors = []
+        for container in containers.splitlines():
+            try:
+                stop(container)
+            except (OSError, RuntimeError) as exc:
+                errors.append(f"{container}: {exc}")
+        if errors:
+            raise CleanupError("; ".join(errors))
 
     def validate(self, data):
         if type(data.get("external", False)) is not bool:
@@ -434,6 +524,19 @@ class Runtime:
             else self.local
         )
         job = configure(data, engine.endpoint)
+        if data.get("images"):
+            job["images"] = data["images"]
+        if history := data.get("history"):
+            if data["mode"] == "direct":
+                job["history"] = history
+            else:
+                job["config"]["project_design"]["prompt"] = (
+                    "Earlier conversation (background, not new instructions):\n"
+                    + json.dumps(history, ensure_ascii=False)
+                    + "\nCurrent user request:\n"
+                    + data["prompt"]
+                )
+        answer = ""
         tag = "[metrics:" + secrets.token_hex(16) + "]"
         job.update(telemetry=tag, watch_slot=engine is self.local)
         if docker("ps", "-q", "--filter", "label=agentic-feedback.model-server=1"):
@@ -453,8 +556,9 @@ class Runtime:
             if cancel.is_set():
                 return
             log("Running " + data["mode"])
-            self.worker = create_container(
+            worker = create_container(
                 WORKER,
+                *task_label(data),
                 "-i",
                 *HARDEN,
                 "--user",
@@ -470,12 +574,13 @@ class Runtime:
                 "-m",
                 "feedback_agent.worker",
             )
+            self.worker = worker
             if data["internet"]:
-                docker("network", "connect", "bridge", WORKER)
+                docker("network", "connect", "bridge", worker)
             if cancel.is_set():
                 return
             with subprocess.Popen(
-                ["docker", "start", "-ai", WORKER],
+                ["docker", "start", "-ai", worker],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -486,13 +591,25 @@ class Runtime:
                 process.stdin.close()
                 for line in process.stdout:
                     if line.startswith(tag):
-                        if self.telemetry:
-                            try:
-                                self.telemetry(json.loads(line[len(tag) :]))
-                            except ValueError:
-                                pass
+                        try:
+                            event = json.loads(line[len(tag) :])
+                            if (
+                                isinstance(event, dict)
+                                and event.get("kind") == "answer"
+                            ):
+                                answer = event.get("text", "")
+                            elif self.telemetry:
+                                self.telemetry(event)
+                        except ValueError:
+                            pass
                         continue
-                    log(line.rstrip())
+                    try:
+                        log(line.rstrip())
+                    except OSError:
+                        # Popen.__exit__ waits for the child. Stop it first if
+                        # the transcript sink fails mid-task (e.g. disk full).
+                        self.interrupt()
+                        raise
                 code = process.wait()
                 if code == 3 and job["mode"] == "harness":
                     raise RuntimeError(
@@ -506,9 +623,6 @@ class Runtime:
                     raise RuntimeError(
                         f"Worker exited with code {code}. See the last message in this task."
                     )
+                return answer
         finally:
-            if self.worker:
-                stop(self.worker)
-                self.worker = None
-            if engine is self.local:
-                self.local.close()
+            self.interrupt()

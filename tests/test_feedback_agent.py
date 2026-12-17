@@ -1661,27 +1661,23 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assertIn("[S1 attempt 1] reviewer requested a repair.", plan)
             self.assertEqual(agent.plan_notes, ["[S1 attempt 1] reviewer requested a repair."])
 
-    def test_reused_workspace_marks_new_request_as_authoritative_once(self) -> None:
+    def test_reused_workspace_starts_a_fresh_transcript_and_keeps_the_audit(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             workspace = root / "workspace"
             first = load_test_agent(root, workspace, prompt="Build the first artifact.")
             first.initialize()
+            original = first.conversation.full_path.read_bytes()
 
             second = load_test_agent(root, workspace, prompt="Build the second artifact.")
-            turns_before = len(second.conversation.turns)
+            self.assertEqual(second.conversation.turns, [])
             second.initialize()
-            turns_after = len(second.conversation.turns)
             second.initialize()
 
-            self.assertEqual(turns_after, turns_before + 2)
-            self.assertEqual(len(second.conversation.turns), turns_after)
-            self.assertIn("WORKFLOW_RUN_BOUNDARY", second.conversation.turns[-2].content)
-            self.assertIn("authoritative current request", second.conversation.turns[-2].content)
+            self.assertEqual([turn.role for turn in second.conversation.turns], ["system", "user"])
             self.assertIn("Build the second artifact.", second.conversation.turns[-1].content)
-            self.assertIn("Build the first artifact.", json.dumps([
-                turn.content for turn in second.conversation.turns[:-2]
-            ]))
+            self.assertNotIn("first artifact", second.conversation.path.read_text())
+            self.assertEqual(first.conversation.full_path.read_bytes(), original)
 
     def test_git_evidence_ignores_configured_workflow_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -3601,7 +3597,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assertIn("observability, not task progress", call_text)
             self.assertIn("stop_satisfied", call_text)
             self.assertIn("original request's explicit success or failure meaning", call_text)
-            transcript = (workspace / ".agent_state" / "conversation.full.jsonl").read_text(encoding="utf-8")
+            transcript = agent.conversation.full_path.read_text(encoding="utf-8")
             self.assertIn("TOOL_PROGRESS_REVIEW_RESULT", transcript)
             self.assertIn("waiting for input", transcript)
             self.assertIn("running_command", transcript)
@@ -3654,7 +3650,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assertEqual(decision["decision"], "continue")
             self.assertTrue(decision["protocol_error"])
             self.assertIn("progress model unavailable", decision["review_error"])
-            transcript = (workspace / ".agent_state" / "conversation.full.jsonl").read_text(encoding="utf-8")
+            transcript = agent.conversation.full_path.read_text(encoding="utf-8")
             self.assertIn("TOOL_PROGRESS_REVIEW_RESULT", transcript)
             self.assertNotIn("FEEDBACK_AGENT_RESPONSE", transcript)
 
@@ -5511,7 +5507,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assertEqual(results[0]["returncode"], 126)
             self.assertTrue(results[0]["blocked_by_tool_verifier"])
             self.assertIn("dd", results[0]["stderr"])
-            transcript = (workspace / ".agent_state" / "conversation.jsonl").read_text(encoding="utf-8")
+            transcript = agent.conversation.path.read_text(encoding="utf-8")
             self.assertIn("TOOL_CALL_VERIFICATION_RESULT", transcript)
             self.assertEqual(agent.feedback_client.calls, [])
 
@@ -5942,7 +5938,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent.model_turns.feedback_chat("Review the first file.")
 
             feedback_context = "\n".join(message["content"] for message in reviewer.calls[0]["messages"])
-            transcript = (workspace / ".agent_state" / "conversation.jsonl").read_text(encoding="utf-8")
+            transcript = agent.conversation.path.read_text(encoding="utf-8")
             self.assertNotIn("IMPLEMENTATION_AGENT_REQUEST", feedback_context)
             self.assertNotIn("IMPLEMENTATION_AGENT_RESPONSE", feedback_context)
             self.assertNotIn("Create the first file.", feedback_context)
@@ -5967,8 +5963,8 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent.model_turns.feedback_chat("Review the first file.")
 
             feedback_context = "\n".join(message["content"] for message in reviewer.calls[0]["messages"])
-            transcript = (workspace / ".agent_state" / "conversation.jsonl").read_text(encoding="utf-8")
-            full_transcript = (workspace / ".agent_state" / "conversation.full.jsonl").read_text(encoding="utf-8")
+            transcript = agent.conversation.path.read_text(encoding="utf-8")
+            full_transcript = agent.conversation.full_path.read_text(encoding="utf-8")
             self.assertIn("secret answer scratchpad", raw)
             self.assertNotIn("visible reasoning omitted", feedback_context)
             self.assertNotIn("secret answer scratchpad", feedback_context)
@@ -9654,7 +9650,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assertIn("final_review:verification_evidence:0", review["evidence_reviewed"])
             self.assertTrue(all(item.startswith("final_review:") for item in review["evidence_reviewed"]))
             self.assertEqual(review["summary"], "Keep the current approach based on final review evidence.")
-            transcript = (workspace / ".agent_state" / "conversation.jsonl").read_text(encoding="utf-8")
+            transcript = agent.conversation.path.read_text(encoding="utf-8")
             self.assertIn("APPROACH_REVIEW_RESULT", transcript)
             self.assertIn("Keep the current approach based on final review evidence", transcript)
             self.assertEqual(len(agent.feedback_client.calls), 2)
@@ -9744,7 +9740,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
 
             self.assertEqual(review["status"], HARNESS_PROTOCOL_ERROR_STATUS)
             self.assertEqual(review["decision"], "stop_unresolved")
-            transcript = (workspace / ".agent_state" / "conversation.jsonl").read_text(encoding="utf-8")
+            transcript = agent.conversation.path.read_text(encoding="utf-8")
             self.assertIn(HARNESS_EFFECTIVE_REVIEW_MARKER, transcript)
             self.assertIn("approach_review_context_failure", transcript)
 
@@ -17192,7 +17188,7 @@ assert "ok" in stdout
             self.assertTrue(result["requested"])
             self.assertEqual(result["targets"][0]["status"], "ok")
             research_doc = (workspace / "RESEARCH.md").read_text(encoding="utf-8")
-            transcript = (workspace / ".agent_state" / "conversation.jsonl").read_text(encoding="utf-8")
+            transcript = agent.conversation.path.read_text(encoding="utf-8")
             self.assertIn(url, research_doc)
             self.assertIn("CITATION_MARKER_ALPHA", research_doc)
             self.assertIn("WEB_RESEARCH_TOOL_RESULT", transcript)

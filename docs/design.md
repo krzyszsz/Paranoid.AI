@@ -24,7 +24,8 @@ Controller  --------> model library, presets, history
   publishes on all IPv4 interfaces. The UI reports this setting; it cannot
   broaden its own network access. HTTP is unencrypted. The link
   carries a random session key in the fragment, not a query parameter. The UI
-  removes the fragment and uses the key in a request header. The in-container
+  removes the fragment and uses the key in a request header or authenticated
+  WebSocket subprotocol. The socket also checks the browser origin. The in-container
   CLI reads a private file. Workers do not get either credential.
 - With no credential, the controller downloads anonymously, including during
   first-run setup. A supplied or saved token is verified before use. A rejected
@@ -38,7 +39,12 @@ Controller  --------> model library, presets, history
 - The controller admits one operation at a time. A fixed Docker name prevents
   managed inference from overlapping with a second launch, including the
   benchmark runner and host CLI. Cleanup uses the container ID created by the
-  operation. If a fixed name is still taken after a reboot, creation retries
+  operation. One controller holds the data directory lock. After a crash
+  it uses the pending task ID and managed label to remove its orphaned
+  containers and report the interruption without replaying the task.
+  Failed cleanup keeps the task marker and blocks new runs until recovery.
+  A concurrent removal counts as success only if Docker confirms the ID is gone.
+  If a fixed name is still taken after a reboot, creation retries
   once after removing only an exited, app-labelled container by ID without
   force. Unrelated servers outside this convention are not managed.
 - An ordinary task can change the selected project and send its contents
@@ -58,16 +64,18 @@ Controller  --------> model library, presets, history
   to the launcher or turn on a persistent host mode. Once confirmed, the
   workflow runs as that account, with no filesystem sandbox. By default the
   terminal checks consent again immediately before each model command or
-  file write. Declining stops the task. Unattended mode requires a matching
+  file write. A grant for all remaining actions belongs to this agent only.
+  Declining stops the task. Unattended mode requires a matching
   request and command-line flag. Neither mode mediates child processes.
   Inference stays in Docker on an ephemeral loopback port with a
-  per-session API key. Each task gets a fresh transcript below
+  per-session API key mounted read-only from a temporary file, not passed in
+  command arguments. The host copy is removed after startup. Each task gets a fresh transcript below
   `.agent_state/host-*` and separate `.paranoid-host-*.md` runbook names.
   Tool review and checks remain active, but do not provide containment.
   Never use this mode with untrusted inputs or weights.
 - The worker samples the managed engine's active slot and reads completion
-  timings and token counts from responses. A per-task tag separates these
-  numeric events from transcript lines. The controller keeps live counters
+  timings and token counts from responses. A per-task tag separates numeric
+  events and the final answer from transcript lines. The controller keeps live counters
   and saves a separate statistics file when a task ends. Imported text and
   model replies cannot supply run statistics. External endpoints receive
   no extra polling requests.
@@ -76,7 +84,8 @@ Controller  --------> model library, presets, history
 
 | Area | Responsibility |
 |---|---|
-| `frontend/main.jsx`, `session.js` | Workspace state, polling, authenticated API, transcript paging and export |
+| `frontend/main.jsx`, `session.js`, `paranoid_ai/sync.py` | Authenticated WebSocket, workspace state, polling fallback, transcript paging and export |
+| `paranoid_ai/conversations.py`, `attachments.py` | Per-run results, role-preserving follow-ups and bounded image input |
 | `frontend/Chat.jsx`, `Settings.jsx` | Transcript, prompt, attachments, modes, model library and settings |
 | `feedback_agent/telemetry.py`, `paranoid_ai/stats.py`, `frontend/RunStats.jsx` | Engine measurements, per-task totals and live display |
 | `paranoid_ai/server.py`, `catalog.py` | Local API, job lifecycle, data directory, GGUF downloads and checksums |
@@ -94,12 +103,21 @@ Controller  --------> model library, presets, history
 The collaborators share one workflow instance. A request, a model claim, an
 observed tool result and an accepted review are different kinds of evidence.
 The harness controls status transitions; the model chooses solutions and repairs.
-A new submission starts a new workflow. Within a reused project, historical
-transcript entries can provide context but do not mark new work complete.
-Browser imports are for viewing, not execution. Chat history and named presets
-are controller files. The browser stores the theme locally and tracks the active
-workspace and private session key in tab storage. A new session never restores
-host consent or enables an external engine.
+A new submission starts a new workflow. Each worker writes a separate
+transcript under `.agent_state/run-*/` and never loads an older transcript as
+chat history. The latest non-host summary stays at `.agent_state/summary.json`.
+Browser imports are for viewing, not execution. A follow-up is explicitly
+linked to a saved result in the same project. It carries bounded user and
+assistant turns, never a parsed display log or previous tool authorizations.
+Explicit image references use the original uploads, not paths supplied by
+models. The worker adds image bytes only when constructing the model request.
+
+Open tabs share the in-memory draft, mode, selection, settings and permissions.
+WebSocket acknowledgements protect pending edits from older echoes. The
+controller remains authoritative for accepted runs. Polling retrieves per-ID
+log pages and counters even during reconnection. Reconnecting never resubmits
+commands. Last-tab disconnect clears the shared draft; tab storage retains
+navigation and the session key. Neither host grants nor credentials are synced.
 
 The runtime adapter deals with process startup and connectivity; the worker
 speaks an OpenAI-compatible chat protocol. A managed GPU backend can change

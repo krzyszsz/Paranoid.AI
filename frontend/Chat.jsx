@@ -10,6 +10,9 @@ import {
   Square,
   ArrowUp,
   RefreshCw,
+  Reply,
+  LoaderCircle,
+  TriangleAlert,
 } from "lucide-preact";
 import { Help } from "./Settings.jsx";
 import { modelName, transcript } from "./session.js";
@@ -80,18 +83,45 @@ export function Chat({
   write,
   manage,
   retryDownload,
+  mode,
+  setMode,
+  parent,
+  setParent,
+  attachments,
+  setAttachments,
 }) {
-  const [mode, setMode] = useState("direct");
   const [uploading, setUploading] = useState(false);
+  const [sending, setSending] = useState(false);
   const text = session.text;
   const stats =
     info.active && info.active === session.id ? info.stats : session.stats;
   const submit = act(async () => {
     if (!prompt.trim()) return document.querySelector("#prompt").focus();
+    if (prompt.length > 262144) return;
     if (!info.models.includes(options.file) && !permissions.external)
       return manage();
-    await start("run", { ...options, ...permissions, mode, project, prompt });
-    write("");
+    if (sending) return;
+    setSending(true);
+    try {
+      const files = attachments.filter((name) =>
+        prompt.includes("/project/" + name),
+      );
+      await start("run", {
+        ...options,
+        ...permissions,
+        mode,
+        project,
+        prompt,
+        parent,
+        attachments: files,
+      });
+      setAttachments((current) =>
+        current.filter((name) => !attachments.includes(name)),
+      );
+      write((p) => (p === prompt ? "" : p));
+    } finally {
+      setSending(false);
+    }
   });
   const attach = act(async (e) => {
     const files =
@@ -104,10 +134,12 @@ export function Chat({
     try {
       for (const file of files) {
         const name = await api.upload(file, project);
+        setAttachments((old) => [...old, name]);
         write((p) => p + " /project/" + name + " ");
       }
     } finally {
       setUploading(false);
+      if (e.target.type === "file") e.target.value = "";
     }
   });
   const save = () => {
@@ -142,6 +174,7 @@ export function Chat({
           onClick={() => {
             open("");
             write("");
+            setAttachments([]);
             document.querySelector("#prompt").focus();
           }}
         >
@@ -208,8 +241,40 @@ export function Chat({
         </div>
       )}
       <footer>
+        {session.resumable && !info.active && (
+          <button
+            id="continue"
+            aria-pressed={!!parent}
+            title="Include earlier user requests and final answers in a new task for this project"
+            onClick={() => {
+              setParent(parent ? "" : session.id);
+              document.querySelector("#prompt").focus();
+            }}
+          >
+            <Reply />
+            {parent ? "Including earlier turns" : "Follow up"}
+          </button>
+        )}
+        {info.active && (
+          <div id="working" role="status">
+            <LoaderCircle />
+            {info.status === "Stopping"
+              ? "Stopping"
+              : info.status === "Downloading"
+                ? "Downloading model"
+                : stats?.live
+                  ? stats.live.generated
+                    ? "Generating"
+                    : "Reading prompt"
+                  : stats?.calls
+                    ? "Working"
+                    : "Starting task"}
+          </div>
+        )}
         <div id="error" role="alert">
           {connection ||
+            (prompt.length > 262144 &&
+              "Draft too large to sync or send. Shorten it to 262,144 characters or use a project file.") ||
             error ||
             (info.download_issue ? (
               <button id="retryDownload" onClick={retryDownload}>
@@ -226,7 +291,11 @@ export function Chat({
           <textarea
             id="prompt"
             aria-label="Prompt"
-            placeholder="Ask a question or describe a task…"
+            placeholder={
+              parent
+                ? "What should change or happen next?"
+                : "Ask a question or describe a task…"
+            }
             rows="4"
             value={prompt}
             onInput={(e) => write(e.target.value)}
@@ -285,12 +354,13 @@ export function Chat({
                 </label>
               ))}
             </div>
-            <Help text="Direct is fast: one answer from your prompt, without tools. Harness takes longer: it plans, acts, tests, challenges and repairs. Each submission starts a new task." />
+            <Help text="Direct gives one answer without tools. Harness plans, acts, tests and repairs. Select Follow up to include earlier requests and answers in a new task." />
             {info.active ? (
               <button
                 id="stop"
                 title="Stop"
-                onClick={act(() => api.request("stop", {}))}
+                disabled={info.status === "Stopping"}
+                onClick={act(() => api.request("stop", { id: info.active }))}
               >
                 <Square />
               </button>
@@ -298,7 +368,7 @@ export function Chat({
               <button
                 id="send"
                 title="Run task"
-                disabled={uploading}
+                disabled={uploading || sending || prompt.length > 262144}
                 onClick={submit}
               >
                 <ArrowUp />
@@ -317,6 +387,14 @@ export function Chat({
             {options.mtp && !permissions.external ? " · MTP" : ""}
           </span>
           <span id="modelConfig">
+            {options.deadline_minutes || options.request_minutes ? (
+              <span
+                class="danger"
+                title="A time limit is set. The task may stop before completion."
+              >
+                <TriangleAlert />
+              </span>
+            ) : null}
             {permissions.external
               ? "External"
               : (options.lazy ? "SSD · " : "") +

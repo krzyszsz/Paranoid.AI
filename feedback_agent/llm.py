@@ -1,4 +1,5 @@
 from __future__ import annotations
+from contextvars import ContextVar
 
 import json
 import sys
@@ -268,6 +269,13 @@ class OpenAICompatClient:
             messages,
             system_prompt_as_user=self.cfg.system_prompt_as_user,
         )
+        if images := task_images.get():
+            # Attach at the transport boundary only. Never store base64 in the
+            # transcript, compacted text, tool messages or worker settings.
+            for message in model_messages:
+                if message["role"] == "user":
+                    message["content"] = [{"type": "text", "text": message["content"]}, *images]
+                    break
         payload = {
             "model": self.cfg.model,
             "messages": model_messages,
@@ -397,6 +405,9 @@ def format_assistant_message(msg: dict, *, preserve_reasoning: bool) -> str:
     if content:
         return f"{reasoning_block}\n{content}"
     return reasoning_block
+
+
+task_images = ContextVar("task_images", default=())
 
 
 def _messages_for_model(

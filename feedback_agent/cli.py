@@ -36,6 +36,17 @@ def _compact_summary(summary: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _final_answer(summary: dict[str, Any]) -> str:
+    final = summary.get("final_review") or {}
+    iterations = final.get("iterations") or []
+    last = iterations[-1].get("review") or {} if iterations else {}
+    for report in (final, last):
+        text = report.get("summary")
+        if isinstance(text, str) and text.strip():
+            return text
+    return json.dumps(_compact_summary(summary))
+
+
 def main(*, report_incomplete: bool = False) -> int:
     parser = argparse.ArgumentParser(description="Run the configurable feedback-loop coding agent.")
     parser.add_argument("--config", required=True)
@@ -74,6 +85,9 @@ def main(*, report_incomplete: bool = False) -> int:
         )
     validate_config(config)
     summary = FeedbackLoopAgent(config).run()
+    if report_incomplete:
+        from . import telemetry
+        telemetry.answer(_final_answer(summary))
     mode = config.runtime.final_summary.lower()
     if mode == "full":
         print(json.dumps(summary, indent=2))

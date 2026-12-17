@@ -1,6 +1,32 @@
 """Per-run counters. Never infer measurements from model-visible text."""
 
 import time
+import os
+from pathlib import Path
+
+
+def machine_stats(proc=Path("/proc"), drm=Path("/sys/class/drm")):
+    """Host counters visible to the controller. A missing sensor is not zero."""
+    values = {}
+    try:
+        rows = (proc / "meminfo").read_text().splitlines()
+        memory = {row.split(":")[0]: int(row.split()[1]) * 1024 for row in rows}
+        total = memory["MemTotal"]
+        values.update(ram_total=total, ram_used=total - memory["MemAvailable"])
+    except (OSError, IndexError, KeyError, ValueError):
+        pass
+    node = Path(os.getenv("PARANOID_RENDER_NODE", "/dev/dri/renderD128")).name
+    device = drm / node / "device"
+    for key, file in [
+        ("gpu", "gpu_busy_percent"),
+        ("vram_used", "mem_info_vram_used"),
+        ("vram_total", "mem_info_vram_total"),
+    ]:
+        try:
+            values[key] = int((device / file).read_text())
+        except (OSError, ValueError):
+            continue
+    return values
 
 
 class RunStats:
@@ -16,6 +42,7 @@ class RunStats:
             mtp=bool(settings.get("mtp")) and not settings.get("external"),
             lazy=bool(settings.get("lazy")) and not settings.get("external"),
             calls=0,
+            deadline_minutes=settings.get("deadline_minutes"),
         )
 
     def record(self, event):
@@ -59,6 +86,7 @@ class RunStats:
 
     def snapshot(self, finished=False):
         result = dict(self.state, elapsed=round(time.monotonic() - self.started, 2))
+        result["machine"] = machine_stats()
         if finished:
             result.pop("live", None)
         return result

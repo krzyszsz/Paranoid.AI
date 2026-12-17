@@ -83,7 +83,7 @@ def extract_corpus(
     skipped: defaultdict[str, int] = defaultdict(int)
     profile_index = _benchmark_profile_index(source_root)
     for path in sorted(source_root.rglob("conversation.full.jsonl")):
-        workspace = path.parent.parent.resolve()
+        workspace = _transcript_workspace(path).resolve()
         snapshot, reason = _first_exact_compaction_snapshot(
             path,
             origin_model=profile_index.get(workspace, "unknown"),
@@ -979,7 +979,7 @@ def _first_exact_compaction_snapshot(
     serialized = json.dumps([asdict(turn) for turn in turns], ensure_ascii=False, separators=(",", ":"))
     digest = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
     source = compaction_source_from_turns(turns)
-    task_id = path.parent.parent.name
+    task_id = _transcript_workspace(path).name
     case_id = f"{_safe_id(task_id)}-{digest[:16]}"
     return {
         "version": CORPUS_VERSION,
@@ -998,6 +998,12 @@ def _first_exact_compaction_snapshot(
         "facts": extract_priority_facts(turns),
         "turns": [asdict(turn) for turn in turns],
     }, ""
+
+
+def _transcript_workspace(path: Path) -> Path:
+    """Accept both .agent_state/run-*/ transcripts and legacy flat logs."""
+    parent = path.parent.parent
+    return parent.parent if parent.name == ".agent_state" else parent
 
 
 def extract_priority_facts(turns: list[Turn]) -> list[dict[str, Any]]:

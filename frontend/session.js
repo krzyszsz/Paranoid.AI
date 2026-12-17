@@ -15,7 +15,14 @@ export class LocalApi {
         "Cannot reach Paranoid.AI. Check Docker Compose. Reconnecting automatically.",
       );
     }
-    const result = await response.json();
+    let result;
+    try {
+      result = await response.json();
+    } catch {
+      throw Error(
+        "The controller returned an unreadable response. Check Docker and retry.",
+      );
+    }
     if (!response.ok) throw Error(result.error || response.status);
     return result;
   }
@@ -26,6 +33,75 @@ export class LocalApi {
     if (project) params.set("project", project);
     return (await this.request("upload?" + params, file)).file;
   }
+}
+
+// Reconnect without replaying old commands. Only editable fields are synced;
+// accepted tasks and their transcripts always come from the controller.
+export class WorkspaceLink {
+  constructor(key, snapshot, receive) {
+    this.key = key;
+    this.snapshot = snapshot;
+    this.receive = receive;
+    this.pending = {};
+    this.delay = 300;
+  }
+  connect = () => {
+    if (!this.key || !/^[a-zA-Z0-9_-]+$/.test(this.key)) return;
+    const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+    const socket = (this.socket = new WebSocket(
+      protocol + "//" + location.host + "/sync",
+      ["paranoid", this.key],
+    ));
+    let sent = 0,
+      first = true;
+    const waiting = new Map();
+    this.send = (patch) => {
+      // Keep the draft available in the editing tab if it exceeds the sync
+      // budget. Never retry an oversized frame on every reconnect.
+      if (patch.prompt?.length > 262144) patch = { ...patch, prompt: "" };
+      if (first || socket.readyState !== WebSocket.OPEN) {
+        Object.assign(this.pending, patch);
+        return;
+      }
+      for (const key of Object.keys(patch)) waiting.set(key, sent + 1);
+      socket.send(JSON.stringify(patch));
+      sent++;
+    };
+    socket.onmessage = (event) => {
+      if (socket !== this.socket) return;
+      this.connected = true;
+      const { state, ack } = JSON.parse(event.data);
+      this.delay = 300;
+      if (first) {
+        first = false;
+        const initial = this.snapshot();
+        const missing = Object.fromEntries(
+          Object.entries(initial).filter(([key]) => !(key in state)),
+        );
+        const update = { ...missing, ...this.pending };
+        this.pending = {};
+        if (Object.keys(update).length) this.send(update);
+      }
+      for (const [key, n] of waiting) {
+        if (n > ack) delete state[key];
+        else waiting.delete(key);
+      }
+      this.receive(state);
+    };
+    socket.onclose = () => {
+      if (socket !== this.socket) return;
+      this.connected = false;
+      this.retry = setTimeout(this.connect, this.delay);
+      this.delay = Math.min(5000, 2 * this.delay);
+    };
+  };
+  close = () => {
+    this.connected = false;
+    clearTimeout(this.retry);
+    const socket = this.socket;
+    this.socket = null;
+    socket?.close();
+  };
 }
 
 // Byte offsets belong to one session. A slow page must not append to a newly selected run.
@@ -44,6 +120,7 @@ export class Session {
         "events?id=" + encodeURIComponent(this.id) + "&offset=" + this.offset,
       );
       this.offset += event.size;
+      this.resumable = !!event.resumable;
       // A damaged optional sidecar must not prevent reading a saved conversation.
       if (
         typeof event.stats?.model === "string" &&

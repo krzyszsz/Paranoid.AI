@@ -97,6 +97,23 @@ PRESETS.update(
 )
 
 
+def projector(file):
+    """A repository-local filename can refer to incompatible weights."""
+    profile = next((p for p in PRESETS.values() if p["file"] == file), None)
+    if not profile or file == PRESETS["8"]["file"]:
+        raise ValueError(
+            "This local model has no configured vision adapter. Choose a vision preset or remove the image."
+        )
+    remote = {
+        PRESETS["48"]["repo"]: "mmproj-Swift-Qwen4-35B-A3B-Q8_0.gguf",
+        PRESETS["Heretic"]["repo"]: "mmproj-Qwen4-35B-A3B-BF16.gguf",
+    }.get(profile["repo"], "mmproj-F16.gguf")
+    alias = (
+        "mmproj-" + hashlib.sha256(profile["repo"].encode()).hexdigest()[:16] + ".gguf"
+    )
+    return profile["repo"], remote, alias
+
+
 def name(value):
     if not isinstance(value, str) or not re.fullmatch(
         r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,180}", value
@@ -136,6 +153,17 @@ def check(file):
             raise ValueError("Invalid GGUF header")
 
 
+def checksum(path, cancel):
+    """Long GGUF verification is interruptible without losing the partial file."""
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        while chunk := stream.read(4 * 1024**2):
+            if cancel.is_set():
+                return None
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def check_response(response, credentials):
     if response.ok:
         return
@@ -171,7 +199,7 @@ class Catalog:
         files = {
             p.name
             for p in self.models.glob("*.gguf")
-            if p.is_file() and not p.is_symlink()
+            if p.is_file() and not p.is_symlink() and not p.name.startswith("mmproj-")
         }
         installed = []
         for file in sorted(files):
@@ -187,6 +215,7 @@ class Catalog:
         for p in self.models.iterdir():
             if (
                 p.suffix not in {".gguf", ".partial"}
+                or p.name.startswith("mmproj-")
                 or p.is_symlink()
                 or not p.is_file()
             ):
@@ -202,7 +231,21 @@ class Catalog:
                 continue
         return sorted(partial)
 
-    def download(self, data, log, cancel):
+    def ensure_projector(self, file, allow_download, log, cancel):
+        repo, remote, alias = projector(file)
+        path = self.models / alias
+        if not path.exists():
+            if not allow_download:
+                raise ValueError(
+                    "Missing vision adapter. Use Internet for the first image task with this model, then return to offline mode."
+                )
+            log("Downloading the vision adapter for this model")
+            self.download(dict(repo=repo, file=remote), log, cancel, alias=alias)
+        if not cancel.is_set():
+            check(path)
+        return alias
+
+    def download(self, data, log, cancel, *, alias=None):
         import requests
 
         repo = data["repo"]
@@ -240,14 +283,18 @@ class Catalog:
                 raise ValueError(
                     "GGUF file or SHA-256 missing in repository: " + remote
                 )
-            dest = self.models / part
+            dest = self.models / (alias or part)
+            if dest.is_symlink():
+                raise ValueError("Unexpected model link")
             if dest.exists():
                 check(dest)
-                with dest.open("rb") as f:
-                    if hashlib.file_digest(f, "sha256").hexdigest() != expected:
-                        raise ValueError(
-                            "Existing model differs. Remove it before reinstalling."
-                        )
+                actual = checksum(dest, cancel)
+                if actual is None:
+                    return
+                if actual != expected:
+                    raise ValueError(
+                        "Existing model differs. Remove it before reinstalling."
+                    )
                 log(f"Already installed: {part}")
                 continue
             tmp = dest.with_suffix(".partial")
@@ -288,10 +335,12 @@ class Catalog:
             if size and tmp.stat().st_size < size:
                 raise ValueError("Incomplete download. Retry to resume.")
             log("Verifying " + part)
-            with tmp.open("rb") as f:
-                if hashlib.file_digest(f, "sha256").hexdigest() != expected:
-                    tmp.unlink()
-                    raise ValueError("Checksum mismatch. Download again.")
+            actual = checksum(tmp, cancel)
+            if actual is None or cancel.is_set():
+                return
+            if actual != expected:
+                tmp.unlink()
+                raise ValueError("Checksum mismatch. Download again.")
             check(tmp)
             tmp.replace(dest)
             log(f"Installed {part}")

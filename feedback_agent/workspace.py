@@ -657,7 +657,9 @@ def collect_workspace_files(
             break
         rel = path.relative_to(root)
         try:
-            path.resolve(strict=True).relative_to(root)
+            resolved = path.resolve(strict=True).relative_to(root)
+            if ".agent_state" in resolved.parts or ".git" in resolved.parts:
+                continue
         except (OSError, ValueError):
             item = {
                 "path": str(rel),
