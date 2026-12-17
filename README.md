@@ -4,11 +4,9 @@
 
 **[Watch with sound · 30 seconds](https://cdn.jsdelivr.net/gh/krzyszsz/agenticFeedbackCoding@e1860e381f8e/docs/demo.mp4)** · [Download MP4](https://raw.githubusercontent.com/krzyszsz/agenticFeedbackCoding/e1860e381f8e1113a72e0766e6cc7f850e3ab062/docs/demo.mp4)
 
-**A local coding agent that checks its own work.** In the demo, the model
-writes a six-byte file and a test that expects seven. Watch it find and fix
-the bug in the test, leaving the correct file alone.
+**A local coding agent that checks its own work.**
 
-**Harness** is the web default. The model edits files and runs tests in
+In **Harness** mode, the model edits files and runs tests in
 Docker. A separate review checks the evidence against your request and can
 send the work back for another pass. **Direct** gives one answer without tools.
 
@@ -30,10 +28,13 @@ immediately before `docker compose`.
 Run this where you want to create the `Paranoid.AI` folder:
 
 ```bash
-docker build -o Paranoid.AI -f docker/install.Dockerfile https://github.com/krzyszsz/agenticFeedbackCoding.git#d51faf4355c50a1c1279d7754a5805dab703b208 && cd Paranoid.AI && docker compose up --build
+docker build -o Paranoid.AI -f docker/install.Dockerfile https://github.com/krzyszsz/agenticFeedbackCoding.git#06de4a7725ba847101d39410c7604b9d580e8046 && cd Paranoid.AI && docker compose up --build
 ```
 
 Already cloned the repo? Run `docker compose up --build` instead.
+
+Models, projects and chat history live in `./data` beside `compose.yaml`;
+to mount another directory, run `PARANOID_DATA=/path/to/data docker compose up --build`.
 
 Open the **private localhost link** printed in the terminal. Once the model
 downloads, try this in the default `sandbox` project:
