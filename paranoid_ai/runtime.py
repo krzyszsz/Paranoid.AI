@@ -9,6 +9,7 @@ import tempfile
 import threading
 from pathlib import Path
 from typing import Protocol
+from urllib.parse import urlsplit
 
 from .catalog import HEAD_OWNERS, MTP_HEADS, Catalog, check, name, shards
 
@@ -166,6 +167,9 @@ def configure(data, endpoint):
         "compromises": 4,
         **data,
     }
+    if "external_api" in data:
+        # Local loading and thinking settings must not constrain a remote backend.
+        data.update(budget=0, critical=0, top_k=0, mtp=False)
     context = integer(data, "context", 8192, 262144)
     for key in ("deadline_minutes", "request_minutes"):
         if data.get(key) is not None:
@@ -245,12 +249,63 @@ class Engine(Protocol):
 
 
 class External:
-    def __init__(self, endpoint):
-        self.endpoint = endpoint.rstrip("/")
+    """An explicit connection belongs to one request, never a saved GGUF preset."""
+
+    def __init__(self, data, default):
+        if not data.get("internet"):
+            raise ValueError("External inference requires Internet access. Choose a local model for offline tasks.")
+        self.headers = None
+        if "external_api" not in data:
+            if not default:
+                raise ValueError("External engine is not configured. Enter the API base URL and model ID.")
+            self.endpoint = default.rstrip("/")
+            return
+        api = data["external_api"]
+        if not isinstance(api, dict) or api.keys() - {"base_url", "model", "api_key", "header"}:
+            raise ValueError("Use base_url, model, and optionally api_key and header in external_api.")
+        if not all(isinstance(value, str) for value in api.values()):
+            raise ValueError("External API settings must be text.")
+        base = api.get("base_url", "").strip().rstrip("/")
+        try:
+            url = urlsplit(base)
+            if (
+                url.scheme not in ("https", "http") or not url.hostname
+                or url.port == 0 or url.username is not None
+                or any(c in base for c in "?#\\") or not base.isascii()
+                or not base.isprintable() or " " in base or len(base) > 2048
+            ):
+                raise ValueError
+        except ValueError:
+            raise ValueError("Enter an HTTP(S) API base URL without credentials, query or fragment, e.g. https://server/v1.") from None
+        self.endpoint = base.removesuffix("/chat/completions")
+        self.model = api.get("model", "").strip()
+        if not self.model or not self.model.isprintable() or len(self.model) > 256:
+            raise ValueError("Enter the external model ID (up to 256 characters).")
+        header = api.get("header") or "Authorization"
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", header) or header.lower() in {
+            "host", "content-length", "transfer-encoding", "connection", "content-type",
+            "cookie", "proxy-authorization", "upgrade", "expect", "trailer", "te",
+        }:
+            raise ValueError("Choose a valid authentication header, e.g. Authorization or X-API-Key.")
+        key = api.get("api_key", "")
+        if not key.isascii() or not key.isprintable() or key != key.strip() or len(key) > 8192:
+            raise ValueError("The API key must be a single line without surrounding whitespace.")
+        if key and header.lower() == "authorization" and not key.lower().startswith("bearer "):
+            key = "Bearer " + key
+        self.headers = {header: key} if key else {}
 
     def start(self, data, log, cancel):
-        if not data["internet"]:
-            raise ValueError("Offline mode requires managed local inference")
+        log("Using external inference")
+
+    def prepare(self, job):
+        if self.headers is None:
+            return
+        # Keep llama.cpp extensions out of generic Chat Completions requests.
+        job["config"]["implementation_model"].update(
+            name=self.model, model=self.model, top_k=None, min_p=None,
+            repeat_penalty=None, presence_penalty=None,
+        )
+        job["api_headers"] = self.headers
 
 
 class Llama:
@@ -500,15 +555,12 @@ class Runtime:
     def validate(self, data):
         if type(data.get("external", False)) is not bool:
             raise ValueError("Invalid engine selection")
-        if data.get("external") and not self.external:
-            raise ValueError(
-                "External engine is not configured. Select local inference."
-            )
-        if data.get("external") and not data.get("internet"):
-            raise ValueError(
-                "External inference requires Internet access. Choose a local model for offline tasks."
-            )
-        model_settings(data)
+        if data.get("external"):
+            External(data, self.external)
+        else:
+            if "external_api" in data:
+                raise ValueError("Select External API to use external_api settings.")
+            model_settings(data)
         configure(data, "")
         if not data.get("external"):
             for part in shards(data["file"]):
@@ -519,11 +571,13 @@ class Runtime:
 
     def run(self, data, log, cancel):
         engine: Engine = (
-            External(self.external)
-            if data.get("external") and self.external
+            External(data, self.external)
+            if data.get("external")
             else self.local
         )
         job = configure(data, engine.endpoint)
+        if isinstance(engine, External):
+            engine.prepare(job)
         if data.get("images"):
             job["images"] = data["images"]
         if history := data.get("history"):
@@ -537,9 +591,10 @@ class Runtime:
                     + data["prompt"]
                 )
         answer = ""
+        failure = ""
         tag = "[metrics:" + secrets.token_hex(16) + "]"
         job.update(telemetry=tag, watch_slot=engine is self.local)
-        if docker("ps", "-q", "--filter", "label=agentic-feedback.model-server=1"):
+        if engine is self.local and docker("ps", "-q", "--filter", "label=agentic-feedback.model-server=1"):
             raise RuntimeError("Stop the other model server before running")
         project = self.root / "projects" / data["project"]
         owner = self.root.stat()
@@ -565,6 +620,7 @@ class Runtime:
                 f"{owner.st_uid or 1000}:{owner.st_gid or 1000}",
                 "--network",
                 NETWORK,
+                *(["--add-host=host.docker.internal:host-gateway"] if isinstance(engine, External) else []),
                 "--memory=5g",
                 *mount,
                 "--entrypoint",
@@ -598,6 +654,8 @@ class Runtime:
                                 and event.get("kind") == "answer"
                             ):
                                 answer = event.get("text", "")
+                            elif isinstance(event, dict) and event.get("kind") == "error":
+                                failure = str(event.get("text", ""))[:500]
                             elif self.telemetry:
                                 self.telemetry(event)
                         except ValueError:
@@ -620,6 +678,8 @@ class Runtime:
                         "Worker was killed. Check available memory and try a smaller task."
                     )
                 if code:
+                    if failure:
+                        raise RuntimeError(failure)
                     raise RuntimeError(
                         f"Worker exited with code {code}. See the last message in this task."
                     )

@@ -137,9 +137,16 @@ class ModelRequestHeartbeat:
             return f"health-check-error={_short_error(exc)}"
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
 class OpenAICompatClient:
-    def __init__(self, cfg: ModelConfig):
+    def __init__(self, cfg: ModelConfig, *, headers: dict[str, str] | None = None):
         self.cfg = cfg
+        self.headers = headers if headers is not None else {"Authorization": f"Bearer {cfg.api_key}"}
+        self.opener = urllib.request.build_opener(_NoRedirect) if headers is not None else None
         # Synchronous callers can inspect why the immediately preceding model
         # response stopped. Compaction uses this protocol metadata to avoid
         # accepting a summary cut off by the output-token boundary.
@@ -300,10 +307,7 @@ class OpenAICompatClient:
         req = urllib.request.Request(
             f"{self.cfg.base_url}/chat/completions",
             data=data,
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self.cfg.api_key}",
-            },
+            headers={"Content-Type": "application/json", **self.headers},
             method="POST",
         )
         effective_timeout = (
@@ -318,7 +322,8 @@ class OpenAICompatClient:
         )
 
         def send_once() -> str:
-            with urllib.request.urlopen(req, timeout=request_timeout) as resp:
+            send = self.opener.open if self.opener else urllib.request.urlopen
+            with send(req, timeout=request_timeout) as resp:
                 raw_body = resp.read(response_byte_limit + 1)
             if len(raw_body) > response_byte_limit:
                 raise ValueError(
@@ -326,9 +331,19 @@ class OpenAICompatClient:
                     f"of {response_byte_limit} bytes"
                 )
             body = json.loads(raw_body.decode("utf-8"))
+            if not isinstance(body, dict):
+                raise ValueError("Expected a Chat Completions response object.")
             if body.get("error"):
+                if self.opener:
+                    raise ValueError("External API returned an error. Check model ID and API settings.")
                 raise RuntimeError(f"model returned error: {body['error']}")
-            choice = body["choices"][0]
+            choices = body.get("choices")
+            if not (
+                isinstance(choices, list) and choices and isinstance(choices[0], dict)
+                and isinstance(choices[0].get("message"), dict)
+            ):
+                raise RuntimeError("Expected a Chat Completions message.")
+            choice = choices[0]
             self.last_response_finish_reason = str(choice.get("finish_reason") or "")
             usage = body.get("usage")
             telemetry.response(body)
@@ -367,11 +382,12 @@ class OpenAICompatClient:
             probe_timeout = max(1, min(5, self.cfg.request_timeout_seconds))
         req = urllib.request.Request(
             f"{self.cfg.base_url}/models",
-            headers={"Authorization": f"Bearer {self.cfg.api_key}"},
+            headers=self.headers,
             method="GET",
         )
         try:
-            with urllib.request.urlopen(req, timeout=probe_timeout) as resp:
+            send = self.opener.open if self.opener else urllib.request.urlopen
+            with send(req, timeout=probe_timeout) as resp:
                 return f"health=ok http={getattr(resp, 'status', 'unknown')}"
         except urllib.error.HTTPError as exc:
             return f"health=http-{exc.code}"

@@ -93,6 +93,25 @@ def test_independent_permissions_at_docker_boundary(controller, internet, access
     log.assert_called_with("a line")
 
 
+def test_external_api_only_starts_worker_with_auth_on_stdin(controller):
+    runner, cancel, proc = controller
+    conn = dict(base_url="http://host.docker.internal:8000/v1", model="coder", api_key="test-secret")
+    data = options(external=True, external_api=conn)
+    log = Mock()
+    runner.validate(data)
+    runner.run(data, log, cancel)
+    commands = [c.args for c in runtime.docker.call_args_list]
+    [worker_args] = [args for args in commands if args[0] == "create"]
+    assert runtime.WORKER in worker_args
+    assert "--add-host=host.docker.internal:host-gateway" in worker_args
+    assert "test-secret" not in str((commands, log.call_args_list, runtime.subprocess.Popen.call_args))
+    job = json.loads(proc.stdin.write.call_args.args[0])
+    assert job.pop("api_headers") == {"Authorization": "Bearer test-secret"}
+    assert "test-secret" not in json.dumps(job)
+    assert job["config"]["implementation_model"]["model"] == "coder"
+    assert not job["watch_slot"]
+
+
 def test_cancel_during_load_does_not_launch_worker(controller):
     runner, cancel, proc = controller
     cancel.wait.return_value = cancel.is_set.return_value = True

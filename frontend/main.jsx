@@ -32,6 +32,7 @@ class Workspace extends Component {
     hostOpen: false,
     info: null,
     options: null,
+    externalApi: null,
     project: "sandbox",
     permissions: { access: true, internet: true, external: false },
     visible: false,
@@ -347,6 +348,9 @@ class Workspace extends Component {
           <main>
             <Sidebar
               {...props}
+              setExternalApi={(externalApi) =>
+                this.setState({ externalApi, error: "" })
+              }
               refresh={this.refresh}
               setProject={this.set("project")}
               setPermissions={this.set("permissions")}

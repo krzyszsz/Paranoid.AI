@@ -70,6 +70,7 @@ function Transcript({ text, id, markdown }) {
 
 export function Chat({
   dark,
+  externalApi,
   markdown,
   toggleMarkdown,
   info,
@@ -97,13 +98,22 @@ export function Chat({
   const [uploading, setUploading] = useState(false);
   const [sending, setSending] = useState(false);
   const text = session.text;
+  const external = permissions.external || !!externalApi;
   const stats =
     info.active && info.active === session.id ? info.stats : session.stats;
   const submit = act(async () => {
     if (!prompt.trim()) return document.querySelector("#prompt").focus();
     if (prompt.length > 262144) return;
-    if (!info.models.includes(options.file) && !permissions.external)
-      return manage();
+    if (external && !permissions.internet)
+      throw Error(
+        "Enable Internet under Permissions to use external inference.",
+      );
+    if (
+      externalApi &&
+      (!externalApi.base_url.trim() || !externalApi.model.trim())
+    )
+      throw Error("Enter the API base URL and model ID under Model.");
+    if (!info.models.includes(options.file) && !external) return manage();
     if (sending) return;
     setSending(true);
     try {
@@ -113,6 +123,7 @@ export function Chat({
       await start("run", {
         ...options,
         ...permissions,
+        ...(externalApi && { external: true, external_api: externalApi }),
         mode,
         project,
         prompt,
@@ -392,13 +403,15 @@ export function Chat({
         </div>
         <div id="meta">
           <span id="modelLabel">
-            {permissions.external ? "External engine" : modelName(options.file)}
-            {!permissions.external &&
+            {external
+              ? externalApi?.model || "External API"
+              : modelName(options.file)}
+            {!external &&
             !info.models.includes(options.file) &&
             info.status !== "Downloading"
               ? " · Not installed"
               : ""}
-            {options.mtp && !permissions.external ? " · MTP" : ""}
+            {options.mtp && !external ? " · MTP" : ""}
           </span>
           <span id="modelConfig">
             {options.deadline_minutes || options.request_minutes ? (
@@ -409,7 +422,7 @@ export function Chat({
                 <TriangleAlert />
               </span>
             ) : null}
-            {permissions.external
+            {external
               ? "External"
               : (options.lazy ? "SSD · " : "") +
                 Number(options.context).toLocaleString("en-US") +

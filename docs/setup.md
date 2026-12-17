@@ -20,12 +20,36 @@ below from the app directory. Keep your environment overrides on restart.
   Use native Linux, CPU or a separate inference endpoint.
 - **CPU:** try `PARANOID_DEVICE=cpu PARANOID_INSTALL=8 docker compose up --build`.
 
-Set `PARANOID_ENGINE` to override the managed llama-server image. For a different
-engine, set `PARANOID_ENDPOINT` to a worker-reachable OpenAI-compatible base URL
-ending in `/v1`, then choose **Advanced → Inference engine → External endpoint**.
-It must accept the alias `local-gguf`. The endpoint receives the prompt and
-any attached images. External mode requires networking and ignores local
-loading settings. Stop other model servers before starting a managed run.
+Set `PARANOID_ENGINE` to override the managed llama-server image. Stop other
+model servers before starting a managed run.
+
+## External API
+
+Choose **Model → External API**. Enter the server's OpenAI-compatible Chat
+Completions base URL, model ID and optional key. No local model is required.
+Start with `PARANOID_INSTALL=none` to skip the initial download.
+
+Keep **Internet** on. The worker must be able to reach the server. For an
+engine on the Docker host, try `http://host.docker.internal:8000/v1` and allow
+connections from Docker. Use HTTPS for remote servers. Only use trusted
+endpoints: they receive prompts, attached images and any project context
+the harness includes. The UI keeps credentials in the current tab until
+reload or a connection change.
+
+For the CLI, pass a private JSON file to `--settings` as in [Scheduled jobs](#scheduled-jobs):
+
+```json
+{"mode":"harness","context":32768,"external_api":{"base_url":"https://server.example/v1","model":"team/coder","api_key":"YOUR_KEY"}}
+```
+
+Omit `api_key` for an open server. By default it becomes a Bearer token.
+For a custom header, add `"header":"X-API-Key"` inside `external_api`; the
+value is sent as entered. Keep keys outside project folders and version control.
+Use `"mode":"direct"` for a single response. Harness also requests JSON output.
+
+Existing `PARANOID_ENDPOINT` deployments can still select the configured server
+under **Advanced → Inference engine** or use `"external":true` with the
+`local-gguf` alias.
 
 ## Model downloads
 

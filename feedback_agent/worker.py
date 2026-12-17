@@ -3,18 +3,22 @@
 import json
 import sys
 from pathlib import Path
+from urllib.error import HTTPError
 
 import requests
 
 from . import telemetry
-from .cli import main
+from .cli import run
+from .config import config_from_dict
+from .llm import task_images
 
 
-def direct(config, history=(), images=()):
+def direct(config, history=(), images=(), headers=None):
     model = config["implementation_model"]
     body = {
         key: model[key]
         for key in ("model", "temperature", "top_p", "top_k", "max_tokens")
+        if model.get(key) is not None
     }
     prompt = config["project_design"]["prompt"]
     content = [{"type": "text", "text": prompt}, *images] if images else prompt
@@ -25,8 +29,12 @@ def direct(config, history=(), images=()):
         response = requests.post(
             model["base_url"] + "/chat/completions",
             json=body,
+            headers=headers,
+            allow_redirects=headers is None,
             timeout=(15, model.get("request_timeout_seconds") or None),
         )
+        if headers is not None and 300 <= response.status_code < 400:
+            raise requests.HTTPError(response=response)
         response.raise_for_status()
         result = response.json()
         choice = result["choices"][0]
@@ -34,6 +42,8 @@ def direct(config, history=(), images=()):
         if not isinstance(message, dict):
             raise ValueError
     except requests.HTTPError as exc:
+        if headers is not None:
+            raise
         raise ValueError(
             f"Model returned HTTP {exc.response.status_code}. Check the endpoint and context size."
         ) from None
@@ -74,26 +84,48 @@ def direct(config, history=(), images=()):
     telemetry.answer(message["content"])
 
 
-if __name__ == "__main__":
-    job = json.load(sys.stdin)
+def execute(job):
     config = job["config"]
     telemetry.start(
         job.get("telemetry", ""),
         config["implementation_model"]["base_url"] if job.get("watch_slot") else None,
     )
-    if job["mode"] == "direct":
-        try:
-            direct(config, job.get("history", []), job.get("images", []))
-        except ValueError as exc:
-            raise SystemExit(str(exc)) from None
-    else:
+    headers = job.get("api_headers")
+    try:
+        if job["mode"] == "direct":
+            return direct(config, job.get("history", []), job.get("images", []), headers)
         if job.get("images"):
-            from .llm import task_images
-
             task_images.set(job["images"])
-        path = Path("/tmp/task.json")
-        path.write_text(json.dumps(config))
-        sys.argv = ["worker", "--config", str(path)]
         if not job["internet"]:
-            sys.argv.append("--offline")
-        raise SystemExit(main(report_incomplete=True))
+            config["mcp_tools"] = {"web_scraping": False}
+            config["web_research"] = {"enabled": False}
+        # Keep task inputs and authentication in memory, outside tool-readable files.
+        settings = config_from_dict(config, Path.cwd())
+        if headers is not None and settings.implementation_model.base_url != config["implementation_model"]["base_url"]:
+            telemetry.error("External API URL conflicts with a worker override. Check the worker configuration.")
+            return 1
+        return run(settings, report_incomplete=True, api_headers=headers)
+    except (HTTPError, requests.HTTPError) as exc:
+        if headers is None:
+            raise
+        code = exc.code if isinstance(exc, HTTPError) else exc.response.status_code
+        hint = "Check the base URL, model ID and context limit."
+        if code in (401, 403):
+            hint = "Check the API key, header name and model access."
+        elif 300 <= code < 400:
+            hint = "Redirect refused. Enter the final API base URL."
+        telemetry.error(f"External API returned HTTP {code}. {hint}")
+    except (ValueError, RuntimeError, OSError) as exc:
+        if headers is None:
+            if job["mode"] == "direct":
+                raise SystemExit(str(exc)) from None
+            raise
+        if job["mode"] == "direct" and isinstance(exc, ValueError):
+            telemetry.error(str(exc))
+        else:
+            telemetry.error("External API task failed. Check the model, network and Chat Completions support.")
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(execute(json.load(sys.stdin)))

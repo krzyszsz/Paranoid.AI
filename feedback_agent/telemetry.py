@@ -17,6 +17,12 @@ def answer(text):
         sys.stdout.flush()
 
 
+def error(message):
+    if _tag:
+        sys.stdout.write(_tag + json.dumps({"kind": "error", "text": message}) + "\n")
+        sys.stdout.flush()
+
+
 def _send(kind, fields):
     values = {
         k: v

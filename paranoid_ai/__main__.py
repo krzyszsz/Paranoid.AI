@@ -126,6 +126,7 @@ def main():
             "access",
             "internet",
             "external",
+            "external_api",
         }
         if not isinstance(settings, dict):
             parser.error("Expected a JSON object for settings")
@@ -141,13 +142,15 @@ def main():
     options = dict(top_k=20, retries=1)
     options.update(preset)
     options.update(settings)
+    if "external_api" in settings:
+        options.setdefault("external", True)
     project = args.project or settings.get("project")
     options.update(
         project=project or "sandbox",
         prompt=args.prompt,
         mode="harness" if args.harness else settings.get("mode", "direct"),
         internet=not args.offline
-        and preset["file"] != HERETIC
+        and (preset["file"] != HERETIC or "external_api" in settings)
         and settings.get("internet", True),
         access=not args.scratch
         and (preset["file"] != HERETIC or bool(project))

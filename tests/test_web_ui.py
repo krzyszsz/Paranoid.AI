@@ -826,6 +826,98 @@ def test_engine_selection_layer_offload_and_isolated_preset(page, service):
     assert app.runtime.data["external"] is True
 
 
+def test_external_api_is_tab_local_and_never_leaks_to_a_local_run(page, service):
+    app, url = service
+    model = page.input_value("#file")
+    page.click("aside > details > summary")
+    page.fill("#temperature", "0.34")
+    page.click("aside > details > summary")
+    page.select_option("#file", "external-api")
+    expect(page.locator("#preset")).to_be_hidden()
+    expect(page.locator("#hostReview")).to_be_hidden()
+    expect(page.locator("#api-api_key")).to_have_attribute("type", "password")
+    page.click("label[for='api-base_url'] + .help button")
+    expect(page.locator(".explanation:popover-open")).to_contain_text("host.docker.internal")
+    page.keyboard.press("Escape")
+    page.fill("#prompt", "question")
+    page.click("#send")
+    expect(page.locator("#error")).to_contain_text("base URL")
+    page.fill("#api-base_url", "https://first.example/v1")
+    page.fill("#api-model", "team/model")
+    page.fill("#api-api_key", "never-copy")
+    page.fill("#api-base_url", "https://example.test/v1")
+    expect(page.locator("#api-base_url")).to_have_attribute("title", "https://example.test/v1")
+    expect(page.locator("#api-api_key")).to_have_value("")
+    page.fill("#api-api_key", "never-copy")
+    page.click(".api-header summary")
+    page.fill("#api-header", "X-API-Key")
+    expect(page.locator("#api-api_key")).to_have_value("")
+    page.fill("#api-api_key", "test-secret")
+    page.click("aside > details:not(.api-header) > summary")
+    expect(page.locator("#context")).to_be_visible()
+    for hidden in ("#engine", "#layers", "#budget", "#savePreset", "#mtp"):
+        expect(page.locator(hidden)).to_be_hidden()
+    page.uncheck("#internet")
+    page.click("#send")
+    expect(page.locator("#error")).to_contain_text("Enable Internet")
+    assert not hasattr(app.runtime, "data")
+    page.check("#internet")
+    page.click("label:has([value=direct])")
+    page.click("#send")
+    expect(page.locator("#status")).to_have_text("Finished")
+    expect(page.locator("#modelLabel")).to_have_text("team/model")
+    expect(page.locator("#models")).not_to_be_visible()
+    assert app.runtime.data["external"] and app.runtime.data["external_api"] == {
+        "base_url": "https://example.test/v1", "model": "team/model",
+        "api_key": "test-secret", "header": "X-API-Key",
+    }
+    page.click("#stats")
+    expect(page.locator(".statsModel")).to_contain_text("team/model")
+    page.keyboard.press("Escape")
+    other = page.context.new_page()
+    other.goto(url + "/#" + app.key)
+    expect(other.locator("#history")).to_have_value(page.input_value("#history"))
+    expect(other.locator("#file")).to_have_value(model)
+    expect(other.locator("#api-api_key")).to_have_count(0)
+    assert "test-secret" not in page.evaluate("JSON.stringify([localStorage,sessionStorage])")
+    assert "test-secret" not in json.dumps([app.workspace.state, app.workspace.running, app.info()])
+    assert all(b"test-secret" not in f.read_bytes() for f in app.history.iterdir())
+    page.select_option("#file", model)
+    expect(page.locator("#temperature")).to_have_value("0.34")
+    page.fill("#prompt", "local question")
+    page.click("#send")
+    expect(page.locator("#output")).to_contain_text("local question")
+    assert not app.runtime.data["external"] and "external_api" not in app.runtime.data
+    page.select_option("#file", "external-api")
+    expect(page.locator("#api-api_key")).to_have_value("")
+
+
+def test_external_api_small_screen_no_local_models(page, service):
+    app, _ = service
+    for p in app.catalog.models.glob("*.gguf"):
+        p.unlink()
+    page.set_viewport_size({"width": 320, "height": 568})
+    page.reload()
+    page.click("#settings")
+    page.select_option("#file", "external-api")
+    page.fill("#api-base_url", "http://host.docker.internal:9000/v1")
+    page.fill("#api-model", "long/" + "x" * 150)
+    page.click(".api-header summary")
+    page.locator("#api-header").scroll_into_view_if_needed()
+    expect(page.locator("#api-header")).to_be_in_viewport()
+    assert page.locator("aside").evaluate("e => e.scrollWidth <= e.clientWidth")
+    page.click("#settings")
+    page.fill("#prompt", "remote")
+    page.click("#send")
+    expect(page.locator("#status")).to_have_text("Finished")
+    assert app.runtime.data["mode"] == "harness"
+    assert app.runtime.data["external_api"]["api_key"] == ""
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert page.locator("#meta").evaluate("e => e.scrollWidth <= e.clientWidth")
+    page.reload()
+    expect(page.locator("#file")).not_to_have_value("external-api")
+
+
 def test_stats_live_history_and_untrusted_chat(page, service):
     app, _ = service
     finish = threading.Event()

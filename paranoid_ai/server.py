@@ -239,7 +239,7 @@ class Controller:
                 raise
             self.latest = ident
             running = {}
-            if kind == "run" and "file" in data:
+            if kind == "run" and "file" in data and "external_api" not in data:
                 running = dict(
                     history=ident,
                     project=data["project"],

@@ -296,8 +296,72 @@ export function Host({ api, options, info, prompt, close }) {
     </dialog>
   );
 }
+function ApiFields({ connection, change }) {
+  const field = (key, label, hint, placeholder, type = "text") => (
+    <div class="field">
+      <label for={"api-" + key}>{label}</label>
+      <Help text={hint} />
+      <input
+        id={"api-" + key}
+        type={type}
+        title={type === "url" ? connection[key] : undefined}
+        autoComplete="off"
+        spellCheck={false}
+        placeholder={placeholder}
+        value={connection[key]}
+        onInput={(e) =>
+          change({
+            ...connection,
+            ...(["base_url", "header"].includes(key) && { api_key: "" }),
+            [key]: e.target.value,
+          })
+        }
+      />
+    </div>
+  );
+  return (
+    <>
+      <p class="api-note">
+        This server receives prompts, attachments and any project context used
+        by Harness.
+      </p>
+      {field(
+        "base_url",
+        "API base URL",
+        "Enter an OpenAI-compatible base URL, usually ending in /v1. For a server on this machine, use host.docker.internal instead of localhost and allow connections from Docker. Use HTTPS for remote servers.",
+        "https://server.example/v1",
+        "url",
+      )}
+      {field(
+        "model",
+        "Model ID",
+        "Use the exact model name expected by the server. No local weights are needed.",
+        "provider/model",
+      )}
+      {field(
+        "api_key",
+        "API key (optional)",
+        "Sent as Authorization: Bearer by default. Kept only in this tab until you reload or change the connection. Leave blank for an open server.",
+        "No authentication",
+        "password",
+      )}
+      <details class="api-header">
+        <summary>Authentication header</summary>
+        {field(
+          "header",
+          "Header name",
+          "Authorization adds Bearer automatically. For a custom header such as X-API-Key the key is sent as entered. Changing this clears the key.",
+          "Authorization",
+        )}
+      </details>
+    </>
+  );
+}
+
 export function Sidebar({
   info,
+  externalApi,
+  setExternalApi,
   options,
   setOptions,
   preset,
@@ -331,6 +395,24 @@ export function Sidebar({
   ];
   const permission = (key) => (value) =>
     setPermissions((old) => ({ ...old, [key]: value }));
+  const chooseFile = (file) => {
+    if (file === "external-api") {
+      permission("external")(false);
+      setExternalApi({
+        base_url: "",
+        model: "",
+        api_key: "",
+        header: "Authorization",
+      });
+      return;
+    }
+    if (externalApi) {
+      setExternalApi(null);
+      permission("external")(false);
+      if (file === options.file && file !== info.presets.Heretic?.file) return;
+    }
+    select(...chooseModel(profiles, options, file));
+  };
   const save = act(async () => {
     const name = prompt("Preset name");
     if (!name) return;
@@ -383,7 +465,7 @@ export function Sidebar({
         <Cpu />
         Inference
       </h3>
-      <div class="field">
+      <div class="field" hidden={!!externalApi}>
         <label for="preset">Memory preset</label>
         <Help text="GiB is the memory budget you can spare for inference, not a download size. B means billions of model parameters. Leave room for the system and other apps. A preset selects the model and its settings." />
         <select
@@ -414,7 +496,7 @@ export function Sidebar({
           )}
         </select>
       </div>
-      {card && (
+      {!externalApi && card && (
         <div id="modelCard">
           {
             {
@@ -438,15 +520,14 @@ export function Sidebar({
       )}
       <div class="field">
         <label for="file">Model</label>
-        <Help text="Choose an installed GGUF model. Switching models loads matching defaults when available. Save any custom settings first." />
+        <Help text="Choose a local model with matching defaults or select External API to use another server from this tab." />
         <select
           id="file"
-          title={options.file}
-          value={options.file}
-          onChange={(e) =>
-            select(...chooseModel(profiles, options, e.target.value))
-          }
+          title={externalApi ? "External API" : options.file}
+          value={externalApi ? "external-api" : options.file}
+          onChange={(e) => chooseFile(e.target.value)}
         >
+          <option value="external-api">External API</option>
           {files.map((k) => (
             <option key={k} value={k}>
               {(info.models.includes(k)
@@ -458,7 +539,10 @@ export function Sidebar({
           ))}
         </select>
       </div>
-      <button id="manage" onClick={manage}>
+      {externalApi && (
+        <ApiFields connection={externalApi} change={setExternalApi} />
+      )}
+      <button id="manage" onClick={manage} hidden={!!externalApi}>
         <PackageOpen />
         Manage models
       </button>
@@ -466,7 +550,7 @@ export function Sidebar({
         <ShieldCheck />
         Permissions
       </h3>
-      {options.file === info.presets.Heretic?.file && (
+      {!externalApi && options.file === info.presets.Heretic?.file && (
         <p class="riskNote">
           Uncensored model. Keep files and Internet off for a disposable
           workspace.
@@ -521,9 +605,9 @@ export function Sidebar({
             <TriangleAlert /> Time limits can stop work before completion.
           </p>
         ) : null}
-        <div class="field">
+        <div class="field" hidden={!!externalApi}>
           <label for="engine">Inference engine</label>
-          <Help text="Local llama.cpp uses the device selected at startup. External sends prompts to the engine set by PARANOID_ENDPOINT. It needs networking and ignores local loading settings." />
+          <Help text="The local engine uses the device selected at startup. External endpoint uses PARANOID_ENDPOINT. To enter your own URL, choose External API under Model." />
           <select
             id="engine"
             value={permissions.external ? "external" : "local"}
@@ -536,44 +620,63 @@ export function Sidebar({
               {{ amd: "Vulkan", nvidia: "CUDA", cpu: "CPU" }[info.device]}
             </option>
             <option value="external" disabled={!info.external}>
-              External {info.external ? "endpoint" : "(not configured)"}
+              Server endpoint{" "}
+              {info.external ? "(external)" : "(not configured)"}
             </option>
           </select>
         </div>
-        <Toggle
-          id="lazy"
-          label="On-demand weights"
-          checked={options.lazy}
-          onChange={(v) => set("lazy", v)}
-          help="Use memory mapping and read supported embedding rows from disk as needed. Qwen4 benefits most on a fast SSD. This does not stream every weight or cap GPU use."
-        />
+        {!externalApi && (
+          <Toggle
+            id="lazy"
+            label="On-demand weights"
+            checked={options.lazy}
+            onChange={(v) => set("lazy", v)}
+            help="Use memory mapping and read supported embedding rows from disk as needed. Qwen4 benefits most on a fast SSD. This does not stream every weight or cap GPU use."
+          />
+        )}
         <div id="numbers">
-          {Object.entries(fields).map(([k, [label, hint, min, max, step]]) => (
-            <div key={k}>
-              <label for={k}>{label}</label>
-              <Help text={hint} />
-              <input
-                id={k}
-                type="number"
-                min={min}
-                max={max}
-                step={step || 1}
-                value={options[k]}
-                onInput={(e) =>
-                  set(k, e.target.value === "" ? "" : Number(e.target.value))
-                }
-              />
-            </div>
-          ))}
+          {Object.entries(fields)
+            .filter(
+              ([key]) =>
+                !externalApi ||
+                ![
+                  "budget",
+                  "critical",
+                  "top_k",
+                  "batch",
+                  "layers",
+                  "cache",
+                  "memory",
+                ].includes(key),
+            )
+            .map(([k, [label, hint, min, max, step]]) => (
+              <div key={k}>
+                <label for={k}>{label}</label>
+                <Help text={hint} />
+                <input
+                  id={k}
+                  type="number"
+                  min={min}
+                  max={max}
+                  step={step || 1}
+                  value={options[k]}
+                  onInput={(e) =>
+                    set(k, e.target.value === "" ? "" : Number(e.target.value))
+                  }
+                />
+              </div>
+            ))}
         </div>
-        <Toggle
-          id="mtp"
-          checked={options.mtp}
-          onChange={(v) => set("mtp", v)}
-          label="Native MTP"
-          help="Multi-token prediction can speed up replies by drafting several tokens at once. Turn it off unless both model and engine support it."
-        />
-        <button id="savePreset" onClick={save}>
+        {!externalApi && (
+          <Toggle
+            id="mtp"
+            checked={options.mtp}
+            onChange={(v) => set("mtp", v)}
+            label="Native MTP"
+            help="Multi-token prediction can speed up replies by drafting several tokens at once. Turn it off unless both model and engine support it."
+          />
+        )}
+        <button id="savePreset" onClick={save} hidden={!!externalApi}>
           <Bookmark />
           Save preset
         </button>
@@ -591,7 +694,11 @@ export function Sidebar({
           />
         </div>
       </details>
-      <button id="hostReview" onClick={openHost}>
+      <button
+        id="hostReview"
+        onClick={openHost}
+        hidden={!!externalApi || permissions.external}
+      >
         <Terminal />
         Host execution
       </button>

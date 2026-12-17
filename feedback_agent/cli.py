@@ -83,8 +83,19 @@ def main(*, report_incomplete: bool = False) -> int:
             mcp_tools=replace(config.mcp_tools, web_scraping=False),
             web_research=replace(config.web_research, enabled=False),
         )
+    return run(config, report_incomplete=report_incomplete)
+
+
+def run(config, *, report_incomplete=False, api_headers=None):
     validate_config(config)
-    summary = FeedbackLoopAgent(config).run()
+    clients = {}
+    if api_headers is not None:
+        from .llm import OpenAICompatClient
+        clients = dict(
+            implementation_client=OpenAICompatClient(config.implementation_model, headers=api_headers),
+            feedback_client=OpenAICompatClient(config.implementation_model, headers=api_headers),
+        )
+    summary = FeedbackLoopAgent(config, **clients).run()
     if report_incomplete:
         from . import telemetry
         telemetry.answer(_final_answer(summary))
