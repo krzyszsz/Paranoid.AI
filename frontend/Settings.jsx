@@ -585,8 +585,8 @@ export function Sidebar({
           <Help
             text={
               info.network_access
-                ? "The UI is reachable on this computer's network addresses. HTTP is unencrypted. Return to local access with PARANOID_BIND=127.0.0.1 docker compose up -d."
-                : "Only this computer can connect. On a trusted network, restart with PARANOID_BIND=0.0.0.0 docker compose up -d to allow other devices. HTTP is unencrypted. Keep the private link secret."
+                ? "HTTP is unencrypted. To return to local access, prefix your usual Compose startup command with PARANOID_BIND=127.0.0.1."
+                : "For remote access, use an SSH tunnel. To share on a trusted network, prefix your usual Compose startup command with PARANOID_BIND=0.0.0.0. HTTP is unencrypted. Keep the private link secret."
             }
           />
         </div>

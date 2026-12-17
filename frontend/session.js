@@ -202,9 +202,9 @@ export function transcript(text) {
     turns.push({ title: "Activity", body: parts[0], fold: false });
   for (let i = 1; i < parts.length; i += 2) {
     const title = parts[i].slice(6, -6),
-      body = parts[i + 1].trim();
+      body = parts[i + 1].replace(/^\r?\n|\r?\n$/g, "");
     if (title === "END TURN" || title === "Finished") {
-      if (body) turns.push({ title: "Activity", body, fold: true });
+      if (body.trim()) turns.push({ title: "Activity", body, fold: true });
       continue;
     }
     if (
@@ -220,6 +220,7 @@ export function transcript(text) {
               " · " +
               (record.status || record.decision || ""),
             body: record.summary,
+            markdown: true,
           });
       } catch {
         /* A receipt can span pages. Keep the raw text as well. */
@@ -228,6 +229,13 @@ export function transcript(text) {
     turns.push({
       title,
       body,
+      markdown: [
+        "You",
+        "Assistant",
+        "ASSISTANT",
+        "Earlier user",
+        "Earlier assistant",
+      ].includes(title),
       fold: /reason|thinking|system|usage|context|REQUEST|RESPONSE|VALIDATED|EFFECTIVE|^USER$/i.test(
         title,
       ),

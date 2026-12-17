@@ -1,6 +1,6 @@
 # Paranoid.AI architecture
 
-The local browser and CLI submit tasks to the same controller. Compose builds
+The browser and CLI submit tasks to the same controller. Compose prepares
 three images but starts only the controller. No privileged Docker-in-Docker
 daemon is needed. There is one user data directory and one Docker socket mount.
 
@@ -121,7 +121,7 @@ navigation and the session key. Neither host grants nor credentials are synced.
 
 The runtime adapter deals with process startup and connectivity; the worker
 speaks an OpenAI-compatible chat protocol. A managed GPU backend can change
-without changing the analysis, review or repair protocol. The current CUDA and
-WSL2 instructions are installation paths to verify, not hardware test results.
+without changing the analysis, review or repair protocol. See the
+[hardware notes](setup.md#hardware) for tested configurations.
 
 [Start Paranoid.AI](../README.md) · [Verification and measurement](measurement.md)

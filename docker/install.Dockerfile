@@ -1,6 +1,6 @@
 # Export a regular, user-owned application directory. No code runs at this step.
 FROM scratch
-COPY compose.yaml Dockerfile .dockerignore .gitignore LICENSE ./
+COPY compose.yaml compose.nvidia.yaml Dockerfile .dockerignore .gitignore LICENSE ./
 COPY docker /docker
 COPY frontend /frontend
 COPY paranoid_ai /paranoid_ai

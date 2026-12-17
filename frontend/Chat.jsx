@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState, useLayoutEffect } from "preact/hooks";
 import {
   History,
+  BookOpen,
   SquarePen,
   Download,
   Upload,
@@ -16,21 +17,22 @@ import {
 } from "lucide-preact";
 import { Help } from "./Settings.jsx";
 import { modelName, transcript } from "./session.js";
+import { preview } from "./markdown.js";
 import { Iris } from "./Iris.jsx";
 import { RunStats } from "./RunStats.jsx";
 
-function Message({ body }) {
-  return body
-    .split(/(\x60{3}[^\n]*\n[\s\S]*?\x60{3})/g)
-    .map((text, i) =>
-      i % 2 ? (
-        <pre key={i}>{text.slice(text.indexOf("\n") + 1, -3).trimEnd()}</pre>
-      ) : (
-        text
-      ),
-    );
+function Message({ body, formatted }) {
+  const html = useMemo(
+    () => (formatted ? preview(body) : null),
+    [body, formatted],
+  );
+  return html === null ? (
+    <div class="source">{body}</div>
+  ) : (
+    <div class="markdown" dangerouslySetInnerHTML={{ __html: html }} />
+  );
 }
-function Transcript({ text, id }) {
+function Transcript({ text, id, markdown }) {
   const output = useRef(null),
     follow = useRef(true);
   const turns = useMemo(() => transcript(text), [text]);
@@ -39,7 +41,7 @@ function Transcript({ text, id }) {
   }, [id]);
   useLayoutEffect(() => {
     if (follow.current) output.current.scrollTop = output.current.scrollHeight;
-  }, [text]);
+  }, [text, markdown]);
   return (
     <article
       ref={output}
@@ -49,7 +51,7 @@ function Transcript({ text, id }) {
         follow.current = t.scrollHeight - t.scrollTop - t.clientHeight < 75;
       }}
     >
-      {turns.map(({ title, body, fold }, i) =>
+      {turns.map(({ title, body, fold, markdown: message }, i) =>
         fold ? (
           <details class="thinking" key={id + i}>
             <summary>{title}</summary>
@@ -58,7 +60,7 @@ function Transcript({ text, id }) {
         ) : (
           <div class="turn" key={id + i}>
             <b>{title}</b>
-            <Message body={body} />
+            <Message body={body} formatted={markdown && message} />
           </div>
         ),
       )}
@@ -68,6 +70,8 @@ function Transcript({ text, id }) {
 
 export function Chat({
   dark,
+  markdown,
+  toggleMarkdown,
   info,
   api,
   options,
@@ -169,6 +173,15 @@ export function Chat({
           ))}
         </select>
         <button
+          id="markdown"
+          aria-label="Markdown preview"
+          aria-pressed={markdown}
+          title={markdown ? "Show plain text" : "Show Markdown preview"}
+          onClick={toggleMarkdown}
+        >
+          <BookOpen />
+        </button>
+        <button
           id="new"
           title="New task"
           onClick={() => {
@@ -233,7 +246,7 @@ export function Chat({
           active={info.active === session.id}
         />
       )}
-      <Transcript id={session.id} text={text} />
+      <Transcript id={session.id} text={text} markdown={markdown} />
       {!session.id && (
         <div id="empty">
           <Iris dark={dark} />

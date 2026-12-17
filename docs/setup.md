@@ -4,17 +4,18 @@
 
 ## Hardware
 
-Run the commands below from the app directory. To use them with the
-[one-line installer](../README.md#quick-start), replace only the final
-`docker compose up --build` part. Keep your environment overrides on restart.
+Use the [one-line installer](../README.md#quick-start) or run the commands
+below from the app directory. Keep your environment overrides on restart.
 
 - **Linux AMD:** tested on Radeon 8060S. Vulkan uses `/dev/dri/renderD128`;
   override `PARANOID_RENDER_NODE` for another render node.
-- **Linux NVIDIA:** install the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
-  Try `PARANOID_DEVICE=nvidia PARANOID_INSTALL=12 docker compose up --build`.
-  This selects the [llama.cpp CUDA server](https://github.com/ggml-org/llama.cpp/blob/master/docs/docker.md).
+- **Linux NVIDIA:** configure Docker with the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
+  Use `docker compose -f compose.yaml -f compose.nvidia.yaml up --build`.
+  This pulls the pinned [llama.cpp CUDA server](https://github.com/ggml-org/llama.cpp/blob/master/docs/docker.md)
+  instead of compiling Vulkan. Keep both `-f` flags on subsequent starts.
+  Direct and Harness were tested on a 16 GB RTX 4060 Ti with Qwen3.5 9B.
 - **Windows NVIDIA:** enable [Docker Desktop GPU support with WSL2](https://docs.docker.com/desktop/features/gpu/).
-  Try the NVIDIA command from a WSL2 Linux checkout. Neither NVIDIA path has been verified here.
+  Try the NVIDIA command from a WSL2 Linux checkout. WSL2 has not been tested here.
 - **Windows AMD:** Docker Desktop does not provide the same NVIDIA GPU path.
   Use native Linux, CPU or a separate inference endpoint.
 - **CPU:** try `PARANOID_DEVICE=cpu PARANOID_INSTALL=8 docker compose up --build`.
@@ -28,7 +29,7 @@ loading settings. Stop other model servers before starting a managed run.
 
 ## Model downloads
 
-On a fresh install, Compose builds llama.cpp and downloads the default model.
+On a fresh install, Compose prepares llama.cpp and the app downloads the default model.
 Use `PARANOID_INSTALL=none` to skip the download or set it to a built-in
 preset ID to install that model instead. The model loads on the first request.
 To download a model from a second terminal without opening the app:
@@ -62,7 +63,7 @@ Restrict the file to your account (`chmod 600 data/.huggingface`) and retry.
 
 ## Scheduled jobs
 
-Leave Compose running (`docker compose up -d`). Here's an example
+Leave Compose running (add `-d` to your startup command). Here's an example
 `data/daily.json` for a project in `data/projects/myproject`:
 
 ```json
@@ -91,11 +92,14 @@ settings under `data/`. Set `PARANOID_DATA` to change that location.
 - Reserve `PLAN.md`, `REQUIREMENTS.md`, `RESEARCH.md` and `.agent_state/` in
   the project root for the workflow. **Stop** does not roll back edits.
   Starting a new task clears conversation context, not files.
+- Chat previews Markdown by default. Use the book button beside the conversation
+  selector to switch to plain text. Logs and exported transcripts stay literal.
+  Preview never loads embedded images or runs HTML.
 - Image originals live under `data/attachments/<project>`, separate from
   the editable project copy. The first local image request may need to
   download a [vision adapter](https://github.com/ggml-org/llama.cpp/blob/master/docs/multimodal.md).
   Reattach images for follow-ups that need the pixels.
-- Stop Compose with Ctrl+C and restart with `docker compose up`. Find the
+- Stop Compose with Ctrl+C and restart with the same command. Find the
   current private link with `docker compose logs app`. Keep that link and
   the data directory out of version control.
 
@@ -120,8 +124,21 @@ accepts one task at a time, including CLI jobs.
 
 **The Web UI is local by default.** Compose publishes only on `127.0.0.1`.
 Use [Docker Engine 28 or newer](https://docs.docker.com/engine/network/port-publishing/)
-for loopback isolation. **Advanced** shows the current binding. To share on
-all IPv4 interfaces on a trusted network, run:
+for loopback isolation. **Advanced** shows the current binding.
+
+**From another computer**, keep the default binding and open an
+[SSH tunnel](https://man.openbsd.org/ssh.1#L) on the computer with your browser:
+
+```bash
+ssh -N -L 8090:127.0.0.1:8090 user@server
+```
+
+Keep this terminal open and use the server's private localhost link unchanged.
+If you set `PARANOID_PORT`, replace both port numbers. Files and projects stay
+on the server. Close the tunnel with Ctrl+C.
+
+**For a trusted LAN without SSH**, prefix your usual startup command with
+`PARANOID_BIND=0.0.0.0`. For example, on AMD:
 
 ```bash
 PARANOID_BIND=0.0.0.0 docker compose up -d
@@ -130,9 +147,8 @@ PARANOID_BIND=0.0.0.0 docker compose up -d
 Keep any other overrides you use. Get the new link from `docker compose logs app`
 and replace only `localhost` with the host's LAN address. **HTTP is unencrypted.**
 Anyone with the link can use the same controller and projects. Do not expose it
-to the public Internet. To switch back, run
-`PARANOID_BIND=127.0.0.1 docker compose up -d`. This setting is separate from
-Internet access for tools.
+to the public Internet. To switch back, use `PARANOID_BIND=127.0.0.1` instead.
+This setting is separate from Internet access for tools.
 
 ### Optional host execution
 
@@ -155,8 +171,10 @@ Check the warning and copy the exact single-use
 command into a terminal in the app folder within ten minutes (Python 3.11+).
 Check the task, model and working directory before confirming. Output appears
 in that terminal. **Use Ctrl+C there to interrupt the host process.**
-If you changed `PARANOID_DATA`, export the same path there. No browser
-request can grant host access. For a terminal-only task use `python3 -m paranoid_ai.host`
+No browser request can grant host access. The separate terminal does not inherit
+Compose settings. On NVIDIA, first run `export PARANOID_DEVICE=nvidia`. If you
+changed `PARANOID_DATA`, export the same path there.
+For a terminal-only task use `python3 -m paranoid_ai.host`
 with optional `--workspace PATH` (default `host-work`) and `--preset 8`.
 
 ## Troubleshooting

@@ -22,6 +22,7 @@ import { Chat } from "./Chat.jsx";
 class Workspace extends Component {
   state = {
     dark: localStorage.dark !== "false",
+    markdown: localStorage.markdown !== "false",
     error: "",
     connection: "",
     prompt: "",
@@ -39,7 +40,7 @@ class Workspace extends Component {
   componentDidMount() {
     window.addEventListener("keydown", this.escape);
     this.setTheme(this.state.dark);
-    window.addEventListener("storage", this.syncTheme);
+    window.addEventListener("storage", this.syncDisplay);
     window.addEventListener("pagehide", this.disconnect);
     window.addEventListener("pageshow", this.resume);
     this.poll();
@@ -48,7 +49,7 @@ class Workspace extends Component {
   componentWillUnmount() {
     window.removeEventListener("keydown", this.escape);
     clearInterval(this.timer);
-    window.removeEventListener("storage", this.syncTheme);
+    window.removeEventListener("storage", this.syncDisplay);
     this.disconnect();
     window.removeEventListener("pagehide", this.disconnect);
     window.removeEventListener("pageshow", this.resume);
@@ -108,9 +109,16 @@ class Workspace extends Component {
       sessionStorage.setItem("paranoid.workspace", rememberWorkspace(state));
     }
   }
-  syncTheme = (event) => {
-    if (event.storageArea === localStorage && event.key === "dark")
-      this.setTheme(event.newValue !== "false", false);
+  syncDisplay = (event) => {
+    if (event.storageArea !== localStorage) return;
+    if (event.key === "dark") this.setTheme(event.newValue !== "false", false);
+    if (event.key === "markdown")
+      this.setState({ markdown: event.newValue !== "false" });
+  };
+  toggleMarkdown = () => {
+    const markdown = !this.state.markdown;
+    localStorage.markdown = markdown;
+    this.setState({ markdown });
   };
   setTheme = (dark, persist = true) => {
     document.documentElement.classList.toggle("dark", dark);
@@ -350,6 +358,7 @@ class Workspace extends Component {
             />
             <Chat
               {...props}
+              toggleMarkdown={this.toggleMarkdown}
               open={this.open}
               write={this.set("prompt")}
               setMode={this.set("mode")}

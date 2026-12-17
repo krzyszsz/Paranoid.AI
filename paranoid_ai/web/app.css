@@ -51,7 +51,7 @@ nav,
 .tools,
 .mode,
 .check,
-strong,
+header strong,
 button {
   display: flex;
   align-items: center;
@@ -62,16 +62,16 @@ header {
   border-bottom: 1px solid var(--line);
   padding: 0 24px;
 }
-strong {
+header strong {
   font-weight: 800;
   gap: 11px;
   font-size: 21px;
 }
-strong em {
+header strong em {
   color: var(--accent);
   font-style: normal;
 }
-strong svg {
+header strong svg {
   color: var(--accent);
   width: 28px;
   height: 28px;
@@ -182,11 +182,15 @@ nav select {
   font-weight: 600;
   font-size: 14px;
   min-width: 0;
-  max-width: min(480px, calc(100% - 165px));
+  max-width: 480px;
   text-overflow: ellipsis;
   border: none;
   margin: 0;
   margin-right: auto;
+}
+#markdown[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--muted);
 }
 article {
   overflow: auto;
@@ -229,7 +233,7 @@ section:has(#empty:not([hidden])) article {
   height: auto;
   max-height: 22dvh;
 }
-h1 {
+#empty h1 {
   font-size: 34px;
   margin: 16px 14px 22px;
   font-weight: 650;
@@ -863,6 +867,73 @@ article .turn,
 article details {
   padding-bottom: 15px;
 }
+.markdown {
+  white-space: normal;
+}
+.markdown :is(h1, h2, h3, h4, h5, h6) {
+  font-size: 1.1em;
+  line-height: 1.4;
+  margin: 1em 0 0.5em;
+  border: 0;
+  padding: 0;
+}
+.markdown h1 {
+  font-size: 1.35em;
+}
+.markdown h2 {
+  font-size: 1.2em;
+}
+.markdown :is(p, ul, ol, pre, blockquote, .table-scroll) {
+  margin: 0.7em 0;
+}
+.markdown :is(ul, ol) {
+  padding-left: 1.6em;
+}
+.markdown blockquote {
+  padding-left: 1em;
+  border-left: 3px solid var(--line);
+  color: var(--sub);
+}
+.markdown a {
+  color: var(--accent);
+  text-underline-offset: 3px;
+}
+.markdown code {
+  font: 13px/1.7 Jet, monospace;
+}
+.markdown :not(pre) > code {
+  padding: 2px 5px;
+  background: var(--side);
+  border-radius: 4px;
+}
+.markdown .table-scroll {
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  overflow-wrap: normal;
+  font-variant-numeric: tabular-nums;
+}
+.markdown th {
+  background: var(--side);
+  white-space: nowrap;
+}
+.markdown :is(td, th) {
+  padding: 6px 12px;
+}
+.markdown td {
+  border-top: 1px solid var(--line);
+}
+.markdown .right {
+  text-align: right;
+}
+.markdown .center {
+  text-align: center;
+}
 article pre,
 dialog code {
   display: block;
@@ -898,7 +969,7 @@ dialog code {
   header {
     padding: 0 12px;
   }
-  strong {
+  header strong {
     font-size: 17px;
     gap: 6px;
   }
@@ -926,7 +997,7 @@ dialog code {
   .composer {
     padding: 10px;
   }
-  h1 {
+  #empty h1 {
     font-size: 23px;
   }
   .mode label {
@@ -939,6 +1010,9 @@ dialog code {
   }
 }
 @media (max-width: 375px) {
+  nav > svg {
+    display: none;
+  }
   .mode svg {
     display: none;
   }
@@ -956,7 +1030,7 @@ dialog code {
   #eye {
     max-height: 15dvh;
   }
-  h1 {
+  #empty h1 {
     font-size: 19px;
     margin: 4px;
   }

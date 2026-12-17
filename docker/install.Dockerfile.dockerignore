@@ -1,5 +1,6 @@
 **
 !compose.yaml
+!compose.nvidia.yaml
 !Dockerfile
 !.dockerignore
 !.gitignore

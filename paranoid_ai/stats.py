@@ -1,8 +1,39 @@
 """Per-run counters. Never infer measurements from model-visible text."""
 
-import time
 import os
+import subprocess
+import threading
+import time
 from pathlib import Path
+
+
+def nvidia_stats(container):
+    """Read the managed server's GPUs, without giving the controller GPU access."""
+    try:
+        output = subprocess.check_output(
+            [
+                "docker",
+                "exec",
+                container,
+                "nvidia-smi",
+                "--query-gpu=utilization.gpu,memory.used,memory.total",
+                "--format=csv,noheader,nounits",
+            ],
+            text=True,
+            timeout=1,
+            stderr=subprocess.DEVNULL,
+        )
+        rows = [tuple(map(int, line.split(","))) for line in output.splitlines()]
+        busy, used, total = zip(*rows, strict=True)
+        if any(not 0 <= b <= 100 or not 0 <= u <= t for b, u, t in rows):
+            return {}
+        return dict(
+            gpu=max(busy),
+            vram_used=sum(used) * 1024**2,
+            vram_total=sum(total) * 1024**2,
+        )
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
 
 
 def machine_stats(proc=Path("/proc"), drm=Path("/sys/class/drm")):
@@ -15,6 +46,8 @@ def machine_stats(proc=Path("/proc"), drm=Path("/sys/class/drm")):
         values.update(ram_total=total, ram_used=total - memory["MemAvailable"])
     except (OSError, IndexError, KeyError, ValueError):
         pass
+    if os.getenv("PARANOID_DEVICE") == "nvidia":
+        return values
     node = Path(os.getenv("PARANOID_RENDER_NODE", "/dev/dri/renderD128")).name
     device = drm / node / "device"
     for key, file in [
@@ -32,6 +65,9 @@ def machine_stats(proc=Path("/proc"), drm=Path("/sys/class/drm")):
 class RunStats:
     def __init__(self, settings, device):
         self.started = time.monotonic()
+        self.gpu = {}
+        self.next_sample = self.started
+        self.sampling = threading.Lock()
         self.state = dict(
             model=settings.get("file"),
             engine="External"
@@ -84,9 +120,18 @@ class RunStats:
                     updated[key] = updated.get(key, 0) + values[key]
             self.state = updated
 
-    def snapshot(self, finished=False):
+    def snapshot(self, finished=False, container=None):
+        # Tabs and CLI share samples. Keep the last reading after server teardown.
+        if container and self.state["engine"] == "CUDA" and self.sampling.acquire(False):
+            try:
+                if time.monotonic() >= self.next_sample:
+                    self.next_sample = time.monotonic() + 2
+                    if sample := nvidia_stats(container):
+                        self.gpu = sample
+            finally:
+                self.sampling.release()
         result = dict(self.state, elapsed=round(time.monotonic() - self.started, 2))
-        result["machine"] = machine_stats()
+        result["machine"] = machine_stats() | self.gpu
         if finished:
             result.pop("live", None)
         return result

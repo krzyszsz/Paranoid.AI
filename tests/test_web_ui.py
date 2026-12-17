@@ -90,6 +90,63 @@ def test_long_history_round_trip_and_bad_archives_never_execute(
     assert not hasattr(app.runtime, "data")
 
 
+def test_markdown_and_plain_text_share_one_verbatim_transcript(service, page, tmp_path):
+    app, url = service
+    code = "if n < 3:\n    print(" + repr("x" * 180) + ")\n"
+    response = (
+        "## Results\n\n| Name | Count | Track |\n| --- | ---: | :---: |\n"
+        f"| {'item' * 50} | 12 | **OK** |\n\n```python\n{code}```\n\n"
+        "[More](https://example.org/) ![image](/should-not-fetch)\n"
+        "<img src=/should-not-fetch onerror=alert(1)> [bad](javascript:alert(1))"
+    )
+    requests_seen = []
+    page.on("request", lambda request: requests_seen.append(request.url))
+
+    def reply(data, log, cancel):
+        log("**literal activity**")
+        log("===== Assistant =====")
+        log(response)
+        return response
+
+    app.runtime.run = reply
+    page.fill("#prompt", "Display `results`")
+    page.click("#send")
+    out = page.locator("#output")
+    expect(out.locator("td strong")).to_have_text("OK")
+    expect(out.locator("h2")).to_have_text("Results")
+    expect(out.locator("td").nth(1)).to_have_css("text-align", "right")
+    expect(out.locator("th").last).to_have_css("text-align", "center")
+    expect(out.locator("a")).to_have_attribute("rel", "noopener noreferrer")
+    expect(out.locator("img, script")).to_have_count(0)
+    expect(out).to_contain_text("**literal activity**")
+    assert out.locator("pre code").text_content() == code
+    assert not any("should-not-fetch" in u for u in requests_seen)
+    for width in (1280, 390, 320):
+        page.set_viewport_size({"width": width, "height": 720})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert out.evaluate("el => el.scrollWidth <= el.clientWidth")
+        for block in ("pre", ".table-scroll"):
+            assert out.locator(block).evaluate("e => e.scrollWidth > e.clientWidth")
+        expect(page.locator("#markdown")).to_be_in_viewport()
+
+    other = page.context.new_page()
+    other.goto(url + "/#" + app.key)
+    expect(other.locator("#markdown")).to_have_attribute("aria-pressed", "true")
+    page.get_by_title("Show plain text").click()
+    expect(other.locator("#markdown")).to_have_attribute("aria-pressed", "false")
+    page.reload()
+    expect(out.locator(".source").filter(has_text="## Results")).to_have_count(1)
+    assert out.locator(".source").filter(has_text="## Results").text_content() == response
+    expect(out.locator("table, pre, a, img")).to_have_count(0)
+    page.get_by_title("Show Markdown preview").click()
+    expect(out.locator("table")).to_be_visible()
+    with page.expect_download() as event:
+        page.click("#export")
+    path = tmp_path / "preview.json"
+    event.value.save_as(path)
+    assert response in json.loads(path.read_text())["text"]
+
+
 def test_live_history_reconnects_and_preserves_reading_position(service, page):
     app, _ = service
     next_chunk, finish = threading.Event(), threading.Event()

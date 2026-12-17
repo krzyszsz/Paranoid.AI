@@ -157,6 +157,7 @@ class Controller:
         with self.lock:
             active, latest, status = self.active, self.latest, self.status
             error, issue, stats = self.error, self.download_issue, self.stats
+            container = self.runtime.local.container if stats else None
         warning = ""
         try:
             saved = self.saved()
@@ -199,7 +200,7 @@ class Controller:
             active=active,
             latest=latest,
             status=status,
-            stats=stats.snapshot() if stats else None,
+            stats=stats.snapshot(container=container) if stats else None,
         )
 
     def start(self, kind, data):

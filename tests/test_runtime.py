@@ -16,6 +16,7 @@ from paranoid_ai import __main__ as client
 from paranoid_ai import runtime
 from paranoid_ai.catalog import PRESETS
 from paranoid_ai.server import Controller
+from paranoid_ai.stats import RunStats
 
 
 def options(**overrides):
@@ -310,6 +311,52 @@ def test_worker_reuses_project_but_not_its_private_transcripts(controller, exter
             assert ("new request" in messages) == (agent is fresh)
             assert ("selected prior turn" in messages) == (agent is followup)
     assert previous.conversation.full_path.read_bytes() == earlier_audit
+
+
+def test_cuda_only_grants_gpu_to_the_managed_model(controller, monkeypatch):
+    runner, cancel, _ = controller
+    monkeypatch.setenv("PARANOID_DEVICE", "nvidia")
+    monkeypatch.setenv("PARANOID_ENGINE", "test-cuda-image")
+    runner.run(options(**PRESETS["12"]), print, cancel)
+    model, worker = [
+        c.args for c in runtime.docker.call_args_list if c.args[0] == "create"
+    ]
+    assert model[model.index("--gpus") + 1] == "all"
+    assert "test-cuda-image" in model and "--memory=12g" in model
+    assert not any(arg.startswith("--device") for arg in model)
+    assert "--gpus" not in worker
+
+
+def test_cuda_stats_share_bounded_samples_and_survive_teardown(monkeypatch):
+    monkeypatch.setenv("PARANOID_DEVICE", "nvidia")
+    probe = Mock(return_value="78, 4096, 16380\n")
+    monkeypatch.setattr(subprocess, "check_output", probe)
+    stats = RunStats({}, "nvidia")
+    for reading in (
+        stats.snapshot(container="model-id"),
+        stats.snapshot(container="model-id"),
+        stats.snapshot(finished=True),
+    ):
+        assert reading["machine"]["gpu"] == 78
+        assert reading["machine"]["vram_used"] == 4 * 1024**3
+        assert reading["machine"]["vram_total"] == 16380 * 1024**2
+    RunStats({}, "amd").snapshot(container="other")
+    RunStats({"external": True}, "nvidia").snapshot(container="other")
+    probe.assert_called_once()
+    assert probe.call_args.args[0][:4] == ["docker", "exec", "model-id", "nvidia-smi"]
+    assert probe.call_args.kwargs["timeout"] == 1
+    stats.next_sample = 0
+    probe.side_effect = subprocess.CalledProcessError(1, "exec")
+    stats.snapshot(container="disappearing-model-id")
+    assert stats.snapshot(finished=True)["machine"]["gpu"] == 78
+
+
+@pytest.mark.parametrize("missing", ["N/A", "", "110, 1, 3", subprocess.TimeoutExpired("gpu", 1)])
+def test_missing_gpu_readings_are_not_zero_or_fatal(monkeypatch, missing):
+    monkeypatch.setenv("PARANOID_DEVICE", "nvidia")
+    monkeypatch.setattr(subprocess, "check_output", Mock(side_effect=[missing]))
+    stats = RunStats({}, "nvidia")
+    assert "gpu" not in stats.snapshot(container="model-id")["machine"]
 
 
 def test_vulkan_ssd_layers_and_separate_draft_head(controller):
