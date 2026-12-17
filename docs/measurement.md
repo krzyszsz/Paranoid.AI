@@ -24,9 +24,12 @@ Playwright when running tests directly from the checkout.
   temporary storage, with inference and Hugging Face responses simulated.
   They cover optional sign-in, access denial, replacement and removal of
   credentials, resumed downloads, split GGUF uploads, settings help, mobile
-  layouts, attachments, host handoff and playback with captions. Persistence
+  layouts, attachments, both host approval modes and playback with captions. Persistence
   checks include cross-tab settings, damaged presets, UTF-8 transcript pages,
   import/export, reconnecting to a running job and scrolling while it writes.
+  Restart checks replace the controller, rotate the link, resume a partial
+  custom download and verify the requested byte offset. A separate test
+  covers recovery from a rejected saved token using anonymous access.
 - Verify port publishing without exposing a live service: run
   `docker compose config --format json` with and without `PARANOID_BIND=0.0.0.0`.
   The app's only published port should have `host_ip` matching the override
@@ -90,25 +93,79 @@ was added.
 
 ## Memory checks
 
-Run only one inference server on the Radeon 8060S at a time. Managed Direct
-and Harness use the same `min_p=0` sampling floor. Start from an
-unloaded baseline, load each preset and make two short Direct requests in
-Docker. Sample the increase in AMD GTT plus VRAM and the fall in Linux
-`MemAvailable` every 200 ms; read the server's cgroup v2 `memory.peak` before
-unloading it. These counters **overlap** on unified memory. Do not add them.
-They are not guarantees for long prompts, concurrent tools or discrete GPUs.
+These are sizing checks on a 96 GB unified-memory Radeon 8060S, not a test
+of a physically smaller machine. Start unloaded and run one Vulkan server at
+a time in Docker, with swap disabled for the server. Sample the increase in
+AMD GTT plus VRAM and the fall in Linux `MemAvailable` every 120–200 ms;
+read the server cgroup's `memory.peak` before unloading. The counters
+**overlap**; never add them. The server limit does not cover all GPU memory.
+Cache residency and unrelated system activity affect both measurements.
+Allow additional headroom for the OS and workers.
 
 | Preset | Model | GPU allocation delta (GiB) | Server peak (GiB) | Available memory drop (GiB) |
 |---|---|---:|---:|---:|
 | 8 | Qwen2.5 Coder 3B | 2.66 | 0.11 | 2.20 |
-| 12 | Qwen2.5 Coder 7B | 6.35 | 0.21 | 5.28 |
-| 24 | Qwen2.5 Coder 14B | 14.60 | 0.12 | 13.80 |
-| 48 | Swift QUASAR | 25.58 | 29.18 | 34.73 |
+| 12 | Qwen3.5 9B | 7.04 | 0.59 | 6.26 |
+| 24 | Swift QUASAR Q3 on demand, cold | 19.14 | 18.96 | 19.57 |
+| 24 | Swift QUASAR Q3 on demand, warm | 19.19 | 0.91 | 19.25 |
+| Gemma | Gemma 4 31B QAT + MTP | 24.90 | 13.24 | 26.42 |
+| 48 | Swift QUASAR Q4 | 25.58 | 29.18 | 34.73 |
+| Heretic | Qwen4 Heretic v3 | 27.00 | 13.16 | 37.73 |
 
-Only the 3B model missed 23 times 17, answering 411 instead of 391.
-For `''.join(sorted(set('data')))`, Swift returned `adt`. The 3B model added
-quotes around the right characters, the 7B model returned `'data'` and the
-14B model returned `adat`. These checks measure fit, not general quality.
+The older 8 and 48 measurements used two short requests. The new checks
+include arithmetic, a Python expression, retrieval from about 7,450 tokens,
+a follow-up with a shared prefix and a repeat of the first request. Gemma
+used the existing local QAT file (a different revision from the current Hub
+file) and the Q4_0 draft head. Both Gemma and Qwen3.5 matched all five
+expected strings with preset budgets. Heretic returned correct content but
+added Markdown in one reply. In a separate browser run we inspected Docker:
+the Heretic worker had a temporary project, no mounts and only the internal
+network. The weights were mounted read-only on the server.
+
+### Swift on an SSD
+
+With the pinned llama.cpp build, `--load-mode mmap --lazy-mode on` enables
+lazy reads and prefetch for `per_layer_token_embd.weight` (10,986 MiB).
+This is disk-backed embedding lookup, not speculative n-gram decoding, and
+does not stream the entire network. The preset also limits context checkpoints
+to two. For the following comparison use Swift Q4, 16,384 context, microbatch
+256, a 256 MiB prompt cache, the five prompts above, seed 7, 384 thinking
+tokens and an 800-token output ceiling. Speeds are the median of five server
+decode rates, **not** end-to-end task speeds.
+
+| Loading | MTP | GPU layers requested | GPU delta (GiB) | Available drop (GiB) | Tokens/s |
+|---|---|---:|---:|---:|---:|
+| Default | Yes | All | 22.86 | 33.05 | 80.7 |
+| On demand | Yes | All | 22.47 | 22.28 | 76.0 |
+| On demand | Yes | 32 | 17.72 | 18.43 | 54.2 |
+| On demand | No | All | 21.77 | 21.37 | 43.9 |
+
+Every configuration matched four strings and decorated the Python output.
+On four further independent noisy prompts of about 13K tokens, both
+default and on-demand Q4 matched only two strings exactly. These checks
+cannot establish equivalent quality. In an offline Harness run to write and
+test a small Python function, on-demand Q4 with all layers reached a
+**24.62 GiB** drop, even with 16K context. It passed 10,001 independent
+checks but spent 18 of 37 calls compacting history (941 seconds total).
+This is why the 24 GiB option uses a smaller quantization and more context.
+
+**24 GiB preset:** Swift Q3, 32,768 context, 256 microbatch, 512 MiB prompt
+cache, three MTP drafts and all 42 layers on Vulkan. Both GGUF files had
+zero resident pages before the cold start (checked with `fincore`). The
+server was ready in 12.7 s cold and 4.9 s after restarting with the files
+cached. The five requests at the preset budget yielded identical replies
+both times (4/5 exact, one extra code fence), median 83.0 and 87.0 tokens/s.
+Only 16.2 MiB of the 10.7 GiB second shard was resident after the first five.
+After four more varied retrievals at 13K tokens each, it reached 2.2 GiB.
+All four matched, as did two further cold-start retrievals with 29,373 and
+29,515 input tokens and a server peak of 20.88 GiB. The noisy inputs used
+an 800-token output limit. On a small machine, the OS may evict and reread
+pages, reducing throughput.
+
+The subsequent Q3 Harness check was interrupted by a machine reboot during
+planning. It has no final result or reliable full-workflow peak. The cause
+was not established by these tests. Treat this preset as experimental until
+a sustained run finishes on a thermally stable machine.
 
 ## Frozen comparison
 

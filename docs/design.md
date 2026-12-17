@@ -31,12 +31,16 @@ Controller  --------> model library, presets, history
   token is not silently ignored. A new token replaces the previous one only
   after all files pass verification. The token stays in the data directory,
   outside model and project mounts. The browser receives its status, not the
-  saved value. An access denial can reopen the same repository and filename
-  without including credentials in the retry record.
+  saved value. An access denial reopens the same repository and filename.
+  The retry file (`data/.download.json`) holds only those two fields and
+  the download ID. After a restart, automatic setup offers a retry instead
+  of silently starting an unrelated installation.
 - The controller admits one operation at a time. A fixed Docker name prevents
   managed inference from overlapping with a second launch, including the
   benchmark runner and host CLI. Cleanup uses the container ID created by the
-  operation. Unrelated servers outside this convention are not managed.
+  operation. If a fixed name is still taken after a reboot, creation retries
+  once after removing only an exited, app-labelled container by ID without
+  force. Unrelated servers outside this convention are not managed.
 - An ordinary task can change the selected project and send its contents
   online. With project access off, a temporary filesystem replaces the mount.
   Offline workers join only the internal Docker network. An external inference
@@ -45,18 +49,28 @@ Controller  --------> model library, presets, history
 - Host execution is a **separate Linux terminal program**, not a command
   listener. A user can type a task there or prepare it in the browser. The
   browser saves a private, single-use description under `data/host-requests`.
-  The copied command pins its SHA-256 digest, not its contents. This checks
+  The copied command pins a SHA-256 digest covering the task, settings,
+  approval mode, issue time and nonce. This checks
   for edits, not trustworthiness. The terminal rechecks the digest and
   ten-minute lifetime before claiming the file. Expired files are pruned on
   later requests. Only a non-root interactive terminal can grant access.
   The browser cannot choose the host working directory, supply a shell command
   to the launcher or turn on a persistent host mode. Once confirmed, the
-  workflow runs as that account, with no filesystem sandbox.
+  workflow runs as that account, with no filesystem sandbox. By default the
+  terminal checks consent again immediately before each model command or
+  file write. Declining stops the task. Unattended mode requires a matching
+  request and command-line flag. Neither mode mediates child processes.
   Inference stays in Docker on an ephemeral loopback port with a
   per-session API key. Each task gets a fresh transcript below
   `.agent_state/host-*` and separate `.paranoid-host-*.md` runbook names.
   Tool review and checks remain active, but do not provide containment.
   Never use this mode with untrusted inputs or weights.
+- The worker samples the managed engine's active slot and reads completion
+  timings and token counts from responses. A per-task tag separates these
+  numeric events from transcript lines. The controller keeps live counters
+  and saves a separate statistics file when a task ends. Imported text and
+  model replies cannot supply run statistics. External endpoints receive
+  no extra polling requests.
 
 ## Code map
 
@@ -64,6 +78,7 @@ Controller  --------> model library, presets, history
 |---|---|
 | `frontend/main.jsx`, `session.js` | Workspace state, polling, authenticated API, transcript paging and export |
 | `frontend/Chat.jsx`, `Settings.jsx` | Transcript, prompt, attachments, modes, model library and settings |
+| `feedback_agent/telemetry.py`, `paranoid_ai/stats.py`, `frontend/RunStats.jsx` | Engine measurements, per-task totals and live display |
 | `paranoid_ai/server.py`, `catalog.py` | Local API, job lifecycle, data directory, GGUF downloads and checksums |
 | `paranoid_ai/runtime.py` | Validate settings, select a managed or external engine and launch a disposable worker |
 | `paranoid_ai/handoff.py`, `host.py` | Prepare a one-task description and review it in a separate local terminal |

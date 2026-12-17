@@ -21,17 +21,18 @@ Browser or CLI → Local controller → Direct  → Answer
 
 On Linux with AMD graphics, install Docker Engine with BuildKit and Compose.
 Start in a directory that doesn't already contain a `Paranoid.AI` folder.
-**The default Swift Qwen4 model needs about 35 GB of disk and targets 40–50 GB
-of available memory.** For a smaller machine, put `PARANOID_INSTALL=8` just before
-`docker compose` in the command below. [Other GPUs and CPU](#other-hardware).
+**The default Swift Qwen4 model needs about 35 GB of disk and targets 40–50 GiB
+of available memory.** For a smaller machine, put `PARANOID_INSTALL=12` just
+before `docker compose` in the command below. [Other GPUs and CPU](#other-hardware).
 
 ```bash
-docker build -o Paranoid.AI -f docker/install.Dockerfile https://github.com/krzyszsz/agenticFeedbackCoding.git#d0d4771852077235e2312211b0922bdb8930b925 && cd Paranoid.AI && docker compose up --build
+docker build -o Paranoid.AI -f docker/install.Dockerfile https://github.com/krzyszsz/agenticFeedbackCoding.git#56c77099a622b5cd7e5417b375a2d71fa4c805af && cd Paranoid.AI && docker compose up --build
 ```
 
 Already in the source checkout? Just run **`docker compose up --build`**.
 The first build compiles llama.cpp. Open the private localhost link printed
-by the app to follow the download. **No token is needed for the public presets.**
+by the app to follow the download. **A Hugging Face token is optional.**
+Some models [require access](#when-a-download-needs-a-token).
 Once the model is installed, type a prompt and choose
 **Direct** for an answer or **Harness** for work that needs tools and review.
 The model loads on demand. Stop with Ctrl+C; restart with `docker compose up`.
@@ -52,30 +53,40 @@ Set `PARANOID_INSTALL` to a preset below to install it on startup, or to
 PARANOID_INSTALL=12 docker compose up --build
 ```
 
-An empty library starts downloading Swift automatically. Otherwise the app
-reuses installed models. To switch, choose a **Memory preset**, then **Manage
-models**. Use the suggested download, enter a repository and GGUF filename,
-or drop all parts of a local GGUF. Downloads resume and are checked against
-Hugging Face SHA-256 hashes. Local uploads get a header check only.
+By default a fresh library downloads Swift. To switch, choose a **Memory
+preset** and open **Manage models** if the weights aren't installed. Use the
+suggested download, enter a repository and GGUF filename, or drop all parts
+of a local GGUF. Downloads are checked against Hugging Face SHA-256 hashes.
+Local uploads get a header check only.
 
-**GB RAM** is the memory to set aside for inference. **B** in a model name
+**GiB RAM** is the memory to set aside for inference. **B** in a model name
 means billions of parameters, not gigabytes. Disk usage is approximate.
 
 | Preset ID | Available RAM | Model | Disk | Context tokens | Thinking budget | MTP |
 |---|---:|---|---:|---:|---:|---|
-| `48` (default) | 48 GB | Swift Qwen4 35B A3B QUASAR-Q4_K_XL | 35.1 GB | 65,536 | 4,096 | Yes |
-| `Original` | 48 GB | Qwen4 35B A3B UD-Q4_K_XL | 36.2 GB | 65,536 | 4,096 | Yes |
-| `24` | 24 GB | Qwen2.5 Coder 14B Instruct Q4_K_M | 9.0 GB | 32,768 | Model default | No |
-| `12` | 12 GB | Qwen2.5 Coder 7B Instruct Q4_K_M | 4.7 GB | 32,768 | Model default | No |
-| `8` | 8 GB | Qwen2.5 Coder 3B Instruct Q4_K_M | 2.1 GB | 16,384 | Model default | No |
+| `48` (default) | 48 GiB | Swift Qwen4 35B A3B QUASAR-Q4_K_XL | 35.1 GB | 65,536 | 4,096 | Yes |
+| `Original` | 48 GiB | Qwen4 35B A3B UD-Q4_K_XL | 36.2 GB | 65,536 | 4,096 | Yes |
+| `Heretic` | 48 GiB | Qwen4 35B A3B Heretic v3 UD-Q4_K_XL (uncensored) | 36.2 GB | 65,536 | 4,096 | Yes |
+| `Gemma` | 40 GiB | Gemma 4 31B QAT UD-Q4_K_XL + draft head | 17.6 GB | 65,536 | 4,096 | Yes |
+| `24` | 24 GiB | Swift Qwen4 35B A3B QUASAR-Q3_K_XL (SSD) | 30.9 GB | 32,768 | 2,048 | Yes |
+| `12` | 12 GiB | Qwen3.5 9B UD-Q4_K_XL | 6.0 GB | 32,768 | 2,048 | No |
+| `8` | 8 GiB | Qwen2.5 Coder 3B Instruct Q4_K_M | 2.1 GB | 16,384 | Model default | No |
 
 These are memory targets, not guaranteed fits. Allow additional memory for
-the OS and tools. The Swift Strix Halo
+the OS and tools. The default Swift Strix Halo
 preset uses three draft tokens, a 2,048-token microbatch, a 4 GiB prompt
 cache and requests Flash Attention. The current Vulkan build falls back for
 Swift's sparse K/V rows. **Advanced** includes sampling, context, offload,
 thinking and review limits. Use the info buttons for explanations. Save a
 named preset to reuse your choices in the browser or CLI.
+
+**Experimental SSD preset:** `24` uses a lighter Swift quantization
+and reads supported rows of the large embedding table from disk on demand.
+Use a local SSD. It still puts all eligible layers on the GPU. **Advanced →
+GPU layers** can move layers to the CPU, trading speed for less GPU allocation,
+not necessarily less total RAM. [Short Vulkan checks passed; sustained use is unverified](docs/measurement.md#swift-on-an-ssd).
+For Gemma, Manage models downloads the separate MTP head automatically. For
+manual import include `mtp-gemma-4-31B-it-Q4_0.gguf` alongside the main GGUF.
 
 ### When a download needs a token
 
@@ -99,6 +110,12 @@ Reserve `PLAN.md`, `REQUIREMENTS.md`, `RESEARCH.md` and `.agent_state/` at the
 project root for the workflow. Back up existing files with those names first.
 Paste or drop images to insert project file references, not vision input.
 
+Click the **statistics bar** above a running or saved conversation to see
+tokens per second, elapsed time, context use, prompt caching, call totals
+and MTP draft acceptance. The active rate is sampled; completed calls use
+engine timings. Unreported metrics show as `n/a`. Statistics stay with the
+local run, not exported or imported text.
+
 ### What gets saved
 
 - The data directory holds projects, models, named presets and history. After
@@ -109,8 +126,9 @@ Paste or drop images to insert project file references, not vision input.
   file and Internet permissions, and the active or last selected conversation.
   Save a preset before reloading to keep parameter edits. Drafts, external
   engine selection and host consent are not restored.
-- The theme is shared across tabs in the same browser. The private session
-  link changes when the controller restarts.
+- The theme follows you across tabs. After the controller restarts, open
+  the latest link from `docker compose logs app`. Interrupted tasks do
+  not restart automatically. Review any partial edits before retrying.
 
 ### Command line
 
@@ -159,13 +177,26 @@ Internet access for tools.
   container. Project files and Internet default to on. Tools can delete files
   and send contents online. Disable either permission independently. Uploads
   are saved before execution, even if you later switch off file access.
-- **Host execution is unsandboxed.** One task can change services, delete
-  unrelated files or transmit secrets without further permission. Browser
+- **Heretic v3** starts in disposable storage without Internet. Selecting it
+  or reloading the page resets both permissions to off. The CLI keeps it
+  offline and uses scratch storage unless you explicitly pass `--project`.
+  Isolation limits access; it cannot guarantee a model is harmless.
+- **Host execution is unsandboxed.** One command can change services, delete
+  unrelated files or transmit secrets. Browser
   permissions do not apply. Never use untrusted prompts, projects or models.
   The model still runs in Docker; the workflow and commands run as you.
 
 To grant host access on Linux, select an installed local model, open **Host
-execution**, enter the task and check the warning. Copy the single-use
+execution**, enter the task and choose a terminal approval mode:
+
+- **Ask every time** (default): review each model command and proposed file
+  write in the terminal. Enter the displayed code to approve. Declining
+  stops the task but does not undo earlier actions. Approved commands can
+  start other processes. The harness writes its own logs and runbook.
+- **Unattended**: the command includes `--unattended`. One terminal
+  confirmation gives the workflow access for the entire task.
+
+Check the warning and copy the exact single-use
 command into a terminal in the app folder within ten minutes (Python 3.11+).
 Check the task, model and working directory before confirming. Output appears
 in that terminal. No browser request or imported transcript can start host
@@ -187,7 +218,7 @@ with optional `--workspace PATH` (default `host-work`) and `--preset 8`.
 
 Set `PARANOID_ENGINE` to override the managed llama-server image. For a different
 engine, set `PARANOID_ENDPOINT` to a worker-reachable OpenAI-compatible base URL
-ending in `/v1`, then enable **External engine**. It must accept the alias
+ending in `/v1`, then choose **Advanced → Inference engine → External endpoint**. It must accept the alias
 `local-gguf`. External mode requires networking and ignores local loading
 settings. Stop other model servers before starting a managed run.
 
@@ -196,7 +227,7 @@ settings. Stop other model servers before starting a managed run.
 | Symptom | Next step |
 |---|---|
 | Port 8090 is busy or the session expired | Try `PARANOID_PORT=18090 docker compose up`. After a restart use the latest link in `docker compose logs app`. |
-| Download stopped | Check disk space, repository access and filename. In **Manage models**, resume the download or remove incomplete files. |
+| Download stopped | Check disk space, repository access and filename. **Retry download** restores the last interrupted download, even after a restart. Confirm the details before resuming. **Manage models** also lets you remove incomplete files. |
 | Hugging Face rejected a download | For 401/403, [check access and retry](#when-a-download-needs-a-token). For 429, wait or use a read token. For 404, check the repository, subfolder and filename. |
 | Model does not load | Check GPU access, try a smaller preset or reduce context. Turn off MTP for incompatible models. Only one managed server can run at a time. |
 | A task is incomplete | Read the final report and review any partial edits before retrying. Stopping a task does not undo edits. |
