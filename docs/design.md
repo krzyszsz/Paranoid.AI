@@ -33,9 +33,16 @@ Controller  --------> model library, presets, history
   endpoint requires networking. Neither worker nor model sees the Docker socket,
   Hugging Face token, controller history or the full data directory.
 - Host execution is a **separate Linux terminal program**, not a command
-  listener. It requires an interactive non-root terminal, a user-entered task
-  and explicit consent. It runs the workflow as that account, with no filesystem
-  sandbox. Inference stays in Docker on an ephemeral loopback port with a
+  listener. A user can type a task there or prepare it in the browser. The
+  browser saves a private, single-use description under `data/host-requests`.
+  The copied command pins its SHA-256 digest, not its contents. This checks
+  for edits, not trustworthiness. The terminal rechecks the digest and
+  ten-minute lifetime before claiming the file. Expired files are pruned on
+  later requests. Only a non-root interactive terminal can grant access.
+  The browser cannot choose the host working directory, supply a shell command
+  to the launcher or turn on a persistent host mode. Once confirmed, the
+  workflow runs as that account, with no filesystem sandbox.
+  Inference stays in Docker on an ephemeral loopback port with a
   per-session API key. Each task gets a fresh transcript below
   `.agent_state/host-*` and separate `.paranoid-host-*.md` runbook names.
   Tool review and checks remain active, but do not provide containment.
@@ -47,8 +54,10 @@ Controller  --------> model library, presets, history
 |---|---|
 | `frontend/main.jsx`, `session.js` | Workspace state, polling, authenticated API, transcript paging and export |
 | `frontend/Chat.jsx`, `Settings.jsx` | Transcript, prompt, attachments, modes, model library and settings |
-| `paranoai/server.py`, `catalog.py` | Local API, job lifecycle, data directory, GGUF downloads and checksums |
-| `paranoai/runtime.py` | Validate settings, select a managed or external engine and launch a disposable worker |
+| `paranoid_ai/server.py`, `catalog.py` | Local API, job lifecycle, data directory, GGUF downloads and checksums |
+| `paranoid_ai/runtime.py` | Validate settings, select a managed or external engine and launch a disposable worker |
+| `paranoid_ai/handoff.py`, `host.py` | Prepare a one-task description and review it in a separate local terminal |
+| `docker/install.Dockerfile` | Export the application, including the optional host CLI, without benchmark cases or development credentials |
 | `feedback_agent/worker.py`, `cli.py` | Single user-message generation or full configured workflow |
 | `feedback_agent/agent.py` | Per-run state, phase ordering and final outcome |
 | `discovery.py`, `planning.py`, `implementation.py` | Research, alternatives, requirements, plan and execution |

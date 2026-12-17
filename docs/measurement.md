@@ -12,7 +12,7 @@ npm --prefix frontend ci
 npm --prefix frontend test
 npm --prefix frontend run build
 docker compose build
-docker run --rm --init --entrypoint env -v "$PWD:/src:ro" -w /src paranoai-worker -u AGENT_IN_CONTAINER python -m pytest -p no:cacheprovider -q tests
+docker run --rm --init --user 1000:1000 -e HOME=/tmp --cap-drop ALL --entrypoint env -v "$PWD:/src:ro" --tmpfs /src/data --tmpfs /src/frontend/node_modules -w /src paranoid-ai-worker -u AGENT_IN_CONTAINER python -m pytest -p no:cacheprovider -q tests
 ```
 
 Use a suitable shared container label on SELinux. Use a checkout without
@@ -23,10 +23,13 @@ Playwright when running tests directly from the checkout.
 - Browser tests use the real HTTP API and substitute inference. They check
   defaults, narrow screens, model installation, settings, attachments, task
   submission, history, transcript export/import and video playback with captions.
+  They also verify preset validation, retention of a rejected prompt, removal
+  of incomplete models and handoff of the selected settings to a host request.
 - The Python suite also tests both CLI entry points, phase contracts, autonomy
   during repairs, context, command checks, cancellation and Docker arguments.
   Host execution uses a scripted model and a disposable test directory. The test
   checks that a reviewed command can actually write outside its working directory.
+  Consent, cancellation, tampering, expiry and replay have separate tests.
 - The controller, solver and grading code have different trust boundaries.
   The worker image excludes the corpus, judge, profiles and test fixtures.
 
@@ -93,15 +96,20 @@ They are not guarantees for long prompts, concurrent tools or discrete GPUs.
 |---|---|---:|---:|---:|
 | 8 | Qwen2.5 Coder 3B | 2.66 | 0.11 | 2.20 |
 | 12 | Qwen2.5 Coder 7B | 6.35 | 0.21 | 5.28 |
+| 24 | Qwen2.5 Coder 14B | 14.60 | 0.12 | 13.80 |
 | 48 | Swift QUASAR | 25.58 | 29.18 | 34.73 |
 
-The 3B model answered 411 instead of 391 for 23 times 17. The 7B model and
-Swift answered correctly. For `''.join(sorted(set('data')))`, the 3B model
-added quotes around the right characters and Swift returned `adt`. The 7B model
-returned `'data'` instead of `adt`. A successful load is not a recommendation
-for quality.
+Only the 3B model missed 23 times 17, answering 411 instead of 391.
+For `''.join(sorted(set('data')))`, Swift returned `adt`. The 3B model added
+quotes around the right characters, the 7B model returned `'data'` and the
+14B model returned `adat`. These checks measure fit, not general quality.
 
 ## Frozen comparison
+
+**Results pending.** The active series uses commit `b092a7a`, not a later
+checkout with renamed images. Keep its checkout and images unchanged until
+all submissions, independent grading and review are complete. The installer,
+host handoff and UI are tested separately and are not measured by this series.
 
 1. Check out the reviewed version, complete small calibration and memory
    checks, then build the images once. Do not mix interrupted development runs
