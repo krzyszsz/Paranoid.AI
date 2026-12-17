@@ -276,7 +276,8 @@ export function Chat({
             (prompt.length > 262144 &&
               "Draft too large to sync or send. Shorten it to 262,144 characters or use a project file.") ||
             error ||
-            (info.download_issue ? (
+            (info.download_issue?.id !== info.latest && info.error) ||
+            (info.download_issue && !info.active ? (
               <button id="retryDownload" onClick={retryDownload}>
                 <RefreshCw />{" "}
                 {info.download_issue.access

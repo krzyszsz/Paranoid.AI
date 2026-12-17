@@ -60,6 +60,7 @@ class Controller:
         self.status = "Ready"
         self.error = ""
         self.default = os.getenv("PARANOID_PRESET") or "48"
+        self.initial_file = None
         self.pending_download = root / ".download.json"
         self.pending_task = root / ".active-task"
         self.uploading = False
@@ -107,12 +108,17 @@ class Controller:
 
     def setup(self, install):
         installed = self.catalog.installed()
+        self.initial_file = None
         if install in PRESETS:
             self.default = install
         elif not os.getenv("PARANOID_PRESET"):
             self.default = next(
                 (k for k, p in PRESETS.items() if p["file"] in installed), "48"
             )
+            # Don't prompt for a different download when the only installed
+            # model is a local GGUF with no built-in profile.
+            if len(installed) == 1 and PRESETS[self.default]["file"] not in installed:
+                self.initial_file = installed[0]
         if install == "none" or (
             install == "auto"
             and (installed or self.runtime.external or self.download_issue)
@@ -189,6 +195,7 @@ class Controller:
             host=self.runtime.host,
             external=bool(self.runtime.external),
             default=self.default,
+            initial_file=self.initial_file,
             active=active,
             latest=latest,
             status=status,
@@ -209,7 +216,8 @@ class Controller:
             self.reason = ""
             self.interrupting = None
             self.cleanup_error = ""
-            self.download_issue = None
+            if kind == "download":
+                self.download_issue = None
             self.error = ""
             self.status = "Running" if kind == "run" else "Downloading"
             self.cancel.clear()

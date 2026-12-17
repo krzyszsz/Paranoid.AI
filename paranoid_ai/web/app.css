@@ -10,6 +10,7 @@
 }
 :root {
   color-scheme: light;
+  --header: 64px;
   --base: #fff;
   --side: #f4f6f7;
   --text: #1c252b;
@@ -57,7 +58,7 @@ button {
   gap: 8px;
 }
 header {
-  height: 64px;
+  height: var(--header);
   border-bottom: 1px solid var(--line);
   padding: 0 24px;
 }
@@ -78,7 +79,7 @@ strong svg {
 main {
   display: grid;
   grid-template-columns: 300px minmax(0, 1fr);
-  height: calc(100dvh - 64px);
+  height: calc(100dvh - var(--header));
 }
 aside {
   background: var(--side);
@@ -212,12 +213,18 @@ section:has(#empty:not([hidden])) article {
   display: none;
 }
 #empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-height: 0;
   margin-top: auto;
   width: 100%;
   text-align: center;
   pointer-events: none;
 }
 #eye {
+  min-height: 0;
+  object-fit: contain;
   width: min(530px, 92%);
   height: auto;
   max-height: 22dvh;
@@ -729,20 +736,6 @@ aside {
     display: none;
   }
 }
-@media (max-height: 480px) {
-  nav,
-  footer {
-    padding-block: 4px;
-  }
-  #stats {
-    padding-block: 5px;
-  }
-  #continue,
-  #working {
-    padding-block: 1px;
-    margin-bottom: 2px;
-  }
-}
 #stats .metricOut svg,
 #runDetails h2 svg {
   color: var(--accent);
@@ -912,7 +905,7 @@ dialog code {
   aside {
     display: none;
     position: absolute;
-    top: 64px;
+    top: var(--header);
     bottom: 0;
     width: 100%;
     z-index: 2;
@@ -961,7 +954,7 @@ dialog code {
 }
 @media (max-height: 610px) {
   #eye {
-    display: none;
+    max-height: 15dvh;
   }
   h1 {
     font-size: 19px;
@@ -970,13 +963,55 @@ dialog code {
   textarea {
     height: 64px;
   }
+  footer {
+    padding-block: 6px;
+  }
+  #meta {
+    padding-block: 6px;
+  }
 }
-@media (max-height: 400px) {
-  #empty,
+@media (max-height: 540px) {
+  :root {
+    --header: 44px;
+  }
+  nav {
+    padding-block: 0;
+  }
+  nav select {
+    padding-block: 6px;
+  }
+  #stats {
+    padding-block: 5px;
+    margin-bottom: 0;
+  }
+  footer {
+    padding-block: 4px;
+  }
+  #working,
+  #continue {
+    padding-block: 1px;
+    margin-bottom: 2px;
+  }
+  #error:not(:empty) {
+    margin-block: 2px;
+    max-height: 40px;
+    padding-block: 0;
+  }
+  .composer {
+    padding: 4px 8px;
+  }
+  .composer textarea {
+    display: block;
+    height: 36px;
+  }
+  #send,
+  #stop {
+    padding: 8px;
+  }
   #meta {
     display: none;
   }
-  textarea {
-    height: 42px;
+  #eye {
+    max-height: 17dvh;
   }
 }

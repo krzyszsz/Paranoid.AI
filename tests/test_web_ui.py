@@ -1,6 +1,7 @@
 """Browser tests with the real Paranoid.AI HTTP controller and temporary storage."""
 
 import json
+import random
 import re
 import threading
 from hashlib import sha256
@@ -360,6 +361,81 @@ def test_interrupted_public_model_resumes_from_correct_byte_after_reload(
     page.click("#manage")
     expect(page.locator("#remote")).to_have_value(path)
     expect(page.locator("#repo")).to_have_value("owner/repo")
+
+
+def test_stop_download_run_chat_resume_and_restart(
+    service, page, monkeypatch, http_server
+):
+    app, url = service
+    path = "Q4/personal.gguf"
+    payload = b"GGUF" + bytes(range(128))
+    metadata = Mock(ok=True)
+    metadata.json.return_value = {
+        "sha": "revision",
+        "siblings": [
+            {
+                "rfilename": path,
+                "lfs": {"sha256": sha256(payload).hexdigest(), "size": len(payload)},
+            }
+        ],
+    }
+    paused = threading.Event()
+
+    def stream():
+        yield payload[:53]
+        paused.set()
+        assert app.cancel.wait(10)
+        yield payload[53:]
+
+    def response(chunks):
+        r = MagicMock(status_code=206, ok=True)
+        r.__enter__.return_value = r
+        r.iter_content.return_value = chunks
+        return r
+
+    fetch = Mock(
+        side_effect=[metadata, response(stream()), metadata, response([payload[53:]])]
+    )
+    monkeypatch.setattr(requests, "get", fetch)
+    page.click("#manage")
+    page.fill("#repo", "owner/weights")
+    page.fill("#remote", path)
+    page.click("#download")
+    assert paused.wait(5)
+    page.click("#stop")
+    expect(page.locator("#status")).to_have_text("Stopped")
+    assert (app.catalog.models / "personal.partial").read_bytes() == payload[:53]
+    page.click("#new")
+    page.fill("#prompt", "Use the installed model meanwhile")
+    page.click("#send")
+    expect(page.locator("#status")).to_have_text("Finished")
+    expect(page.locator("#retryDownload")).to_be_visible()
+    page.click("#retryDownload")
+    expect(page.locator("#repo")).to_have_value("owner/weights")
+    expect(page.locator("#remote")).to_have_value(path)
+    page.click("#download")
+    expect(page.locator("#file")).to_have_value("personal.gguf")
+    assert fetch.call_args.kwargs["headers"]["Range"] == "bytes=53-"
+    assert (app.catalog.models / "personal.gguf").read_bytes() == payload
+    assert not app.pending_download.exists()
+    for file in app.catalog.models.glob("*.gguf"):
+        if file.name != "personal.gguf":
+            file.unlink()
+    restarted = http_server.app = Controller(app.root, Fake())
+    restarted.setup("auto")
+    assert not restarted.active and fetch.call_count == 4
+    fresh = page.context.new_page()
+    try:
+        fresh.goto(url + "/#" + restarted.key)
+        expect(fresh.locator("#file")).to_have_value("personal.gguf")
+        fresh.fill("#prompt", "New request after restart")
+        fresh.click("#send")
+        expect(fresh.locator("#status")).to_have_text("Finished")
+        assert restarted.runtime.data["file"] == "personal.gguf"
+        assert not restarted.runtime.data["mtp"]
+        assert fetch.call_count == 4
+    finally:
+        fresh.close()
 
 
 def test_first_install_with_revoked_token_can_return_to_anonymous_download(
@@ -837,6 +913,50 @@ def test_shared_tabs_reconnect_rehydrate_stop_and_follow_up(service, page):
         second.close()
 
 
+def test_stop_and_replace_prompt_then_reopen_history(service, page):
+    app, _ = service
+    calls = []
+
+    def run(data, log, cancel):
+        calls.append(data)
+        log("===== Assistant =====")
+        log("Response " + str(len(calls)))
+        if len(calls) == 1:
+            cancel.wait(20)
+        return "Response " + str(len(calls))
+
+    app.runtime.run = run
+    page.click("label:has([value=direct])")
+    page.fill("#prompt", "first request")
+    page.click("#send")
+    try:
+        expect(page.locator("#output")).to_contain_text("Response 1")
+        first = page.input_value("#history")
+        page.fill("#prompt", "replacement request")
+        page.click("#stop")
+        expect(page.locator("#status")).to_have_text("Stopped", timeout=3000)
+        expect(page.locator("#prompt")).to_have_value("replacement request")
+        page.click("#send")
+        expect(page.locator("#output")).to_contain_text("Response 2")
+        expect(page.locator("#status")).to_have_text("Finished")
+        second = page.input_value("#history")
+        assert first and second and first != second
+        assert [c["prompt"] for c in calls] == ["first request", "replacement request"]
+        assert not calls[1].get("history")
+        page.reload()
+        expect(page.locator("#history")).to_have_value(second)
+        expect(page.locator("#output")).to_contain_text("replacement request")
+        expect(page.locator("#output")).not_to_contain_text("first request")
+        expect(page.locator("input[value=direct]")).to_be_checked()
+        page.select_option("#history", first)
+        expect(page.locator("#output")).to_contain_text("first request")
+        expect(page.locator("#output")).to_contain_text("Stopped")
+        expect(page.locator("#output")).not_to_contain_text("Response 2")
+        assert len(calls) == 2
+    finally:
+        app.stop()
+
+
 def test_task_finishes_while_tab_disconnected_no_resubmit(service, page):
     app, url = service
     app.runtime.run = Mock(return_value="one answer")
@@ -857,6 +977,51 @@ def test_task_finishes_while_tab_disconnected_no_resubmit(service, page):
         assert app.runtime.run.call_count == 1
     finally:
         second.close()
+
+
+def test_short_viewports_keep_chat_and_actions_in_reach(service, page):
+    app, _ = service
+    rng = random.Random(134)
+    sizes = [(568, 320), (741, 481), (741, 640), (844, 390), (320, 480), (375, 667)]
+    sizes.extend((rng.randint(320, 1280), rng.randint(320, 720)) for _ in range(12))
+
+    def check(action):
+        for width, height in sizes:
+            page.set_viewport_size({"width": width, "height": height})
+            bounds = page.evaluate(
+                """action => {
+                    const rect = id => document.querySelector(id).getBoundingClientRect();
+                    return [document.documentElement.scrollWidth,
+                        rect(action).bottom, rect("footer").bottom, rect("#output").height];
+                }""",
+                action,
+            )
+            assert bounds[0] <= width and max(bounds[1:3]) <= height + 1, (
+                width,
+                height,
+                bounds,
+            )
+            if app.latest:
+                assert bounds[3] >= 48, (width, height, bounds)
+
+    def run(data, log, cancel):
+        log("line\n" * 100)
+        cancel.wait(20)
+
+    app.runtime.run = run
+    check("#send")
+    page.fill("#prompt", "Watch the output")
+    page.click("#send")
+    try:
+        expect(page.locator("#stats")).to_be_visible()
+        check("#stop")
+        page.click("#stop")
+        expect(page.locator("#continue")).to_be_visible()
+        page.fill("#prompt", "x" * 262145)
+        expect(page.locator("#error")).to_contain_text("too large")
+        check("#send")
+    finally:
+        app.stop()
 
 
 def test_small_screen_advanced_deadlines_and_model_card(service, page):

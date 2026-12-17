@@ -74,6 +74,7 @@ test("tab state excludes drafts, credentials, transient settings and external or
   const stored = JSON.parse(
     rememberWorkspace({
       preset: "mine",
+      mode: "direct",
       project: "test",
       options: { file: "a", temperature: 0.4, token: "private" },
       permissions: { access: false, internet: true, external: true },
@@ -84,6 +85,7 @@ test("tab state excludes drafts, credentials, transient settings and external or
   );
   assert.deepEqual(stored, {
     preset: "mine",
+    mode: "direct",
     project: "test",
     file: "a",
     access: false,
@@ -110,6 +112,9 @@ test("deleted choices fall back to server defaults without switching permissions
     history: "missing",
   });
   assert.equal(restored.options.file, "small");
+  assert.equal(restoreWorkspace(info, null).mode, "harness");
+  assert.equal(restoreWorkspace(info, { mode: "direct" }).mode, "direct");
+  assert.equal(restoreWorkspace(info, { mode: "invalid" }).mode, "harness");
   assert.equal(restored.project, "sandbox");
   assert.equal(restored.session.id, "");
   assert.deepEqual(restored.permissions, {

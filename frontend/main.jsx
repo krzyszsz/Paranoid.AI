@@ -99,6 +99,7 @@ class Workspace extends Component {
     if (
       state.options &&
       (previous.preset !== state.preset ||
+        previous.mode !== state.mode ||
         previous.options?.file !== state.options.file ||
         previous.project !== state.project ||
         previous.permissions !== state.permissions ||

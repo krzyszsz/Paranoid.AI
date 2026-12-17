@@ -140,20 +140,21 @@ export class Session {
 // transcripts are authoritative on the server and may have been removed.
 export function restoreWorkspace(info, saved) {
   const profiles = { ...info.presets, ...info.custom };
-  const preset =
+  let preset =
     typeof saved?.preset === "string" && Object.hasOwn(profiles, saved.preset)
       ? saved.preset
       : Object.hasOwn(profiles, info.default)
         ? info.default
         : "48";
-  const options = profile(profiles[preset]);
-  const choice = saved?.file;
-  const custom = !saved?.preset && info.models.includes(choice);
-  const selected = custom ? chooseModel(profiles, options, choice)[1] : options;
+  let selected = profile(profiles[preset]);
+  const choice = saved?.file ?? info.initial_file;
+  if (!saved?.preset && info.models.includes(choice))
+    [preset, selected] = chooseModel(profiles, selected, choice);
   const isolated = info.presets.Heretic?.file === selected.file;
   return {
-    preset: custom ? "" : preset,
+    preset,
     options: selected,
+    mode: saved?.mode === "direct" ? "direct" : "harness",
     project:
       typeof saved?.project === "string" &&
       /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(saved.project)
@@ -177,6 +178,7 @@ export function restoreWorkspace(info, saved) {
 
 export function rememberWorkspace({
   preset,
+  mode,
   project,
   options,
   permissions,
@@ -184,6 +186,7 @@ export function rememberWorkspace({
 }) {
   return JSON.stringify({
     preset,
+    mode,
     project,
     file: options.file,
     access: permissions.access,
