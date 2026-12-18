@@ -10,7 +10,11 @@ Paranoid.AI downloads and installs your chosen model on demand.
 
 In **Harness** mode, the model edits files and runs tests in
 Docker. A separate review checks the evidence against your request and can
-send the work back for another pass. **Direct** gives one answer without tools.
+send the work back for another pass.
+
+You can use **Direct** mode to skip the harness and get the response directly
+from the model - still within Docker container isolation but without the
+workflow for multi-stage quality control.
 
 ```text
 Request → Analyse → Plan → Work → Review the evidence → Report
