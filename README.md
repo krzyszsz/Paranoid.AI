@@ -16,10 +16,17 @@ You can use **Direct** mode to skip the harness and get the response directly
 from the model - still within Docker container isolation but without the
 workflow for multi-stage quality control.
 
-```text
-Request → Analyse → Plan → Work → Review the evidence → Report
-                            ↑              │
-                            └── Repair ────┘
+```mermaid
+flowchart LR
+    request([Request]) --> analyse[Analyse] --> plan[Plan] --> work[Work]
+    work --> review{"Review the<br/>evidence"}
+    review -->|Verified| report([Report])
+    review -->|Gaps found| repair[Repair] --> work
+
+    classDef check fill:#ffedd5,stroke:#ea8026,color:#7c2d12
+    classDef done fill:#d1fae5,stroke:#10b981,color:#064e3b
+    class review,repair check
+    class report done
 ```
 
 ## Quick start
