@@ -11,6 +11,7 @@ from feedback_agent.config import config_from_dict
 from feedback_agent.model_profiles import PUBLICATION, resolve_profile
 from feedback_agent.workspace import write_files
 from paranoid_ai.catalog import PRESETS, generation_limit, image_context, shards
+from scripts import review_results
 from scripts import run_benchmarks as bench
 
 
@@ -34,7 +35,7 @@ def test_matrix_checks_every_file_and_context(tmp_path, monkeypatch):
     manifest = json.loads(Path("benchmarks/weights.json").read_text())
     assert list(manifest) == list(PUBLICATION)
     suites = Path("benchmarks/suites.json")
-    text, images, ids = [bench.load_suite_ids(suites, f"publication-{name}") for name in ("text", "vision", "49")]
+    text, images, ids = [bench.load_suite_ids(suites, f"publication-{name}") for name in ("text", "vision", "50")]
     assert ids == text + images
     assert images == [t["id"] for t in TASKS if t.get("image")]
     for name, (key, _, _) in PUBLICATION.items():
@@ -240,6 +241,46 @@ def test_refactor_and_speed_check_test_behavior_not_keywords(tmp_path):
     return [d.get(k, 0) for k in keys]
 """)
     assert probe(tmp_path, task).returncode == 0
+
+
+def test_checkout_example_reproduces_without_exposing_the_rubric(tmp_path):
+    task = next(t for t in TASKS if t.get("fixture") == "checkout")
+    bench.seed_workspace(tmp_path, task)
+    prompt = bench.single_shot_prompt(task, tmp_path)
+    assert "def basket()" in prompt and "def _resolve(" in prompt
+    assert not any(criterion in prompt for criterion in task["manual_pass_criteria"])
+    example = subprocess.check_output(["python", "-B", "pricing.py"], cwd=tmp_path, text=True)
+    assert example.splitlines() == ["Before sign-in: 6000", "After sign-in: 6000", "After reload: 5300"]
+    assert probe(tmp_path, task).returncode != 0
+
+
+def test_checkout_diagnosis_requires_blind_review_and_preserved_source(tmp_path, monkeypatch):
+    task = next(t for t in TASKS if t.get("fixture") == "checkout")
+    monkeypatch.setattr(bench, "REPO_ROOT", tmp_path)
+    workspace = tmp_path / "workspaces/benchmarks/checkout"
+    bench.seed_workspace(workspace, task)
+    protected = fixtures.protected_inputs(workspace, task)
+    assert set(protected) == {"pricing.py", "memo.py"}
+    (workspace / "DIAGNOSIS.md").write_text("A submission for the reviewer.")
+    grade = bench.grade_task(workspace, task, protected=protected)
+    assert grade["grade"] == "manual_review" and grade["score"] is None
+    row = dict(workspace=str(workspace), implementation_profile="solver", returncode=0,
+               grade=grade["grade"], score=None, post_validation=grade["validation_results"])
+    review_results.validate_raw(row, task)
+    key = review_results.export(tmp_path, row, task)
+    card = json.loads((tmp_path / "review" / key / "card.json").read_text())
+    assert set(card["files"]) == {*protected, "DIAGNOSIS.md"}
+    assert card["criteria"] == task["manual_pass_criteria"]
+    assert "solver" not in json.dumps(card)
+    review = dict(reviewer="independent", criteria=[1, 1, 1, 0, 1],
+                  evidence=["Cause traced", "Totals verified", "Test given", "Cause buried", "Clear trace"])
+    review_results.apply_review(row, task, review)
+    assert row["grade"] == "manual_fail" and row["score"] == pytest.approx(.8)
+    (workspace / "memo.py").write_text("# edited")
+    changed = bench.grade_task(workspace, task, protected=protected)
+    row["post_validation"] = changed["validation_results"]
+    with pytest.raises(ValueError, match="Failed execution checks"):
+        review_results.apply_review(row, task, dict(review, criteria=[1] * 5))
 
 
 def test_rollout_scores_the_artifacts_not_claims(tmp_path):

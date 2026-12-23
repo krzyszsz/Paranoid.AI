@@ -123,7 +123,66 @@ def scene(root):
         shutil.copyfile(ROOT / "node_modules" / "three" / "build" / name, dest / name)
 
 
+def checkout(root):
+    (root / "pricing.py").write_text("""from memo import Sheet
+
+
+def basket():
+    quote = Sheet(books=0, member=False, express=False)
+    quote.formula("subtotal", ("books",), lambda n: n * 2000)
+    quote.formula("discount", ("subtotal", "member"),
+                  lambda amount, active: amount // 5 if active else 0)
+    quote.formula("net", ("subtotal", "discount"), lambda price, saving: price - saving)
+    quote.formula("shipping", ("net", "express"),
+                  lambda net, fast: (0 if net >= 5000 else 500) + (900 if fast else 0))
+    quote.formula("total", ("net", "shipping"), lambda net, fee: net + fee)
+    return quote
+
+
+if __name__ == "__main__":
+    live = basket()
+    live.update(books=3)
+    print("Before sign-in:", live.value("total"))
+    live.update(member=True)
+    print("After sign-in:", live.value("total"))
+
+    fresh = basket()
+    fresh.update(books=3, member=True)
+    print("After reload:", fresh.value("total"))
+""")
+    (root / "memo.py").write_text("""class Sheet:
+    def __init__(self, **inputs):
+        self.inputs = {key: (0, value) for key, value in inputs.items()}
+        self.rules = {}
+        self.memo = {}
+
+    def formula(self, name, dependencies, calculate):
+        self.rules[name] = (dependencies, calculate)
+
+    def update(self, **changes):
+        for key, value in changes.items():
+            revision, previous = self.inputs[key]
+            if value != previous:
+                self.inputs[key] = (revision + 1, value)
+
+    def value(self, name):
+        return self._resolve(name)[1]
+
+    def _resolve(self, name):
+        if name in self.inputs:
+            return self.inputs[name]
+        dependencies, calculate = self.rules[name]
+        inputs = [self._resolve(key) for key in dependencies]
+        revision = max(stamp for stamp, _ in inputs)
+        cached = self.memo.get(name)
+        if cached is None or cached[0] != revision:
+            result = calculate(*(value for _, value in inputs))
+            self.memo[name] = (revision, result)
+        return self.memo[name]
+""")
+
+
 BUILDERS = {
     "large": large_project, "rolling": rolling, "legacy": legacy,
-    "optimize": optimize, "batch": batch, "scene": scene,
+    "optimize": optimize, "batch": batch, "scene": scene, "checkout": checkout,
 }

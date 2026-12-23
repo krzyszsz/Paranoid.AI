@@ -8,7 +8,7 @@ export RESUME_MATRIX=1
 unset QWEN4_SMOKE_ONLY JUDGE_DIR AGENT_IMPLEMENTATION_BASE_URL AGENT_FEEDBACK_BASE_URL
 unset FEEDBACK_MODEL_PROFILE MODEL_SERVER_CONTAINER MODEL_SERVER_PORT REBUILD_AGENT_IMAGE
 export SKIP_AGENT_IMAGE_BUILD=1
-out="${1:-runs/publication-49}"
+out="${1:-runs/publication-50}"
 if [[ "$out" == --* ]]; then
   echo 'Usage: publication.sh [new or matching results directory]' >&2
   exit 2

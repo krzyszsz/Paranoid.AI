@@ -1,7 +1,7 @@
 {
   "version": 2,
   "suites": {
-    "publication-49": {
+    "publication-50": {
       "description": "The complete suite in execution order",
       "task_ids": [
         "algo-001-balanced-grid",
@@ -52,6 +52,7 @@
         "scale-006-europe-gdp",
         "scale-008-lookup",
         "scale-009-rollout",
+        "scale-010-checkout-diagnosis",
         "scale-007-cart-forces"
       ]
     },
@@ -105,7 +106,8 @@
         "scale-005-night-transit",
         "scale-006-europe-gdp",
         "scale-008-lookup",
-        "scale-009-rollout"
+        "scale-009-rollout",
+        "scale-010-checkout-diagnosis"
       ]
     },
     "publication-vision": {

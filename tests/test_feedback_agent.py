@@ -12270,14 +12270,14 @@ class FeedbackLoopAgentTests(unittest.TestCase):
         tasks = run_benchmarks.load_tasks(Path("benchmarks/tasks.json"))
         task_by_id = {task["id"]: task for task in tasks}
         publication = run_benchmarks.load_suite_ids(
-            Path("benchmarks/suites.json"), "publication-49"
+            Path("benchmarks/suites.json"), "publication-50"
         )
         hard_task_ids = [f"hard-{index:03d}-" for index in range(1, 11)]
         extension = publication[30:40]
-        self.assertEqual(len(tasks), 49)
-        self.assertEqual(len(publication), 49)
+        self.assertEqual(len(tasks), 50)
+        self.assertEqual(len(publication), 50)
         self.assertEqual(set(publication), set(task_by_id))
-        self.assertEqual(sum(t["grading"] == "manual" for t in tasks), 9)
+        self.assertEqual(sum(t["grading"] == "manual" for t in tasks), 10)
         self.assertEqual(len(extension), 10)
         self.assertTrue(all(
             any(task_id.startswith(prefix) for prefix in hard_task_ids)

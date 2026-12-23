@@ -143,8 +143,8 @@ These probes check model loading, not sustained speed or reasoning quality.
 
 No historical scores carry forward. The [manifest](../benchmarks/weights.json)
 has eight models: E4B, Gemma 31B, Glimmer, Swift, Original, Heretic,
-Qwen3.8 and Mistral 5 Nano. Each gets both modes on [49 tasks](../benchmarks/suites.json).
-There are **784 submissions**, including 144 that may require independent
+Qwen3.8 and Mistral 5 Nano. Each gets both modes on [50 tasks](../benchmarks/suites.json).
+There are **800 submissions**, including 160 that may require independent
 review. See the [scoring protocol](../benchmarks/REVIEW.md) before running.
 
 1. On the Linux Vulkan measurement host, build the images and run the tests
@@ -159,7 +159,7 @@ review. See the [scoring protocol](../benchmarks/REVIEW.md) before running.
    same preset. Harness allows one alternative approach. For an interruption,
    rerun the same command on the same checkout and images. Completed failures
    are retained. A changed freeze requires a new output directory.
-3. Inspect `runs/publication-49/`. Each raw row includes wall time, delivery
+3. Inspect `runs/publication-50/`. Each raw row includes wall time, delivery
    status, validation evidence, processed and cached input, generated tokens,
    generation time, decode and end-to-end tokens/s, and draft counts when
    available. Rates exclude model loading and post-run grading. Decode speed

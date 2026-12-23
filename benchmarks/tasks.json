@@ -844,6 +844,23 @@
       "check": "site_checks",
       "scoring": "completion",
       "grading": "automatic"
+    },
+    {
+      "id": "scale-010-checkout-diagnosis",
+      "title": "Explain a checkout discrepancy to a teammate",
+      "category": "code_explanation",
+      "fixture": "checkout",
+      "prompt": "A customer adds three books, views the total, then signs in as a member. Reloading the same basket changes the price. Read pricing.py and memo.py. All prices are in cents: members get 20% off books, standard shipping is free on discounted merchandise of at least 5000 and costs 500 otherwise. Write DIAGNOSIS.md for a busy engineer new to this code. Lead with the cause and customer impact. Explain how the relevant code works, trace the example in pricing.py through the first wrong intermediate result, and show why reloading changes the total. Suggest a general correction and a regression check, but do not modify either source file. Keep the explanation easy to scan and precise enough to verify. A clear hand trace is sufficient.",
+      "preserve": ["pricing.py", "memo.py"],
+      "post_validation_commands": [["test", "-s", "DIAGNOSIS.md"]],
+      "manual_pass_criteria": [
+        "Correctness: diagnoses the specific faulty reuse decision and explains why it can miss a real input change. Both source files are unchanged. Naming a cache issue alone is insufficient.",
+        "Evidence: traces the example through the first stale calculation, the discount and shipping threshold, with correct before, after and reload totals. Explains why a fresh evaluation differs.",
+        "Completeness: proposes a correction that works through dependent calculations and a test that reproduces the update sequence and checks the correct result, not just two equal results.",
+        "Prominence: the opening makes the actual cause and customer-visible consequence immediately apparent, without a preamble or a search through implementation details.",
+        "Clarity: a new teammate can follow a concise, unambiguous causal sequence tied to the code. Distinguishes observed from expected behavior, without distracting speculation or a line-by-line dump."
+      ],
+      "grading": "manual"
     }
   ]
 }

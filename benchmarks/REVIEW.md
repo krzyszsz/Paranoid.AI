@@ -1,6 +1,6 @@
 # Scoring a frozen run
 
-Every participant gets the same 49 requests in both modes. Do not edit the
+Every participant gets the same 50 requests in both modes. Do not edit the
 tasks, solver, scripts, profiles or images during a series. Do not reuse old
 scores. An interruption or broken measurement is not evidence of a bad answer.
 
@@ -24,13 +24,13 @@ scores. An interruption or broken measurement is not evidence of a bad answer.
   input. Watch for failures caused by missing dependencies, host resource
   limits or external outages; set disputed rows aside before publication.
 - Each task is worth one point. **Pass count** counts full credit only.
-  Report **points / 49** separately. The rollout receives n/40 for n >= 38,
+  Report **points / 50** separately. The rollout receives n/40 for n >= 38,
   otherwise 0.1 times n/40. Partial submissions are not passes. A pending
   review is unscored, not a failure or zero.
 
 ## Independent review
 
-Use one non-participating reviewer and the same review protocol for all nine
+Use one non-participating reviewer and the same review protocol for all ten
 open-ended cases. Inspect the shuffled-by-ID entries in `pending.json`, one at
 a time, without the solver's identity, mode, timings or leaderboard. Only
 share the matching `review/<id>/card.json` and `files/`. Prefer a capable
@@ -48,6 +48,13 @@ contradictory evidence for independent adjudication, not a solver retry.
 - **Guides, decisions and plans:** check the requested file, verify examples,
   and assess whether the steps would work under the stated constraints.
   Accept different structures, vocabulary and defensible trade-offs.
+- **Checkout diagnosis:** use a large, independent model. Have it trace the
+  original code before reading `DIAGNOSIS.md`, then cite the opening and the
+  causal explanation separately. Check whether the changed dependency is
+  visible in the cached revision, and verify both the discount and shipping.
+  A correct finding buried near the end loses prominence credit. A polished
+  but incorrect diagnosis earns no credit for stating the cause up front.
+  Judge ease of understanding, not word counts, keywords or Markdown style.
 - **Refactor:** compare with the supplied implementation in
   [fixtures.py](fixtures.py). Review edge cases, object responsibilities,
   readability and the effort of adding a rule. More classes alone are not
@@ -68,7 +75,7 @@ contradictory evidence for independent adjudication, not a solver retry.
 
 ## Recording decisions
 
-From the repository root, run `python3 -m scripts.review_results runs/publication-49`.
+From the repository root, run `python3 -m scripts.review_results runs/publication-50`.
 The publication launcher does this once after both modes finish. Keep the
 raw results unchanged. Save decisions in `reviews.json` in that run directory,
 using the actual ID and one entry per criterion, for example:

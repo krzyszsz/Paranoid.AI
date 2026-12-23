@@ -120,7 +120,7 @@ def validate_raw(row, task):
 
 def review_results(root, profiles):
     tasks = {t["id"]: t for t in bench.load_tasks(bench.REPO_ROOT / "benchmarks/tasks.json")}
-    ids = bench.load_suite_ids(bench.REPO_ROOT / "benchmarks/suites.json", "publication-49")
+    ids = bench.load_suite_ids(bench.REPO_ROOT / "benchmarks/suites.json", "publication-50")
     source = root / "reviews.json"
     decisions = json.loads(source.read_text()) if source.exists() else {}
     if not isinstance(decisions, dict):
