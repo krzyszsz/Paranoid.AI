@@ -1,7 +1,6 @@
-FROM ubuntu:26.04 AS build
+FROM ubuntu:26.10 AS build
 
-# Match the CUDA image revision, including Glimmer 1.5 projector support.
-ARG LLAMA_CPP_REF=79513e8fbb9d1d668b5d5f085789576aa077b061
+ARG LLAMA_CPP_REF=77fe485d30d9686f0908eca1da1b90b94673a3c7
 ARG LLAMA_CPP_CACHEBUST=0
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -40,9 +39,9 @@ RUN cmake -S . -B build -G Ninja \
     -DGGML_VULKAN=ON \
     -DLLAMA_BUILD_SERVER=ON \
     -DCMAKE_BUILD_TYPE=Release
-RUN cmake --build build --target llama-server llama-cli
+RUN cmake --build build --parallel 6 --target llama-server llama-cli
 
-FROM ubuntu:26.04
+FROM ubuntu:26.10
 
 ENV DEBIAN_FRONTEND=noninteractive
 

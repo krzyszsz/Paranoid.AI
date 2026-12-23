@@ -73,6 +73,7 @@ def host_agent(task, workspace, preset, endpoint, key, *, unattended=False):
         if (workspace / settings["runtime"][field]).is_symlink():
             raise ValueError("Host runbook cannot be a symlink")
     settings["implementation_model"]["api_key"] = key
+    settings["implementation_model"]["count_input_tokens"] = True
     return FeedbackLoopAgent(
         config_from_dict(settings, workspace),
         host_session=True,

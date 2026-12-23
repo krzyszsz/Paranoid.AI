@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from .catalog import HEAD_OWNERS, PRESETS, Catalog, check, model_files, name
+from .catalog import HEAD_OWNERS, PRESETS, Catalog, check, image_context, model_files, name
 from .handoff import prepare
 from .hub_token import HubAccessError
 from .runtime import CleanupError, Runtime, model_settings, MODEL_FIELDS
@@ -362,6 +362,11 @@ class Controller:
                                 ),
                             )
                             timer.start()
+                        if data.get("images") and not data.get("external"):
+                            limit = image_context(data["file"], data["context"])
+                            if limit != data["context"]:
+                                log(f"Using {limit} context tokens to leave room for the vision adapter.")
+                                data = dict(data, context=limit)
                         self.stats = RunStats(data, os.getenv("PARANOID_DEVICE", "amd"))
                         self.runtime.telemetry = self.stats.record
                         if not self.cancel.is_set():

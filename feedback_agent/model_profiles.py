@@ -3,8 +3,11 @@ from __future__ import annotations
 from dataclasses import dataclass, asdict, replace
 import argparse
 import json
+import os
 from pathlib import Path
 import shlex
+
+from paranoid_ai.catalog import DRAFT_FILES, PRESETS, cache_type, drafts, image_context, min_p, projector
 
 
 @dataclass(frozen=True)
@@ -53,30 +56,52 @@ class ModelProfile:
         return str(Path(self.local_dir) / self.mmproj_file)
 
 
-MODEL_PROFILES: dict[str, ModelProfile] = {
-    "qwen4-heretic-v3": ModelProfile(
-        name="qwen4-heretic-v3",
-        role="moe",
-        repo_id="OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF",
-        local_dir=str(Path.home() / "models/qwen4-heretic-v3"),
-        model_file="Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00001-of-00002.gguf",
-        draft_file=None,
-        mmproj_file=None,
-        container_name="agentic-qwen4-heretic-server",
-        port=8189,
-        context_window=65536,
-        memory_limit="46g",
-        memory_reservation="36g",
-        temperature=1.0,
-        top_p=0.95,
-        top_k=20,
-        reasoning_mode="on",
-        reasoning_format="deepseek",
-        reasoning_budget_tokens=4096,
-        spec_type="",
-        spec_draft_n_max=0,
-        notes="UD-Q4_K_XL with matching n-gram shard. Use the isolated Qwen4 launcher.",
-    ),
+# Only these models participate in publication. Use the same preset source as
+# the UI, including the quant, temperature, per-request budget and draft head.
+PUBLICATION = {
+    "gemma4-e4b-qat-mtp": ("ultra-small-simple", 8196, "agentic-gemma4-e4b-server"),
+    "gemma4-31b-qat-mtp": ("Gemma", 8162, "agentic-gemma4-31b-mtp-server"),
+    "muse-glimmer-1.5-30b-qad": ("Glimmer", 8195, "agentic-glimmer-15-server"),
+    "qwen4-swift-quasar": ("48", 8192, "agentic-qwen4-swift-quasar-server"),
+    "qwen4-original": ("Original", 8191, "agentic-qwen4-original-server"),
+    "qwen4-heretic-v3": ("Heretic", 8189, "agentic-qwen4-heretic-server"),
+    "qwen3.8-27b": ("Qwen38", 8177, "agentic-qwen38-27b-server"),
+    "mistral5-nano": ("Nano", 8197, "agentic-mistral5-nano-server"),
+}
+
+
+def from_preset(name: str, key: str, port: int, container: str) -> ModelProfile:
+    p = PRESETS[key]
+    file = p["file"]
+    spec = "draft-dflash" if p.get("dflash") else "draft-mtp" if p["mtp"] else ""
+    precision = cache_type(file)
+    args = f"--cache-type-k {precision} --cache-type-v {precision} --reasoning-effort high"
+    if p.get("lazy"):
+        args += " --load-mode mmap --lazy-mode on --ctx-checkpoints 2"
+    if p.get("dflash"):
+        args += " --spec-draft-ngl 999"
+    limit = min(46, p.get("memory", 48))
+    return ModelProfile(
+        name=name, role="solver", repo_id=p["repo"],
+        local_dir=str(Path.home() / "models" / name),
+        model_file=file, draft_file=DRAFT_FILES.get(file), mmproj_file=projector(file)[1],
+        container_name=container, port=port, context_window=p["context"],
+        memory_limit=f"{limit}g", memory_reservation=f"{limit}g",
+        temperature=p["temperature"], top_p=p.get("top_p", 0.95),
+        top_k=p.get("top_k", 20), min_p=min_p(file),
+        reasoning_mode="on", reasoning_format="deepseek",
+        reasoning_budget_tokens=p["budget"], spec_type=spec,
+        spec_draft_n_max=drafts(p) if spec else 0,
+        server_extra_args=args, notes=p["label"],
+    )
+
+
+MODEL_PROFILES = {
+    name: from_preset(name, *entry) for name, entry in PUBLICATION.items()
+}
+
+# Non-publication profiles remain addressable by existing developer tools.
+MODEL_PROFILES.update({
     "gemma4-26b-qat-xl": ModelProfile(
         name="gemma4-26b-qat-xl",
         role="weak_fast",
@@ -100,161 +125,32 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
         spec_draft_n_max=4,
         notes="Fast MoE Gemma 4 QAT target with local MTP draft head.",
     ),
-    "gemma4-31b-qat-mtp": ModelProfile(
-        name="gemma4-31b-qat-mtp",
-        role="strong_dense",
-        repo_id="unsloth/gemma-4-31B-it-qat-GGUF",
-        local_dir="/mnt/hf/models/gemma4-31b-it-qat-gguf",
-        model_file="gemma-4-31B-it-qat-UD-Q4_K_XL.gguf",
-        draft_file="MTP/gemma-4-31B-it-Q4_0-MTP.gguf",
-        mmproj_file=None,
-        container_name="agentic-gemma4-31b-mtp-server",
-        port=8162,
-        context_window=131072,
-        memory_limit="46g",
-        memory_reservation="36g",
-        temperature=1.0,
-        top_p=0.95,
-        top_k=64,
-        reasoning_mode="on",
-        reasoning_format="deepseek",
-        reasoning_budget_tokens=4096,
-        spec_type="draft-mtp",
-        spec_draft_n_max=4,
-        notes="Stronger dense Gemma 4 QAT target with local MTP draft head.",
-    ),
-    "qwen3.8-27b": ModelProfile(
-        name="qwen3.8-27b",
-        role="strong_dense",
-        repo_id="unsloth/Qwen3.8-27B-GGUF",
-        local_dir="/mnt/hf/models/qwen3.8-27b-gguf",
-        model_file="Qwen3.8-27B-UD-Q4_K_XL.gguf",
-        draft_file=None,
-        mmproj_file=None,
-        container_name="agentic-qwen38-27b-server",
-        port=8177,
-        context_window=262144,
-        memory_limit="46g",
-        memory_reservation="36g",
-        temperature=1.0,
-        top_p=0.95,
-        top_k=20,
-        reasoning_mode="on",
-        reasoning_format="deepseek",
-        reasoning_budget_tokens=8192,
-        spec_type="draft-mtp",
-        spec_draft_n_max=2,
-        notes=(
-            "Qwen3.8 27B Unsloth Dynamic V3.0 UD-Q4_K_XL GGUF profile with "
-            "native 262K context, preserved thinking, and a larger reasoning budget."
-        ),
-        server_extra_args="--reasoning-preserve",
-        min_p=0.0,
-        presence_penalty=0.0,
-        repeat_penalty=1.0,
-    ),
-    "huihui-qwen3.8-27b-abliterated": ModelProfile(
-        name="huihui-qwen3.8-27b-abliterated",
-        role="strong_dense",
-        repo_id="huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF",
-        local_dir="/mnt/hf/models/huihui-qwen3.8-27b-abliterated-gguf",
-        model_file="Huihui-Qwen3.8-27B-abliterated-UD-Q4_K_XL.gguf",
-        draft_file=None,
-        mmproj_file=None,
-        container_name="agentic-huihui-qwen38-27b-server",
-        port=8178,
-        context_window=262144,
-        memory_limit="46g",
-        memory_reservation="36g",
-        temperature=1.0,
-        top_p=0.95,
-        top_k=20,
-        reasoning_mode="on",
-        reasoning_format="deepseek",
-        reasoning_budget_tokens=8192,
-        spec_type="draft-mtp",
-        spec_draft_n_max=2,
-        notes=(
-            "Huihui Qwen3.8 27B abliterated UD-Q4_K_XL using the base "
-            "Qwen3.8 high-thinking generation profile."
-        ),
-        server_extra_args="--reasoning-preserve",
-        min_p=0.0,
-        presence_penalty=0.0,
-        repeat_penalty=1.0,
-    ),
-}
-
-for name, repo, filename, port in (
-    (
-        "qwen4-original-quasar",
-        "QUASAR-QAT/Qwen4-35B-A3B-GGUF",
-        "Qwen4-35B-A3B-QUASAR-Q4_K_XL-00001-of-00002.gguf",
-        8193,
-    ),
-    (
-        "qwen4-swift-quasar",
-        "QUASAR-QAT/Swift-Qwen4-35B-A3B-GGUF",
-        "Swift-Qwen4-35B-A3B-QUASAR-Q4_K_XL-00001-of-00002.gguf",
-        8192,
-    ),
-    (
-        "qwen4-original",
-        "unsloth/Qwen4-35B-A3B-GGUF",
-        "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
-        8191,
-    ),
-):
-    MODEL_PROFILES[name] = replace(
-        MODEL_PROFILES["qwen4-heretic-v3"],
-        name=name,
-        repo_id=repo,
-        local_dir=str(Path.home() / "models" / name),
-        model_file=filename,
-        container_name=f"agentic-{name}-server",
-        port=port,
-        spec_type="draft-mtp" if name.endswith(("-original", "-quasar")) else "",
-        spec_draft_n_max=3 if name.endswith(("-original", "-quasar")) else 0,
-        notes=f"{filename.split('-00001')[0]} with matching n-gram shard.",
-    )
-
-
-MODEL_PROFILES["muse-glimmer-1.5-30b-qad"] = replace(
-    MODEL_PROFILES["gemma4-31b-qat-mtp"],
-    name="muse-glimmer-1.5-30b-qad",
-    repo_id="meta-models/Muse-Glimmer-1.5-30B-GGUF",
-    local_dir=str(Path.home() / "models" / "muse-glimmer-1.5-30b-qad"),
-    model_file="Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
-    draft_file="dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
-    container_name="agentic-glimmer-15-server",
-    port=8195,
-    context_window=65536,
-    spec_type="draft-dflash",
-    spec_draft_n_max=15,
-    server_extra_args="--reasoning-effort high --spec-draft-ngl 999",
-    notes="Meta INT4 quantization-aware distillation with the matching DFlash2 drafter.",
+})
+MODEL_PROFILES["qwen4-original-quasar"] = replace(
+    MODEL_PROFILES["qwen4-swift-quasar"],
+    name="qwen4-original-quasar", port=8193, container_name="agentic-qwen4-original-quasar-server",
+    repo_id="QUASAR-QAT/Qwen4-35B-A3B-GGUF",
+    local_dir=str(Path.home() / "models/qwen4-original-quasar"),
+    model_file="Qwen4-35B-A3B-QUASAR-Q4_K_XL-00001-of-00002.gguf",
+    mmproj_file=None, notes="Original QUASAR Q4",
 )
-MODEL_PROFILES["gemma4-e4b-qat-mtp"] = replace(
-    MODEL_PROFILES["gemma4-31b-qat-mtp"],
-    name="gemma4-e4b-qat-mtp",
-    role="small",
-    repo_id="unsloth/gemma-4-E4B-it-qat-GGUF",
-    local_dir=str(Path.home() / "models" / "gemma4-e4b-qat-mtp"),
-    model_file="gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf",
-    draft_file="MTP/mtp-gemma-4-E4B-it-Q4_0.gguf",
-    container_name="agentic-gemma4-e4b-server",
-    port=8196,
-    context_window=65536,
-    memory_reservation="8g",
-    spec_draft_n_max=3,
-    notes="Simple-task model evaluated on the same full suite with benchmark budgets.",
+MODEL_PROFILES["huihui-qwen3.8-27b-abliterated"] = replace(
+    MODEL_PROFILES["qwen3.8-27b"],
+    name="huihui-qwen3.8-27b-abliterated", port=8178, container_name="agentic-huihui-qwen38-27b-server",
+    repo_id="huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF",
+    local_dir="/mnt/hf/models/huihui-qwen3.8-27b-abliterated-gguf",
+    model_file="Huihui-Qwen3.8-27B-abliterated-UD-Q4_K_XL.gguf",
+    mmproj_file=None, notes="Huihui Qwen3.8",
 )
 
 
 def resolve_profile(name: str) -> ModelProfile:
     key = name
     try:
-        return MODEL_PROFILES[key]
+        profile = MODEL_PROFILES[key]
+        if os.getenv("BENCHMARK_PART") == "vision":
+            return replace(profile, context_window=image_context(profile.model_file, profile.context_window))
+        return profile
     except KeyError as exc:
         known = ", ".join(sorted(MODEL_PROFILES))
         raise SystemExit(
@@ -263,7 +159,14 @@ def resolve_profile(name: str) -> ModelProfile:
 
 
 def profile_to_env(profile: ModelProfile) -> dict[str, str]:
+    preset = PRESETS[PUBLICATION[profile.name][0]] if profile.name in PUBLICATION else {}
     return {
+        "PROFILE_UBATCH": str(preset.get("batch", 256)),
+        "PROFILE_CACHE_MIB": str(preset.get("cache", 1024)),
+        "PROFILE_MIN_P": str(profile.min_p),
+        "PROFILE_TOP_K": str(profile.top_k),
+        "PROFILE_TOP_P": str(profile.top_p),
+        "PROFILE_TEMP": str(profile.temperature),
         "MODEL_PROFILE": profile.name,
         "MODEL_REPO_ID": profile.repo_id,
         "MODEL_LOCAL_DIR": profile.local_dir,

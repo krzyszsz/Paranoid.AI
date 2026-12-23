@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.15.3-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -14,17 +14,17 @@ RUN set -eux; \
     rm -rf /var/lib/apt/lists/*
 
 RUN python -m pip install --no-cache-dir \
-    beautifulsoup4==4.13.4 \
-    playwright==1.51.0 \
-    pytest==8.3.5 \
-    requests==2.32.3
+    beautifulsoup4==4.15.0 \
+    playwright==1.66.1 \
+    pytest==9.2.0 \
+    requests==2.34.2
 
 RUN set -eux; \
     python -m playwright install chromium; \
     chmod -R a+rX /ms-playwright
 
 # The integration suite starts a controller in this image.
-RUN pip install --no-cache-dir wsproto==1.2.0 h11==0.16.0
+RUN pip install --no-cache-dir wsproto==1.3.2 h11==0.16.0
 WORKDIR /app
 COPY feedback_agent /app/feedback_agent
 

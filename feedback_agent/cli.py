@@ -50,6 +50,7 @@ def _final_answer(summary: dict[str, Any]) -> str:
 def main(*, report_incomplete: bool = False) -> int:
     parser = argparse.ArgumentParser(description="Run the configurable feedback-loop coding agent.")
     parser.add_argument("--config", required=True)
+    parser.add_argument("--image", help="PNG attachment relative to the project.")
     parser.add_argument("--workspace", help="Override runtime.workspace from the config.")
     parser.add_argument("--title", help="Override project_design.title from the config.")
     parser.add_argument("--prompt", help="Override project_design.prompt from the config.")
@@ -63,6 +64,9 @@ def main(*, report_incomplete: bool = False) -> int:
         workspace = Path(args.workspace)
         workspace = (workspace if workspace.is_absolute() else repo_root / workspace).resolve(strict=False)
         config = replace(config, runtime=replace(config.runtime, workspace=workspace))
+    if args.image:
+        from .llm import attach_png
+        attach_png(config.runtime.workspace, args.image)
     prompt = args.prompt
     if args.prompt_file:
         prompt = Path(args.prompt_file).read_text(encoding="utf-8")

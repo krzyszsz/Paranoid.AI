@@ -2,6 +2,7 @@
 /data/*
 !/data/.gitkeep
 /frontend/node_modules/
+/benchmarks/node_modules/
 /paranoid_ai/web/app.js
 /host-work/
 workspaces/

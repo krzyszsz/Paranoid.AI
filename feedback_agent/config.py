@@ -32,6 +32,7 @@ class ModelConfig:
     send_reasoning_budget: bool
     request_json_object: bool
     system_prompt_as_user: bool
+    count_input_tokens: bool = False
 
 
 @dataclass(frozen=True)
@@ -82,7 +83,7 @@ class CompactionConfig:
     workspace_snapshot_max_chars: int = 2_000_000
     git_diff_max_chars: int = 20000
     transcript_review_max_chars: int = 24000
-    max_uncompacted_tokens: int = 48000
+    max_uncompacted_tokens: int = 0
     recent_turns_max_tokens: int = 24000
     model_summary_min_new_tokens: int = 0
 
@@ -176,8 +177,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "base_url": "http://127.0.0.1:8192/v1",
         "api_key": "not-needed",
         "model": "local-gguf",
-        "context_window": 65536,
-        "max_tokens": 32768,
+        "context_window": 262144,
+        "max_tokens": 131072,
+        "count_input_tokens": False,
         "temperature": 1.0,
         "top_p": 0.95,
         "top_k": 20,
@@ -239,7 +241,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "workspace_snapshot_max_chars": 2_000_000,
         "git_diff_max_chars": 12000,
         "transcript_review_max_chars": 12000,
-        "max_uncompacted_tokens": 48000,
+        "max_uncompacted_tokens": 0,
         "recent_turns_max_tokens": 24000,
         "model_summary_min_new_tokens": 0,
     },
@@ -326,7 +328,7 @@ def derive_critical_reasoning_budget(
 
 
 def _model(data: dict[str, Any], *, base_url_override: str | None = None) -> ModelConfig:
-    max_tokens = int(data.get("max_tokens", 32768))
+    max_tokens = int(data.get("max_tokens", min(131072, int(data["context_window"]) // 2)))
     reasoning_budget = (
         None
         if data.get("reasoning_budget_tokens") is None
@@ -366,6 +368,7 @@ def _model(data: dict[str, Any], *, base_url_override: str | None = None) -> Mod
         send_reasoning_budget=bool(data.get("send_reasoning_budget", False)),
         request_json_object=bool(data.get("request_json_object", True)),
         system_prompt_as_user=bool(data.get("system_prompt_as_user", False)),
+        count_input_tokens=data.get("count_input_tokens", False),
     )
 
 
@@ -467,6 +470,7 @@ def _raw_config_key_errors(data: Any, schema: Any, *, path: str = "") -> list[st
 _BOOLEAN_CONFIG_PATHS = (
     "implementation_model.preserve_reasoning",
     "implementation_model.send_reasoning_budget",
+    "implementation_model.count_input_tokens",
     "implementation_model.request_json_object",
     "implementation_model.system_prompt_as_user",
     "mcp_tools.terminal",
@@ -496,6 +500,7 @@ def _raw_boolean_type_errors(data: dict[str, Any]) -> list[str]:
         paths.extend((
             "feedback_model.preserve_reasoning",
             "feedback_model.send_reasoning_budget",
+            "feedback_model.count_input_tokens",
             "feedback_model.request_json_object",
             "feedback_model.system_prompt_as_user",
         ))
@@ -704,9 +709,14 @@ def config_from_dict(raw_data: dict, repo_root: Path) -> AgentConfig:
         raise ValueError("Invalid harness configuration:\n- " + "\n- ".join(raw_errors))
     base = repo_root.resolve()
 
+    implementation = data["implementation_model"]
+    if "max_tokens" not in raw_data.get("implementation_model", {}):
+        implementation["max_tokens"] = min(131072, int(implementation["context_window"]) // 2)
     feedback = data.get("feedback_model")
     if feedback:
-        feedback = _deep_merge(data["implementation_model"], feedback)
+        feedback = _deep_merge(implementation, feedback)
+        if "max_tokens" not in raw_data["feedback_model"]:
+            feedback["max_tokens"] = min(int(feedback["max_tokens"]), int(feedback["context_window"]) // 2)
     runtime_data = data["runtime"]
     workspace_override = os.getenv("AGENT_WORKSPACE")
     workspace = Path(workspace_override or runtime_data["workspace"])

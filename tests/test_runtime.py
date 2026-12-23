@@ -408,7 +408,7 @@ def test_vulkan_ssd_layers_and_separate_draft_head(controller):
     assert args[args.index("--lazy-mode") + 1] == "on"
     assert args[args.index("--n-gpu-layers") + 1] == "32"
     runtime.docker.reset_mock()
-    runner.run(options(**PRESETS["Gemma"]), print, cancel)
+    runner.run(options(**PRESETS["Gemma"], lazy=False), print, cancel)
     args = next(c.args for c in runtime.docker.call_args_list if c.args[0] == "create")
     assert (
         args[args.index("--model-draft") + 1] == "/models/mtp-gemma-4-31B-it-Q4_0.gguf"

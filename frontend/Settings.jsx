@@ -23,7 +23,7 @@ const fields = {
     "Context tokens",
     "Space for your prompt, conversation and answer, measured in pieces of text called tokens. Larger windows use more memory.",
     8192,
-    262144,
+    1048576,
   ],
   temperature: [
     "Temperature",
@@ -517,6 +517,8 @@ export function Sidebar({
                   "Meta’s 4-bit Glimmer for coding and reasoning, with a DFlash2 drafter.",
                 Original: "Original Qwen4 for general work and coding.",
                 Gemma: "Google’s Gemma for writing, analysis and coding.",
+                Qwen38: "Dense Qwen3.8 with a larger thinking budget for complex tasks.",
+                Nano: "Mistral 5 Nano Preview. A 2-bit model for 48 GiB systems, with a quality trade-off.",
                 "ultra-small-simple":
                   "Fast and the least demanding. Use Gemma 4 E4B for simple tasks only.",
                 Heretic: "Reduced safeguards. Avoid host access.",
@@ -690,7 +692,7 @@ export function Sidebar({
             help="Glimmer uses a companion model to draft up to 15 tokens at a time. Turn it off to reduce memory use or compare speed."
           />
         )}
-        {!externalApi && card?.[0] !== "Glimmer" && (
+        {!externalApi && !["Glimmer", "Nano"].includes(card?.[0]) && (
           <Toggle
             id="mtp"
             checked={options.mtp}

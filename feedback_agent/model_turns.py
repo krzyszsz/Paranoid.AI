@@ -6,6 +6,7 @@ from typing import Any
 from .bounds import clamp_text, estimate_tokens
 from .compaction import maybe_compact
 from .component import WorkflowComponent
+from .llm import TEMPLATE_MARGIN, task_images
 from .prompts import (
     FEEDBACK_SYSTEM_PROMPT,
 )
@@ -23,6 +24,33 @@ from .transcript_text import (
 class ModelTurns(WorkflowComponent):
     """Model requests, reasoning budgets and accepted decision receipts."""
 
+    def _make_room(self, client, model, prompt, response_tokens, *, reviewing=False):
+        history = self.agent.conversation
+        reservation = response_tokens + TEMPLATE_MARGIN
+        incoming = estimate_tokens(prompt) + reservation
+        if reviewing:
+            incoming += estimate_tokens(FEEDBACK_SYSTEM_PROMPT)
+        force = False
+        if model.count_input_tokens and history.turns:
+            messages = history.messages(
+                recipient="reviewer" if reviewing else "implementation", system_as_user=reviewing
+            )
+            if reviewing:
+                messages.insert(0, {"role": "system", "content": FEEDBACK_SYSTEM_PROMPT})
+            messages.append({"role": "user", "content": prompt})
+            # Count before appending so compaction cannot evict the pending request.
+            byte_bound = sum(len(m["content"].encode()) + 32 for m in messages)
+            if byte_bound + reservation >= model.context_window or task_images.get():
+                count = client.input_count(messages)
+                force = count + reservation >= model.context_window
+                if force:
+                    incoming = max(incoming, count + reservation - history.estimated_tokens())
+        maybe_compact(
+            history, self.agent.config, client, context_window=model.context_window,
+            incoming_tokens=incoming, pinned_context=self.agent.runbook.workflow_memory_snapshot(),
+            force=force,
+        )
+
     def implementation_chat(
         self,
         prompt: str,
@@ -39,14 +67,7 @@ class ModelTurns(WorkflowComponent):
         """
         content = "IMPLEMENTATION_AGENT_REQUEST:\n" + prompt
         expected_response_tokens = max_tokens or self.agent.config.implementation_model.max_tokens
-        maybe_compact(
-            self.agent.conversation,
-            self.agent.config,
-            self.agent.impl_client,
-            context_window=self.agent.config.implementation_model.context_window,
-            incoming_tokens=estimate_tokens(content) + expected_response_tokens,
-            pinned_context=self.agent.runbook.workflow_memory_snapshot(),
-        )
+        self._make_room(self.agent.impl_client, self.agent.config.implementation_model, prompt, expected_response_tokens)
         self.agent.conversation.append("user", content)
         raw = self.client_chat(
             self.agent.impl_client,
@@ -93,18 +114,7 @@ class ModelTurns(WorkflowComponent):
                 reasoning_budget_cap_tokens=reasoning_budget_cap_tokens,
             )
         content = "FEEDBACK_AGENT_REQUEST:\n" + prompt
-        maybe_compact(
-            self.agent.conversation,
-            self.agent.config,
-            self.agent.feedback_client,
-            context_window=feedback_cfg.context_window,
-            incoming_tokens=(
-                estimate_tokens(FEEDBACK_SYSTEM_PROMPT)
-                + estimate_tokens(content)
-                + response_tokens
-            ),
-            pinned_context=self.agent.runbook.workflow_memory_snapshot(),
-        )
+        self._make_room(self.agent.feedback_client, feedback_cfg, prompt, response_tokens, reviewing=True)
         self.agent.conversation.append("user", content)
         messages = [
             {"role": "system", "content": FEEDBACK_SYSTEM_PROMPT},
@@ -334,13 +344,8 @@ class ModelTurns(WorkflowComponent):
         )
 
     def implementation_payload_tokens(self, *, critical_reasoning: bool = False) -> int:
-        """Bound implementation JSON payloads enough to avoid runaway reasoning."""
-        return self.tokens_with_reasoning_room(
-            self.agent.config.implementation_model,
-            4096,
-            minimum=2048,
-            critical_reasoning=critical_reasoning,
-        )
+        """File deliveries need substantially more room than control messages."""
+        return self.agent.config.implementation_model.max_tokens
 
     def tokens_with_reasoning_room(
         self,

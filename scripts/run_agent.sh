@@ -9,6 +9,9 @@ FEEDBACK_MODEL_PROFILE_OVERRIDE="${FEEDBACK_MODEL_PROFILE-}"
 CONFIG_PATH=""
 WORKSPACE_OVERRIDE=""
 CONTAINER_CLI_ARGS=(--config /app/config.json)
+if [[ -n ${AGENT_INPUT_IMAGE:-} ]]; then
+  CONTAINER_CLI_ARGS+=(--image "$AGENT_INPUT_IMAGE")
+fi
 HOST_CLI_ARGS=()
 
 while [ "$#" -gt 0 ]; do

@@ -12,6 +12,8 @@ HERETIC = "Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00001-of-00002.gguf"
 GEMMA = "gemma-4-31B-it-qat-UD-Q4_K_XL.gguf"
 E4B = "gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf"
 GLIMMER = "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
+QWEN38 = "Qwen3.8-27B-UD-Q4_K_XL.gguf"
+NANO = "NemoChonk-Nano-95B-A7B-Preview-UD-Q2_K_XL.gguf"
 DRAFT_FILES = {
     GEMMA: "MTP/mtp-gemma-4-31B-it-Q4_0.gguf",
     E4B: "MTP/mtp-gemma-4-E4B-it-Q4_0.gguf",
@@ -33,11 +35,12 @@ PRESETS = {
         label="Swift 35B",
         file=SWIFT,
         repo="QUASAR-QAT/Swift-Qwen4-35B-A3B-GGUF",
-        context=65536,
+        context=262144,
+        lazy=True,
         budget=4096,
         mtp=True,
         temperature=1,
-        cache=4096,
+        cache=1024,
         batch=2048,
     ),
     "Original": dict(
@@ -45,12 +48,13 @@ PRESETS = {
         file=ORIGINAL,
         repo="unsloth/Qwen4-35B-A3B-GGUF",
         folder="UD-Q4_K_XL/",
-        context=65536,
+        context=262144,
+        lazy=True,
         budget=4096,
         mtp=True,
         temperature=1,
-        cache=4096,
-        batch=2048,
+        cache=1024,
+        batch=512,
     ),
 }
 PRESETS.update(
@@ -59,6 +63,7 @@ PRESETS.update(
             PRESETS["48"],
             label="Heretic v3 35B",
             file=HERETIC,
+            batch=512,
             isolated=True,
             repo="OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF",
         ),
@@ -67,12 +72,12 @@ PRESETS.update(
             memory=40,
             file=GEMMA,
             repo="unsloth/gemma-4-31B-it-qat-GGUF",
-            context=65536,
+            context=262144,
             budget=4096,
             mtp=True,
             temperature=1,
             top_k=64,
-            cache=2048,
+            cache=1024,
             batch=512,
         ),
         "24": dict(
@@ -81,9 +86,9 @@ PRESETS.update(
             memory=24,
             file=SWIFT.replace("Q4_K_XL", "Q3_K_XL"),
             lazy=True,
-            context=32768,
+            context=98304,
             budget=2048,
-            cache=512,
+            cache=256,
             batch=256,
         ),
         "Glimmer": dict(
@@ -91,7 +96,7 @@ PRESETS.update(
             memory=40,
             file=GLIMMER,
             repo="meta-models/Muse-Glimmer-1.5-30B-GGUF",
-            context=65536,
+            context=1048576,
             budget=4096,
             mtp=False,
             dflash=True,
@@ -99,6 +104,32 @@ PRESETS.update(
             top_p=0.95,
             top_k=64,
             cache=1024,
+            batch=256,
+        ),
+        "Qwen38": dict(
+            label="Qwen3.8 27B",
+            memory=40,
+            file=QWEN38,
+            repo="unsloth/Qwen3.8-27B-GGUF",
+            context=262144,
+            budget=8192,
+            mtp=True,
+            temperature=1,
+            cache=1024,
+            batch=512,
+        ),
+        "Nano": dict(
+            label="Mistral 5 Nano Preview 95B Q2",
+            memory=48,
+            file=NANO,
+            repo="unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+            context=524288,
+            budget=8192,
+            mtp=False,
+            temperature=1,
+            top_p=1,
+            top_k=0,
+            cache=256,
             batch=256,
         ),
     }
@@ -112,7 +143,7 @@ for vram in HYBRID_TIERS:
         vram=vram,
         memory=28,
         lazy=True,
-        context=32768,
+        context=114688 if vram == 8 else 131072,
         budget=2048,
         cache=512,
         batch=256,
@@ -124,12 +155,52 @@ PRESETS["ultra-small-simple"] = dict(
     memory=8,
     file=E4B,
     repo="unsloth/gemma-4-E4B-it-qat-GGUF",
-    context=16384,
+    context=131072,
     budget=1024,
     top_p=0.95,
     cache=256,
     batch=256,
 )
+
+
+def image_context(file, context):
+    # Keep the full text window for text jobs. Projectors take additional
+    # memory on shared-memory devices; the hybrid tiers put them on CPU.
+    limits = {
+        E4B: 65536,
+        NANO: 65536,
+        SWIFT: 196608,
+        ORIGINAL: 196608,
+        HERETIC: 196608,
+        PRESETS["24"]["file"]: 49152,
+    }
+    return min(context, limits.get(file, context))
+
+
+def generation_limit(context):
+    # Intermediate windows can still allow 64K for file delivery while
+    # reserving at least one third for input. Count the real prompt at runtime.
+    if 98304 <= context < 131072:
+        return 65536
+    return min(131072, context // 2)
+
+
+def cache_type(file):
+    # K and V use matching precision. Do not assume custom GGUF architectures
+    # support quantized attention or apply it to external servers.
+    return "q8_0" if any(p["file"] == file for p in PRESETS.values()) else "f16"
+
+
+def min_p(file):
+    return 0.005 if file == NANO else 0.0
+
+
+def drafts(data):
+    if data.get("dflash"):
+        return 15
+    if data["file"] == QWEN38:
+        return 2
+    return HYBRID_TIERS.get(data.get("vram"), {}).get("drafts", 3)
 
 
 def projector(file):

@@ -119,6 +119,14 @@ assistant turns, never a parsed display log or previous tool authorizations.
 Explicit image references use the original uploads, not paths supplied by
 models. The worker adds image bytes only when constructing the model request.
 
+Managed llama.cpp requests use the server's tokenizer to measure the rendered
+chat. When history competes with the next turn, the workflow can compact
+older evidence before adding the new instruction. The outgoing request is
+checked again, leaving space for the answer and template overhead. If even
+the protected prompt cannot fit, the worker reports the limit instead of
+silently shifting away the start. External endpoints use estimates; their
+templates, tokenizers and actual limits may differ.
+
 Open tabs share the in-memory draft, mode, selection, settings and permissions.
 WebSocket acknowledgements protect pending edits from older echoes. The
 controller remains authoritative for accepted runs. Polling retrieves per-ID

@@ -161,11 +161,19 @@ def write_files(workspace: Path, files: list[dict], *, approve_action=None) -> l
     agent turn easy to replay from JSON logs and avoids patch-format ambiguity
     when a local model is tired, verbose, or creatively wrong.
     """
-    written: list[str] = []
-    for item in files:
-        rel = _safe_relpath(str(item["path"]))
+    prepared = {}
+    parents = set()
+    for index, item in enumerate(files):
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str) or "content" not in item:
+            raise ValueError(f"files[{index}] must be an object with path and content")
+        rel = _safe_relpath(item["path"])
         target = _workspace_target(workspace, rel)
-        content = item.get("content", "")
+        if target in prepared or target in parents or target.is_dir() or any(
+            parent in prepared or parent.is_file() for parent in target.parents
+        ):
+            raise ValueError(f"Conflicting file target: {rel}")
+        parents.update(target.parents)
+        content = item["content"]
         if isinstance(content, str):
             text = content
         else:
@@ -173,6 +181,10 @@ def write_files(workspace: Path, files: list[dict], *, approve_action=None) -> l
             # string. Writing Python's repr would corrupt those files with
             # single quotes, so serialize non-string content as real JSON.
             text = json.dumps(content, ensure_ascii=False, indent=2) + "\n"
+        text.encode("utf-8")
+        prepared[target] = (rel, text)
+    written: list[str] = []
+    for target, (rel, text) in prepared.items():
         if approve_action is not None:
             approve_action(
                 "Write file",

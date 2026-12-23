@@ -10,9 +10,9 @@ from feedback_agent.model_profiles import MODEL_PROFILES
 from paranoid_ai import host
 from paranoid_ai.catalog import DRAFT_FILES, PRESETS
 from paranoid_ai.runtime import Llama
-from scripts import judge_matrix
+from scripts import review_results
 from scripts import run_benchmarks as bench
-from scripts.judge_matrix import JUDGE, submissions
+from scripts.review_results import submissions
 
 
 def test_matrix_requires_a_running_model_server(monkeypatch):
@@ -189,7 +189,7 @@ def test_container_limits_and_no_browser_publication(monkeypatch, tmp_path, key)
     assert args[0] == "create" and seen.call_args.args == ("start", "id")
     assert (
         float(args[args.index("--min-p") + 1])
-        == DEFAULT_CONFIG["implementation_model"]["min_p"]
+        == (0.005 if key == "Nano" else 0.0)
     )
     assert f"--memory={min(46, preset.get('memory', 48))}g" in args
     assert f"--memory-swap={min(46, preset.get('memory', 48))}g" in args
@@ -211,12 +211,9 @@ def test_additional_solvers_match_app_weights_and_speculation(key, name, spec):
     assert solver.spec_type == spec and solver.spec_draft_n_max > 0
     assert solver.temperature == preset["temperature"]
     assert solver.top_k == preset["top_k"] and solver.top_p == preset["top_p"]
-    assert solver.name != JUDGE
 
 
 def test_judge_requires_both_modes_and_solver_identity(tmp_path):
-    with pytest.raises(ValueError, match="own results"):
-        list(submissions(tmp_path, [JUDGE], ["task"]))
     for mode in ("single-shot", "harness"):
         with pytest.raises(FileNotFoundError):
             list(submissions(tmp_path, ["model"], ["task"]))
@@ -225,37 +222,22 @@ def test_judge_requires_both_modes_and_solver_identity(tmp_path):
         row = {"task_id": "task", "implementation_profile": "model", "run_mode": mode}
         path.write_text(json.dumps({"results": [row]}))
     assert len(list(submissions(tmp_path, ["model"], ["task"]))) == 2
-    row["implementation_profile"] = JUDGE
+    row["implementation_profile"] = "other"
     path.write_text(json.dumps({"results": [row]}))
     with pytest.raises(ValueError, match="mixed"):
         list(submissions(tmp_path, ["model"], ["task"]))
 
 
-def test_judge_uses_deliverables_and_retries_unsupported_verdict(tmp_path, monkeypatch):
-    for filename in ("PLAN.md", "REQUIREMENTS.md", "RESEARCH.md"):
-        (tmp_path / filename).write_text("internal workflow")
-    (tmp_path / "README.md").write_text("deliverable")
-    chat = Mock(
-        side_effect=[
-            ('{"grade":"manual_pass","evidence":[]}', []),
-            ('{"grade":"manual_fail","evidence":["missing part"]}', []),
-        ]
-    )
-    monkeypatch.setenv("BENCHMARK_PRIVATE_NETWORK", "isolated")
-    monkeypatch.setattr(bench, "isolated_chat", chat)
-    result = bench.manual_grade_task(
-        tmp_path,
-        {"title": "Example", "prompt": "Document the project"},
-        grader_profile=JUDGE,
-        reasoning_budget_tokens=4096,
-        max_tokens=8192,
-        validation_results=[{"docker_command": ["private-mount"], "returncode": 0}],
-    )
-    assert result["grade"] == "manual_fail"
-    assert chat.call_count == 2
-    prompt = chat.call_args.args[1][1]["content"]
-    assert "deliverable" in prompt and "returncode" in prompt
-    assert "private-mount" not in prompt and "internal workflow" not in prompt
+@pytest.mark.parametrize("field,bad", [
+    ("reviewer", "qwen4-original"), ("reviewer", " MODEL "), ("reviewer", ""),
+    ("evidence", [""]), ("evidence", []), ("criteria", [True]), ("criteria", [.99]),
+])
+def test_reviewer_cannot_self_grade_or_skip_evidence(field, bad):
+    row = dict(implementation_profile="model", post_validation=[])
+    review = dict(reviewer="independent", criteria=[1], evidence=["App runs locally"])
+    review[field] = bad
+    with pytest.raises(ValueError):
+        review_results.apply_review(row, {"manual_pass_criteria": ["runs"]}, review)
 
 
 @pytest.mark.parametrize("data", ["{", "{}", '{"results": [null]}'])
@@ -274,17 +256,33 @@ def test_invalid_checkpoint_never_silently_retries_measured_tasks(data, tmp_path
         )
 
 
+def test_stale_automatic_pass_cannot_bypass_a_missing_or_failed_check():
+    command = ["test", "-s", "output"]
+    task = dict(grading="automatic", post_validation_commands=[command])
+    row = dict(grade="pass", score=1, returncode=0, post_validation=[])
+    with pytest.raises(ValueError, match="Missing"):
+        review_results.validate_raw(row, task)
+    check = dict(command=command, returncode=1, returncode_matches_expected=True, timed_out=False)
+    row["post_validation"].append(check)
+    with pytest.raises(ValueError, match="evidence"):
+        review_results.validate_raw(row, task)
+    check["returncode_matches_expected"] = False
+    with pytest.raises(ValueError, match="automatic grade"):
+        review_results.validate_raw(row, task)
+    row.update(grade="fail", score=0)
+    review_results.validate_raw(row, task)
+
+
 def test_grading_resume_retains_evidence_and_detects_changed_submissions(
     tmp_path, monkeypatch
 ):
     monkeypatch.setattr(bench, "REPO_ROOT", tmp_path)
-    monkeypatch.setattr(bench, "load_tasks", lambda _: [{"id": "open"}])
+    monkeypatch.setattr(bench, "load_tasks", lambda _: [dict(id="open", prompt="Explain", manual_pass_criteria=["honest", "specific"])])
     monkeypatch.setattr(bench, "load_suite_ids", lambda *_: ["open"])
-    monkeypatch.setenv("MODEL_PROFILE", JUDGE)
-    monkeypatch.setenv("BENCHMARK_PRIVATE_NETWORK", "test")
-    monkeypatch.setattr(judge_matrix, "assert_benchmark_server_matches", Mock())
     workspace = tmp_path / "workspaces/benchmarks/work"
     workspace.mkdir(parents=True)
+    (workspace / "PLAN.md").write_text("internal")
+    (workspace / "README.md").write_text("partial")
     for mode in ["single-shot", "harness"]:
         folder = tmp_path / "model" / mode
         folder.mkdir(parents=True)
@@ -296,26 +294,33 @@ def test_grading_resume_retains_evidence_and_detects_changed_submissions(
             workspace=str(workspace),
             run_mode=mode,
             grade="manual_review",
+            returncode=0,
+            score=None,
             elapsed_seconds=10,
         )
         (folder / "results.json").write_text(json.dumps({"results": [row]}))
-    review = dict(
-        grade="manual_pass", evidence=["observed artifact"], grader_profile=JUDGE
-    )
-    grader = Mock(side_effect=[review, RuntimeError("interrupted"), review])
-    monkeypatch.setattr(bench, "manual_grade_task", grader)
-    with pytest.raises(RuntimeError, match="interrupted"):
-        judge_matrix.judge(tmp_path, ["model"])
-    assert not (tmp_path / "grades.md").exists()
-    judge_matrix.judge(tmp_path, ["model"])
-    assert grader.call_count == 3
-    assert (tmp_path / "grades.md").read_text().count("manual pass") == 2
-    assert "| zero-shot | model | none |" in (tmp_path / "grades.md").read_text()
-    assert "| harness | model | same |" in (tmp_path / "grades.md").read_text()
-    source = tmp_path / "model/single-shot/results.json"
-    raw = json.loads(source.read_text())
-    assert raw["results"][0]["grade"] == "manual_review"
-    raw["results"][0]["elapsed_seconds"] += 1
-    source.write_text(json.dumps(raw))
-    with pytest.raises(ValueError, match="Stale grade"):
-        judge_matrix.judge(tmp_path, ["model"])
+    review_results.review_results(tmp_path, ["model"])
+    keys = json.loads((tmp_path / "pending.json").read_text())
+    assert len(keys) == 2
+    target = tmp_path / "review" / keys[0]
+    assert "model" not in (target / "card.json").read_text()
+    assert [f.name for f in (target / "files").iterdir()] == ["README.md"]
+    review = dict(reviewer="independent", criteria=[1, .5], evidence=["Truthful", "Missing a step"])
+    (tmp_path / "reviews.json").write_text(json.dumps({
+        keys[0]: review, keys[1]: dict(review, reviewer="different"),
+    }))
+    with pytest.raises(ValueError, match="same independent reviewer"):
+        review_results.review_results(tmp_path, ["model"])
+    (tmp_path / "reviews.json").write_text(json.dumps({keys[0]: review}))
+    review_results.review_results(tmp_path, ["model"])
+    rows = json.loads((tmp_path / "graded.json").read_text())["results"]
+    assert sum(r["score"] or 0 for r in rows) == .75
+    assert "1 pending" in (tmp_path / "grades.md").read_text()
+    assert json.loads((tmp_path / "model/harness/results.json").read_text())["results"][0]["grade"] == "manual_review"
+    (workspace / "README.md").write_text("changed")
+    with pytest.raises(ValueError, match="stale"):
+        review_results.review_results(tmp_path, ["model"])
+    row.update(grade="manual_pass", score=1)
+    (folder / "results.json").write_text(json.dumps({"results": [row]}))
+    with pytest.raises(ValueError, match="ungraded"):
+        review_results.review_results(tmp_path, ["model"])

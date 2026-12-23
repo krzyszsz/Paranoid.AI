@@ -1,0 +1,130 @@
+{
+  "gemma4-e4b-qat-mtp": {
+    "revision": "8c5a9e4fd5482e2be20fe0bf013b4c262a8f4265",
+    "files": {
+      "gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf": {
+        "remote": "gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf",
+        "sha256": "df0fd4ee07072c607c29a0a1cb4f98918426cca12f45a2776bdd6ee6d09a4de3"
+      },
+      "MTP/mtp-gemma-4-E4B-it-Q4_0.gguf": {
+        "remote": "MTP/mtp-gemma-4-E4B-it-Q4_0.gguf",
+        "sha256": "423074e537504b4f9ec5eafed5c639fac82c96631626efccacdd3c4039b20605"
+      },
+      "mmproj-F16.gguf": {
+        "remote": "mmproj-F16.gguf",
+        "sha256": "6a255159ee4b01b304f633a57f017dd7d5a69d30fff52abb2614bf0813cef034"
+      }
+    }
+  },
+  "gemma4-31b-qat-mtp": {
+    "revision": "43cc1aeb31adf47ec06a854507ce552cd9862e6f",
+    "files": {
+      "gemma-4-31B-it-qat-UD-Q4_K_XL.gguf": {
+        "remote": "gemma-4-31B-it-qat-UD-Q4_K_XL.gguf",
+        "sha256": "00b5a7c497f0c8934033088c10a7fa9a4c015e46ee6d89e9c6890650ba5d0e71"
+      },
+      "MTP/mtp-gemma-4-31B-it-Q4_0.gguf": {
+        "remote": "MTP/mtp-gemma-4-31B-it-Q4_0.gguf",
+        "sha256": "3a5e99fd8d0b23afb1fccd1ee0c9ebd1f571d00399c2dae2292d217feeec0f6b"
+      },
+      "mmproj-F16.gguf": {
+        "remote": "mmproj-F16.gguf",
+        "sha256": "4775e1bf6ef6f8df94caed2d672c74432f0722565e5225a170c72949ebe4cf23"
+      }
+    }
+  },
+  "muse-glimmer-1.5-30b-qad": {
+    "revision": "916bf4e6737f6e99751310a7d4c569f21da516aa",
+    "files": {
+      "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf": {
+        "remote": "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+        "sha256": "ded20b3bb3e98b9872a53e6e4c59b4b2e4c77d793c9559ac5c534d415addeb91"
+      },
+      "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf": {
+        "remote": "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+        "sha256": "f60ab6dee1087d830cea161e8b9aa0190fe4e1dd857a78caa892aa2664f461d2"
+      },
+      "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf": {
+        "remote": "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf",
+        "sha256": "7b7ccaf0d05732d42c6c41add16616086cffdf426c7c55b9460db82429da2827"
+      }
+    }
+  },
+  "qwen4-swift-quasar": {
+    "revision": "175f3e4f7a275f3e3ff558476875288f751535bb",
+    "files": {
+      "Swift-Qwen4-35B-A3B-QUASAR-Q4_K_XL-00001-of-00002.gguf": {
+        "remote": "Swift-Qwen4-35B-A3B-QUASAR-Q4_K_XL-00001-of-00002.gguf",
+        "sha256": "0d9efde68f1f7f843b72e8e90aa09d229766ff58d6f8029c739ca2941b5a5f88"
+      },
+      "Swift-Qwen4-35B-A3B-QUASAR-Q4_K_XL-00002-of-00002.gguf": {
+        "remote": "Swift-Qwen4-35B-A3B-QUASAR-Q4_K_XL-00002-of-00002.gguf",
+        "sha256": "284ea28302b1c18dba1d0d30aa8cbdd687597cd55d829f044adaf967d1555172"
+      },
+      "mmproj-Swift-Qwen4-35B-A3B-Q8_0.gguf": {
+        "remote": "mmproj-Swift-Qwen4-35B-A3B-Q8_0.gguf",
+        "sha256": "7defa204feec27552ad0146c35281724d8fe4a599fb9c3f3c40a847ef344038e"
+      }
+    }
+  },
+  "qwen4-original": {
+    "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+    "files": {
+      "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf": {
+        "remote": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+        "sha256": "df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6"
+      },
+      "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf": {
+        "remote": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+        "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+      },
+      "mmproj-F16.gguf": {
+        "remote": "mmproj-F16.gguf",
+        "sha256": "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6"
+      }
+    }
+  },
+  "qwen4-heretic-v3": {
+    "revision": "a31d2884817f3a887bf3df014d9ac4106a287b18",
+    "files": {
+      "Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00001-of-00002.gguf": {
+        "remote": "Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00001-of-00002.gguf",
+        "sha256": "527d0266c8b935641a1b0980345493968fd27f6e965b02260b4616108912f702"
+      },
+      "Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00002-of-00002.gguf": {
+        "remote": "Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00002-of-00002.gguf",
+        "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+      },
+      "mmproj-Qwen4-35B-A3B-BF16.gguf": {
+        "remote": "mmproj-Qwen4-35B-A3B-BF16.gguf",
+        "sha256": "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e"
+      }
+    }
+  },
+  "qwen3.8-27b": {
+    "revision": "4af51b3542f775b0a8e4b310bfb3f17e01c306c9",
+    "files": {
+      "Qwen3.8-27B-UD-Q4_K_XL.gguf": {
+        "remote": "Qwen3.8-27B-UD-Q4_K_XL.gguf",
+        "sha256": "2a5f3565f39cf885103da591182c1266da64745737b42b452fd3e675369f1211"
+      },
+      "mmproj-F16.gguf": {
+        "remote": "mmproj-F16.gguf",
+        "sha256": "cbb841a9ee0636b2ec172f5bb8df2ea8dfeb01e90fe7c6126581d662a0b4e43e"
+      }
+    }
+  },
+  "mistral5-nano": {
+    "revision": "230bd63684ec5070de38c6feecec8ce2767de429",
+    "files": {
+      "NemoChonk-Nano-95B-A7B-Preview-UD-Q2_K_XL.gguf": {
+        "remote": "NemoChonk-Nano-95B-A7B-Preview-UD-Q2_K_XL.gguf",
+        "sha256": "fd09188dc98e3e33729367362be9d7287440c0c5a727de7b8f621d54efbad329"
+      },
+      "mmproj-F16.gguf": {
+        "remote": "mmproj-F16.gguf",
+        "sha256": "35d858593cc3a0e5a235e830a02a1aa01956e7f9ffc515475902eef2ae8776c0"
+      }
+    }
+  }
+}

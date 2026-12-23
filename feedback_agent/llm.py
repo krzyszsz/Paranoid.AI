@@ -16,6 +16,42 @@ from .config import ModelConfig
 MIN_MODEL_RESPONSE_BYTES = 1_000_000
 MAX_MODEL_RESPONSE_BYTES = 64 * 1024 * 1024
 JSON_OBJECT_RESPONSE_FORMAT = {"type": "json_object"}
+TEMPLATE_MARGIN = 64
+
+
+def count_input(payload: dict, url: str, headers: dict, timeout: int = 30) -> int:
+    """Count the rendered template, including image placeholders, on managed llama.cpp."""
+    request = urllib.request.Request(
+        url + "/chat/completions/input_tokens",
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json", **headers},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as stream:
+            count = json.loads(stream.read(4096))["input_tokens"]
+        if type(count) is not int or count < 0:
+            raise ValueError
+    except (KeyError, TypeError, ValueError, OSError) as exc:
+        raise ValueError(
+            "Cannot measure input tokens. Check model and image support and rebuild the managed engine."
+        ) from exc
+    return count
+
+
+def fit_request(payload: dict, window: int, url: str, headers: dict, timeout: int = 30) -> int:
+    used = count_input(payload, url, headers, timeout)
+    remaining = window - used - TEMPLATE_MARGIN
+    if remaining < min(512, payload["max_tokens"]):
+        raise ValueError(
+            f"Not enough answer space in a {window}-token context. "
+            "Shorten the prompt or history, remove an image or increase context."
+        )
+    payload["max_tokens"] = min(payload["max_tokens"], remaining)
+    budget = payload.get("reasoning_budget_tokens")
+    if budget is not None:
+        reserve = min(2048, max(1, payload["max_tokens"] // 3))
+        payload["reasoning_budget_tokens"] = min(budget, payload["max_tokens"] - reserve)
+    return used
 
 
 class ModelRequestRetrier:
@@ -257,6 +293,25 @@ class OpenAICompatClient:
             request_json_object=self.cfg.request_json_object,
         )
 
+    def _render_messages(self, messages):
+        model_messages = _messages_for_model(
+            messages, system_prompt_as_user=self.cfg.system_prompt_as_user
+        )
+        if images := task_images.get():
+            # Never store image data in the transcript, compacted memory or tool output.
+            for message in model_messages:
+                if message["role"] == "user":
+                    message["content"] = [{"type": "text", "text": message["content"]}, *images]
+                    break
+        return model_messages
+
+    def input_count(self, messages):
+        payload = {"model": self.cfg.model, "messages": self._render_messages(messages)}
+        if self.cfg.request_json_object:
+            payload["response_format"] = JSON_OBJECT_RESPONSE_FORMAT
+        # The caller can still compact the history, so only measure at this stage.
+        return count_input(payload, self.cfg.base_url, self.headers)
+
     def _chat(
         self,
         messages: list[dict[str, str]],
@@ -271,18 +326,8 @@ class OpenAICompatClient:
     ) -> str:
         self.last_response_finish_reason = ""
         self.last_response_usage = {}
-        response_tokens = self.cfg.max_tokens if max_tokens is None else max_tokens
-        model_messages = _messages_for_model(
-            messages,
-            system_prompt_as_user=self.cfg.system_prompt_as_user,
-        )
-        if images := task_images.get():
-            # Attach at the transport boundary only. Never store base64 in the
-            # transcript, compacted text, tool messages or worker settings.
-            for message in model_messages:
-                if message["role"] == "user":
-                    message["content"] = [{"type": "text", "text": message["content"]}, *images]
-                    break
+        response_tokens = min(self.cfg.max_tokens, max_tokens or self.cfg.max_tokens)
+        model_messages = self._render_messages(messages)
         payload = {
             "model": self.cfg.model,
             "messages": model_messages,
@@ -303,6 +348,14 @@ class OpenAICompatClient:
             payload["reasoning_budget_tokens"] = reasoning_budget_tokens
         if request_json_object:
             payload["response_format"] = JSON_OBJECT_RESPONSE_FORMAT
+        measured = None
+        if self.cfg.count_input_tokens:
+            measured = fit_request(
+                payload, self.cfg.context_window, self.cfg.base_url, self.headers,
+                min(30, request_timeout_seconds or self.cfg.request_timeout_seconds or 30),
+            )
+            response_tokens = payload["max_tokens"]
+            reasoning_budget_tokens = payload.get("reasoning_budget_tokens")
         data = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
             f"{self.cfg.base_url}/chat/completions",
@@ -353,10 +406,14 @@ class OpenAICompatClient:
             return format_assistant_message(msg, preserve_reasoning=self.cfg.preserve_reasoning)
 
         def send_with_heartbeat() -> str:
-            input_tokens = sum(max(1, len(str(message.get("content") or "")) // 4) for message in model_messages)
+            if measured is None:
+                estimate = sum(max(1, len(message["content"]) // 4) for message in messages)
+                input_tokens = f"~{estimate}"
+            else:
+                input_tokens = f"={measured}"
             print(
-                f"[model-call] starting {request_label}: input~{input_tokens} tokens; "
-                f"max_output={response_tokens}; reasoning_budget={reasoning_budget_tokens}.",
+                f"[model-call] starting {request_label}: input{input_tokens} tokens; "
+                f"max_output={response_tokens}; reasoning_budget_tokens={reasoning_budget_tokens}.",
                 file=sys.stderr,
                 flush=True,
             )
@@ -424,6 +481,19 @@ def format_assistant_message(msg: dict, *, preserve_reasoning: bool) -> str:
 
 
 task_images = ContextVar("task_images", default=())
+
+
+def attach_png(workspace, name: str) -> None:
+    """Use the same attachment path as the web worker, without logging binary data."""
+    from base64 import b64encode
+    path = (workspace / name).resolve(strict=True)
+    if not path.is_relative_to(workspace.resolve()) or not path.is_file() or path.stat().st_size > 10_000_000:
+        raise ValueError("Expected a PNG within the project (up to 10 MB)")
+    data = path.read_bytes()
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("Invalid PNG attachment")
+    url = "data:image/png;base64," + b64encode(data).decode("ascii")
+    task_images.set([{"type": "image_url", "image_url": {"url": url}}])
 
 
 def _messages_for_model(

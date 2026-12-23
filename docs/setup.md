@@ -4,24 +4,51 @@
 
 ## Hardware
 
-Use the [one-line installer](../README.md#quick-start) or run the commands
-below from the app directory. Keep your environment overrides on restart.
+Start with **Docker for Linux containers**. A working host GPU driver is
+required for acceleration. You don't need to install a separate CUDA SDK,
+Vulkan SDK or llama.cpp on the host.
 
-- **Linux AMD:** tested on Radeon 8060S. Vulkan uses `/dev/dri/renderD128`;
-  override `PARANOID_RENDER_NODE` for another render node.
-- **Linux NVIDIA:** configure Docker with the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
-  Use `docker compose -f compose.yaml -f compose.nvidia.yaml up --build`.
-  This pulls the pinned [llama.cpp CUDA server](https://github.com/ggml-org/llama.cpp/blob/master/docs/docker.md)
-  instead of compiling Vulkan. Keep both `-f` flags on subsequent starts.
-  The default targets 12 GiB VRAM. Select a different tier before sending a prompt.
-- **Windows NVIDIA:** enable [Docker Desktop GPU support with WSL2](https://docs.docker.com/desktop/features/gpu/).
-  Try the NVIDIA command from a WSL2 Linux checkout. WSL2 has not been tested here.
-- **Windows AMD:** Docker Desktop does not provide the same NVIDIA GPU path.
-  Use native Linux, CPU or a separate inference endpoint.
-- **CPU:** try `PARANOID_DEVICE=cpu PARANOID_PRESET=ultra-small-simple docker compose up --build`.
+### Linux
 
-Set `PARANOID_ENGINE` to override the managed llama-server image. Stop other
-model servers before starting a managed run.
+1. Install [Docker Engine](https://docs.docker.com/engine/install/) for your distribution,
+   including **Buildx** and the [Compose plugin](https://docs.docker.com/compose/install/linux/).
+   Use a current release with [BuildKit](https://docs.docker.com/build/buildkit/).
+   Check `docker info`, `docker buildx version` and `docker compose version`.
+   For a socket permission error see [Docker's post-install steps](https://docs.docker.com/engine/install/linux-postinstall/).
+   Membership in the Docker group gives root-level privileges.
+2. **AMD**: use your distribution's current kernel and firmware with the
+   [AMD driver](https://www.amd.com/en/support/download/linux-drivers.html).
+   Check `ls -l /dev/dri/renderD*`. The container supplies [Mesa Vulkan](https://docs.mesa3d.org/drivers/radv.html).
+   If your GPU uses a different node, set `PARANOID_RENDER_NODE=/dev/dri/renderD129`
+   (substitute its actual path). After building, check the default device with
+   `docker run --rm --device=/dev/dri/renderD128 --entrypoint vulkaninfo paranoid-ai-engine --summary`.
+   Look for the GPU, not just a software renderer.
+3. **NVIDIA instead**: check `nvidia-smi` on the host. Install and configure
+   the [NVIDIA Container Toolkit for Docker](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html#configuring-docker).
+   Plan any daemon restart around running services. Verify with
+   [NVIDIA's test](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/sample-workload.html):
+   `docker run --rm --gpus all ubuntu nvidia-smi`.
+
+### Windows
+
+- **NVIDIA**: install or [update WSL2](https://learn.microsoft.com/en-us/windows/wsl/install)
+  and the Windows GPU driver. Enable the [WSL2 backend and distro integration](https://docs.docker.com/desktop/features/wsl/)
+  in Docker Desktop. Check [GPU passthrough](https://docs.docker.com/desktop/features/gpu/),
+  then try the NVIDIA command from your Linux home directory in WSL.
+  This installation path is not verified here.
+- **AMD**: Docker Desktop's documented WSL2 GPU passthrough is for NVIDIA.
+  The Linux render node used by our Vulkan image is not a supported Windows route.
+  Use native Linux, CPU, or a separate [inference endpoint](#external-api).
+
+### Start the app
+
+Return to the [quick start](../README.md#quick-start). On NVIDIA, keep both
+`-f` flags on subsequent starts. The override selects a pinned CUDA image
+instead of compiling Vulkan. For CPU only, from the app directory use
+`PARANOID_DEVICE=cpu PARANOID_PRESET=ultra-small-simple docker compose up --build`.
+Keep your environment overrides on restart. Stop other model servers first.
+Custom `PARANOID_ENGINE` images must support the managed server flags and
+the chat input token counting endpoint.
 
 ## External API
 
@@ -78,7 +105,9 @@ manual Gemma or Glimmer import include the matching MTP or DFlash draft file.
 Gemma 4 E4B. The Qwen4 `8`, `12` and `16` presets target dedicated GPU memory,
 not total RAM. All three share one 4-bit download and need about 33 GB of
 SSD space and 32 GiB of system RAM. Placement and speed depend on the backend;
-these are targets, not hard VRAM caps. [Sizing notes](measurement.md#memory-checks)
+these are targets, not hard VRAM caps. A larger context reserves more memory
+even on short tasks. For longer projects use a preset that fits the available
+memory, then adjust **Context** only if needed. [Sizing notes](measurement.md#memory-checks)
 
 ### When a download needs a token
 

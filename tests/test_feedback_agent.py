@@ -721,29 +721,6 @@ class FeedbackLoopAgentTests(unittest.TestCase):
         self.assertIn("| 4096 | 6144 | 8192 | 4096 | 1 |", table)
         self.assertEqual(table.count("| harness | gemma4-26b-qat-xl |"), 2)
 
-    def test_manual_grader_uses_exact_protocol_tokens(self) -> None:
-        self.assertEqual(run_benchmarks._normalize_manual_grade("manual_pass"), "manual_pass")
-        self.assertEqual(run_benchmarks._normalize_manual_grade("manual_fail"), "manual_fail")
-        self.assertIsNone(run_benchmarks._normalize_manual_grade("pass"))
-        self.assertIsNone(run_benchmarks._normalize_manual_grade("MANUAL PASS"))
-
-    def test_manual_grader_profile_budget_leaves_answer_space(self) -> None:
-        self.assertEqual(
-            run_benchmarks._manual_grader_reasoning_budget("qwen3.8-27b", None, 8192),
-            6144,
-        )
-        self.assertEqual(
-            run_benchmarks._manual_grader_reasoning_budget("qwen3.8-27b", 4096, 8192),
-            4096,
-        )
-
-    def test_manual_grader_accepts_one_json_markdown_fence(self) -> None:
-        payload = run_benchmarks._extract_manual_grade_payload(
-            '```json\n{"grade":"manual_pass","evidence":[],"concerns":[]}\n```'
-        )
-
-        self.assertEqual(payload["grade"], "manual_pass")
-
     def test_benchmark_image_builder_uses_current_repository_source(self) -> None:
         captured: dict[str, Any] = {}
         original_run = run_benchmarks.subprocess.run
@@ -843,10 +820,11 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             docker_command = calls[0]["command"]
             self.assertNotIn("--cap-add=DAC_OVERRIDE", docker_command)
             self.assertEqual(docker_command[:4], ["docker", "run", "--rm", "--init"])
-            self.assertIn(f"{workspace}:/workspace/project", docker_command)
+            self.assertIn(f"{workspace}:/submission:ro", docker_command)
             self.assertIn("--entrypoint", docker_command)
             self.assertIn("/usr/bin/env", docker_command)
-            self.assertEqual(docker_command[-3:], ["paranoid-ai-worker", "python", "validate_site.py"])
+            self.assertIn("paranoid-ai-worker", docker_command)
+            self.assertEqual(docker_command[-2:], ["python", "validate_site.py"])
 
     @patch.dict("os.environ", BENCHMARK_PRIVATE_NETWORK="test-net")
     def test_benchmark_docker_post_validation_can_run_as_root(self) -> None:
@@ -976,54 +954,18 @@ class FeedbackLoopAgentTests(unittest.TestCase):
         self.assertFalse(run_benchmarks.should_skip_existing_result(None))
         self.assertEqual(
             run_benchmarks.final_benchmark_grade({"grading": "manual"}, 2, "manual_fail"),
-            "manual_fail",
+            "delivery_fail",
         )
         self.assertEqual(
             run_benchmarks.final_benchmark_grade({"grading": "automatic"}, 2, "pass"),
             "fail",
         )
 
-    def test_benchmark_manual_grade_has_pass_fail_label(self) -> None:
-        class FakeClient:
-            def __init__(self, cfg: Any) -> None:
-                self.cfg = cfg
-
-            def chat(
-                self,
-                messages: list[dict[str, str]],
-                *,
-                max_tokens: int | None = None,
-                temperature: float | None = None,
-            ) -> str:
-                return json.dumps({
-                    "grade": "manual_pass",
-                    "evidence": ["README contains the requested policy."],
-                    "concerns": [],
-                })
-
-        original_client = run_benchmarks.OpenAICompatClient
-        try:
-            run_benchmarks.OpenAICompatClient = FakeClient  # type: ignore[assignment]
-            with tempfile.TemporaryDirectory() as tmp:
-                workspace = Path(tmp)
-                (workspace / "README.md").write_text("Safe policy\n", encoding="utf-8")
-                grade = run_benchmarks.grade_task(
-                    workspace,
-                    {
-                        "id": "manual-demo",
-                        "title": "Manual demo",
-                        "prompt": "Write README.md with a safe policy.",
-                        "grading": "manual",
-                        "manual_pass_criteria": ["README contains a safe policy."],
-                    },
-                    manual_grader_profile="gemma4-26b-qat-xl",
-                    manual_grader_max_tokens=8192,
-                )
-        finally:
-            run_benchmarks.OpenAICompatClient = original_client  # type: ignore[assignment]
-
-        self.assertEqual(grade["grade"], "manual_pass")
-        self.assertEqual(grade["manual_review"]["evidence"], ["README contains the requested policy."])
+    def test_benchmark_requires_separate_review(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            grade = run_benchmarks.grade_task(Path(tmp), {"grading": "manual"})
+        self.assertEqual(grade["grade"], "manual_review")
+        self.assertIsNone(grade["score"])
         self.assertIn("manual pass", run_benchmarks.markdown_table([{
             "task_id": "manual-demo",
             "category": "manual",
@@ -1094,6 +1036,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
 
         class FakeClient:
             def __init__(self, cfg: Any) -> None:
+                self.cfg = cfg
                 captured["cfg"] = cfg
 
             def chat(
@@ -4281,6 +4224,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             workspace = root / "work"
             cfg_path = write_config(root, workspace, "compact ceiling", "Build anything.")
             config = load_config(cfg_path)
+            config = replace(config, context_compaction=replace(config.context_compaction, max_uncompacted_tokens=48000))
             conversation = Conversation(root / "conversation.jsonl")
             conversation.append("system", "durable system prompt")
             conversation.append("user", "PROJECT DESIGN: compact ceiling\n\nBuild anything.")
@@ -4309,6 +4253,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 + "LONG-REQUEST-TAIL"
             )
             config = load_config(write_config(root, root / "work", "long request", long_prompt))
+            config = replace(config, context_compaction=replace(config.context_compaction, max_uncompacted_tokens=48000))
             conversation = Conversation(
                 root / "conversation.jsonl",
                 full_path=root / "conversation.full.jsonl",
@@ -4358,6 +4303,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             root = Path(tmp)
             long_prompt = "EMERGENCY-HEAD\n" + ("Pinned user detail.\n" * 7600) + "EMERGENCY-TAIL"
             config = load_config(write_config(root, root / "work", "emergency request", long_prompt))
+            config = replace(config, context_compaction=replace(config.context_compaction, max_uncompacted_tokens=48000))
             conversation = Conversation(
                 root / "conversation.jsonl",
                 full_path=root / "conversation.full.jsonl",
@@ -5174,7 +5120,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
 
             self.assertEqual(cfg.runtime.workspace, (root / "out/minimal").resolve())
             self.assertEqual(cfg.project_design.title, "Minimal")
-            self.assertEqual(cfg.implementation_model.max_tokens, 32768)
+            self.assertEqual(cfg.implementation_model.max_tokens, 131072)
             self.assertTrue(cfg.runtime.docker_isolation)
             self.assertEqual(cfg.loop.max_approach_reattempts, 5)
             self.assertEqual(cfg.phases.analysis.max_iterations, 2)
@@ -12314,26 +12260,24 @@ class FeedbackLoopAgentTests(unittest.TestCase):
         self.assertIn("sleep 0.8", post_validation)
         self.assertIn("if grep -q TRIGGERED watch.out", post_validation)
 
-    def test_hard_benchmarks_accept_unittest_when_pytest_collects_nothing(self) -> None:
+    def test_missing_tests_do_not_fall_back_to_empty_unittest(self) -> None:
         tasks = run_benchmarks.load_tasks(Path("benchmarks/tasks.json"))
-        for task_id in ("hard-008-safe-tar-extraction", "hard-009-local-http-retry"):
-            task = next(item for item in tasks if item["id"] == task_id)
-            post_validation = json.dumps(task["post_validation_commands"])
-            self.assertIn("pytest_result.returncode != 5", post_validation)
-            self.assertIn("'unittest', 'discover', '-v'", post_validation)
+        for task in tasks:
+            if task.get("tests"):
+                self.assertTrue(any("junitxml" in command[-1] for command in task["post_validation_commands"]))
 
     def test_publication_suite_covers_exactly_the_current_corpus(self) -> None:
         tasks = run_benchmarks.load_tasks(Path("benchmarks/tasks.json"))
         task_by_id = {task["id"]: task for task in tasks}
-        publication_40 = run_benchmarks.load_suite_ids(
-            Path("benchmarks/suites.json"), "publication-40"
+        publication = run_benchmarks.load_suite_ids(
+            Path("benchmarks/suites.json"), "publication-49"
         )
         hard_task_ids = [f"hard-{index:03d}-" for index in range(1, 11)]
-        extension = publication_40[-10:]
-        self.assertEqual(len(tasks), 40)
-        self.assertEqual(len(publication_40), 40)
-        self.assertEqual(set(publication_40), set(task_by_id))
-        self.assertEqual(sum(t["grading"] == "manual" for t in tasks), 6)
+        extension = publication[30:40]
+        self.assertEqual(len(tasks), 49)
+        self.assertEqual(len(publication), 49)
+        self.assertEqual(set(publication), set(task_by_id))
+        self.assertEqual(sum(t["grading"] == "manual" for t in tasks), 9)
         self.assertEqual(len(extension), 10)
         self.assertTrue(all(
             any(task_id.startswith(prefix) for prefix in hard_task_ids)
@@ -14800,10 +14744,10 @@ assert "ok" in stdout
             runtime = replace(agent.config.runtime, feedback_response_max_tokens=4096)
             agent.config = replace(agent.config, implementation_model=model, runtime=runtime)
 
-            self.assertEqual(agent.model_turns.implementation_payload_tokens(), 8192)
+            self.assertEqual(agent.model_turns.implementation_payload_tokens(), model.max_tokens)
             self.assertEqual(agent.model_turns.structured_control_tokens(), 8192)
             self.assertEqual(agent.model_turns.feedback_response_tokens(agent.config.implementation_model), 8192)
-            self.assertEqual(agent.model_turns.implementation_payload_tokens(critical_reasoning=True), 20480)
+            self.assertEqual(agent.model_turns.implementation_payload_tokens(critical_reasoning=True), model.max_tokens)
             self.assertEqual(agent.model_turns.structured_control_tokens(critical_reasoning=True), 20480)
             self.assertEqual(
                 agent.model_turns.feedback_response_tokens(

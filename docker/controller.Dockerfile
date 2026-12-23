@@ -1,14 +1,14 @@
-FROM docker:29-cli AS cli
-FROM node:22-alpine AS ui
+FROM docker:29.10.2-cli AS cli
+FROM node:26-alpine AS ui
 WORKDIR /src/frontend
 COPY frontend/package*.json ./
 RUN npm ci --no-fund --no-audit
 COPY frontend ./
 RUN npm test && npm run build
 
-FROM python:3.12-slim
+FROM python:3.15.3-slim
 COPY --from=cli /usr/local/bin/docker /usr/local/bin/docker
-RUN pip install --no-cache-dir requests==2.32.5 wsproto==1.2.0 h11==0.16.0
+RUN pip install --no-cache-dir requests==2.34.2 wsproto==1.3.2 h11==0.16.0
 WORKDIR /app
 COPY paranoid_ai /app/paranoid_ai
 COPY --from=ui /src/paranoid_ai/web/app.js /app/paranoid_ai/web/

@@ -10,14 +10,14 @@ import requests
 from . import telemetry
 from .cli import run
 from .config import config_from_dict
-from .llm import task_images
+from .llm import fit_request, task_images
 
 
 def direct(config, history=(), images=(), headers=None):
     model = config["implementation_model"]
     body = {
         key: model[key]
-        for key in ("model", "temperature", "top_p", "top_k", "max_tokens")
+        for key in ("model", "temperature", "top_p", "top_k", "min_p", "max_tokens")
         if model.get(key) is not None
     }
     prompt = config["project_design"]["prompt"]
@@ -25,6 +25,8 @@ def direct(config, history=(), images=(), headers=None):
     body["messages"] = [*history, {"role": "user", "content": content}]
     if model["send_reasoning_budget"]:
         body["reasoning_budget_tokens"] = model["reasoning_budget_tokens"]
+    if model.get("count_input_tokens"):
+        fit_request(body, model["context_window"], model["base_url"], {})
     try:
         response = requests.post(
             model["base_url"] + "/chat/completions",
@@ -86,6 +88,8 @@ def direct(config, history=(), images=(), headers=None):
 
 def execute(job):
     config = job["config"]
+    if job.get("watch_slot"):
+        config["implementation_model"]["count_input_tokens"] = True
     telemetry.start(
         job.get("telemetry", ""),
         config["implementation_model"]["base_url"] if job.get("watch_slot") else None,

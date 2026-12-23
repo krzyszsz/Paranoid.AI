@@ -17,6 +17,11 @@ from .catalog import (
     HEAD_OWNERS,
     HYBRID,
     HYBRID_TIERS,
+    NANO,
+    cache_type,
+    drafts,
+    generation_limit,
+    min_p,
     Catalog,
     check,
     name,
@@ -161,6 +166,8 @@ def model_settings(data):
         raise ValueError("DFlash requires the Muse Glimmer 1.5 preset.")
     if settings["file"] == GLIMMER and settings.get("mtp"):
         raise ValueError("Muse Glimmer 1.5 uses DFlash instead of native MTP.")
+    if settings["file"] == NANO and settings.get("mtp"):
+        raise ValueError("This Mistral preset does not include an MTP draft model.")
     if type(settings.get("lazy", False)) is not bool:
         raise ValueError("Expected a boolean for on-demand loading")
     integer(settings, "batch", 32, 2048)
@@ -196,12 +203,13 @@ def configure(data, endpoint):
     if "external_api" in data:
         # Local loading and thinking settings must not constrain a remote backend.
         data.update(budget=0, critical=0, top_k=0, mtp=False)
-    context = integer(data, "context", 8192, 262144)
+    context = integer(data, "context", 8192, 1048576)
     for key in ("deadline_minutes", "request_minutes"):
         if data.get(key) is not None:
             integer(data, key, 1, 10000000)
     budget = integer(data, "budget", 0, context - 2049)
-    maximum = min(context - 1024, max(context // 2, budget + 1024))
+    limit = generation_limit(context) if not data.get("external") else min(context // 2, 131072)
+    maximum = min(context - 1024, max(limit, budget + 1024))
     critical = integer(data, "critical", 0, maximum - 1) or min(maximum - 1, 4 * budget)
     if critical < budget:
         raise ValueError(
@@ -241,6 +249,7 @@ def configure(data, endpoint):
                 temperature=temperature,
                 top_k=integer(data, "top_k", 0, 500),
                 top_p=top_p,
+                min_p=min_p(data["file"]),
                 retry_attempts=2,
                 request_timeout_seconds=(data.get("request_minutes") or 0) * 60,
                 reasoning_budget_tokens=budget,
@@ -338,7 +347,8 @@ def placement_args(data, device):
     tier = HYBRID_TIERS.get(data.get("vram"))
     gpu = device != "cpu" and data.get("layers", 999) > 0
     cuda_cache = tier and gpu and device == "nvidia"
-    args = []
+    precision = cache_type(data["file"])
+    args = ["--cache-type-k", precision, "--cache-type-v", precision]
     if data.get("lazy"):
         # CUDA needs resident host experts. llama.cpp still mmaps the lazy
         # embedding table separately, even with --load-mode none.
@@ -355,7 +365,7 @@ def placement_args(data, device):
     args += ["--override-tensor", "per_layer_token_embd=CPU"]
     if not gpu:
         return args
-    args += ["--fit", "off", "--cache-type-k", "f16", "--cache-type-v", "f16"]
+    args += ["--fit", "off"]
     if data.get("images"):
         args.append("--no-mmproj-offload")
     if cuda_cache:
@@ -426,7 +436,7 @@ class Llama:
             "--parallel",
             "1",
             "--min-p",
-            "0",
+            str(min_p(data["file"])),
             "--threads",
             "8",
             "--n-gpu-layers",
@@ -471,13 +481,12 @@ class Llama:
                     "--spec-type",
                     "draft-dflash",
                     "--spec-draft-n-max",
-                    "15",
+                    str(drafts(data)),
                     "--spec-draft-ngl",
                     "0" if device == "cpu" else str(data.get("layers", 999)),
                 ]
             else:
-                drafts = HYBRID_TIERS.get(data.get("vram"), {}).get("drafts", 3)
-                args += ["--spec-type", "draft-mtp", "--spec-draft-n-max", str(drafts)]
+                args += ["--spec-type", "draft-mtp", "--spec-draft-n-max", str(drafts(data))]
             if data["file"] in DRAFT_FILES:
                 head = Path(DRAFT_FILES[data["file"]]).name
                 check(self.root / "models" / head)
