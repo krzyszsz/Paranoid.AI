@@ -37,14 +37,14 @@ Run one command where you want to create the `Paranoid.AI` folder.
 **AMD (Vulkan)** · Allow 35 GB of disk for the default model and 48 GiB of available memory.
 
 ```bash
-docker build -o Paranoid.AI -f docker/install.Dockerfile https://github.com/krzyszsz/Paranoid.AI.git#5b0d97156589e15b3a164c8f7210a505056fe8d0 && cd Paranoid.AI && docker compose up --build
+docker build -o Paranoid.AI -f docker/install.Dockerfile https://github.com/krzyszsz/Paranoid.AI.git#f4283226c85493c39cc6578cf84abd87b1c2cea9 && cd Paranoid.AI && docker compose up --build
 ```
 
 **NVIDIA (CUDA)** · [Enable Docker GPU access](docs/setup.md#hardware) first.
 The default Qwen4 preset targets 12 GiB VRAM plus 32 GiB system RAM and an SSD.
 
 ```bash
-docker build -o Paranoid.AI -f docker/install.Dockerfile https://github.com/krzyszsz/Paranoid.AI.git#5b0d97156589e15b3a164c8f7210a505056fe8d0 && cd Paranoid.AI && docker compose -f compose.yaml -f compose.nvidia.yaml up --build
+docker build -o Paranoid.AI -f docker/install.Dockerfile https://github.com/krzyszsz/Paranoid.AI.git#f4283226c85493c39cc6578cf84abd87b1c2cea9 && cd Paranoid.AI && docker compose -f compose.yaml -f compose.nvidia.yaml up --build
 ```
 
 Already cloned the repo? Run just the `docker compose` part for your GPU.
