@@ -11,7 +11,17 @@ from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
 
-from .catalog import HEAD_OWNERS, MTP_HEADS, Catalog, check, name, shards
+from .catalog import (
+    DRAFT_FILES,
+    GLIMMER,
+    HEAD_OWNERS,
+    HYBRID,
+    HYBRID_TIERS,
+    Catalog,
+    check,
+    name,
+    shards,
+)
 
 MODEL = "paranoid-ai-inference"
 WORKER = "paranoid-ai-task"
@@ -109,6 +119,8 @@ TUNING_FIELDS = frozenset(
         "top_k",
         "top_p",
         "mtp",
+        "dflash",
+        "vram",
         "lazy",
         "layers",
         "memory",
@@ -133,8 +145,22 @@ def model_settings(data):
     settings = {"top_k": 20, "retries": 1}
     settings.update({k: data[k] for k in MODEL_FIELDS if k in data})
     shards(settings["file"])
+    if not isinstance(settings.get("repo", ""), str) or not isinstance(
+        settings.get("folder", ""), str
+    ):
+        raise ValueError("Invalid model source")
     if settings["file"] in HEAD_OWNERS:
-        raise ValueError("Choose the main model, not its MTP head.")
+        raise ValueError("Choose the main model, not its draft model.")
+    if "vram" in settings:
+        vram = integer(settings, "vram", 8, 16)
+        if settings["file"] != HYBRID or vram not in HYBRID_TIERS:
+            raise ValueError("Choose an 8, 12 or 16 GiB Qwen4 hybrid preset.")
+    if type(settings.get("dflash", False)) is not bool:
+        raise ValueError("Expected a boolean for DFlash.")
+    if settings.get("dflash") and settings["file"] != GLIMMER:
+        raise ValueError("DFlash requires the Muse Glimmer 1.5 preset.")
+    if settings["file"] == GLIMMER and settings.get("mtp"):
+        raise ValueError("Muse Glimmer 1.5 uses DFlash instead of native MTP.")
     if type(settings.get("lazy", False)) is not bool:
         raise ValueError("Expected a boolean for on-demand loading")
     integer(settings, "batch", 32, 2048)
@@ -308,6 +334,43 @@ class External:
         job["api_headers"] = self.headers
 
 
+def placement_args(data, device):
+    tier = HYBRID_TIERS.get(data.get("vram"))
+    gpu = device != "cpu" and data.get("layers", 999) > 0
+    cuda_cache = tier and gpu and device == "nvidia"
+    args = []
+    if data.get("lazy"):
+        # CUDA needs resident host experts. llama.cpp still mmaps the lazy
+        # embedding table separately, even with --load-mode none.
+        args += [
+            "--load-mode",
+            "none" if cuda_cache else "mmap",
+            "--lazy-mode",
+            "on",
+            "--ctx-checkpoints",
+            "2",
+        ]
+    if not tier:
+        return args
+    args += ["--override-tensor", "per_layer_token_embd=CPU"]
+    if not gpu:
+        return args
+    args += ["--fit", "off", "--cache-type-k", "f16", "--cache-type-v", "f16"]
+    if data.get("images"):
+        args.append("--no-mmproj-offload")
+    if cuda_cache:
+        args += [
+            "--cpu-moe",
+            "--moe-cache-mib",
+            str(tier["cache_mib"]),
+            "--moe-cache-cpu-share",
+            "0",
+        ]
+    else:
+        args += ["--n-cpu-moe", str(tier["cpu_moe"])]
+    return args
+
+
 class Llama:
     endpoint = f"http://{MODEL}:8080/v1"
 
@@ -392,15 +455,7 @@ class Llama:
             if cancel.is_set():
                 return
             args += ["--mmproj", "/models/" + adapter]
-        if data.get("lazy"):
-            args += [
-                "--load-mode",
-                "mmap",
-                "--lazy-mode",
-                "on",
-                "--ctx-checkpoints",
-                "2",
-            ]
+        args += placement_args(data, device)
         if data["budget"]:
             args += [
                 "--reasoning",
@@ -410,10 +465,21 @@ class Llama:
                 "--reasoning-effort",
                 "high",
             ]
-        if data["mtp"]:
-            args += ["--spec-type", "draft-mtp", "--spec-draft-n-max", "3"]
-            if data["file"] in MTP_HEADS:
-                head = MTP_HEADS[data["file"]].split("/")[-1]
+        if data["mtp"] or data.get("dflash"):
+            if data.get("dflash"):
+                args += [
+                    "--spec-type",
+                    "draft-dflash",
+                    "--spec-draft-n-max",
+                    "15",
+                    "--spec-draft-ngl",
+                    "0" if device == "cpu" else str(data.get("layers", 999)),
+                ]
+            else:
+                drafts = HYBRID_TIERS.get(data.get("vram"), {}).get("drafts", 3)
+                args += ["--spec-type", "draft-mtp", "--spec-draft-n-max", str(drafts)]
+            if data["file"] in DRAFT_FILES:
+                head = Path(DRAFT_FILES[data["file"]]).name
                 check(self.root / "models" / head)
                 args += ["--model-draft", "/models/" + head]
         network = ["--network", NETWORK]
@@ -467,7 +533,7 @@ class Llama:
             details = details.replace(self.local_api_key, "[redacted]")
         raise RuntimeError(
             "Model failed to start. Check GPU access, choose a smaller preset or reduce context. "
-            "Disable MTP for unsupported models.\n"
+            "Try disabling speculative decoding (MTP or DFlash).\n"
             + details[-1200:]
         )
 
@@ -562,12 +628,6 @@ class Runtime:
                 raise ValueError("Select External API to use external_api settings.")
             model_settings(data)
         configure(data, "")
-        if not data.get("external"):
-            for part in shards(data["file"]):
-                if not (self.root / "models" / part).is_file():
-                    raise ValueError(
-                        f"Missing {part}. Install the selected model in Manage models."
-                    )
 
     def run(self, data, log, cancel):
         engine: Engine = (

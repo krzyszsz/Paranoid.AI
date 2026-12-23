@@ -5,18 +5,23 @@ does not require a Python or JavaScript environment on the host.
 
 ## Tests
 
-From a clean Linux checkout with Docker Compose, Node 22 and npm:
+Use a clean Linux checkout with Docker Compose, Node 22 and npm.
 
 ```bash
 npm --prefix frontend ci
 npm --prefix frontend test
 npm --prefix frontend run build
 docker compose build
-docker run --rm --init --user 1000:1000 -e HOME=/tmp --cap-drop ALL --entrypoint env -v "$PWD:/src:ro" --tmpfs /src/data --tmpfs /src/frontend/node_modules -w /src paranoid-ai-worker -u AGENT_IN_CONTAINER python -m pytest -p no:cacheprovider -q tests
+docker run --rm --init --network none --security-opt label=disable \
+  --user 1000:1000 -e HOME=/tmp --cap-drop ALL --entrypoint env \
+  -v "$PWD:/src:ro" --tmpfs /src/runs --tmpfs /src/data \
+  --tmpfs /src/frontend/node_modules -w /src paranoid-ai-worker \
+  -u AGENT_IN_CONTAINER python -m pytest -p no:cacheprovider -q tests
 ```
 
-Use a suitable shared container label on SELinux. Use a checkout without
-credentials or personal files. The controller image builds the same JS bundle
+This command disables SELinux labeling for the test container and masks local
+runs and data. Use a checkout without credentials or personal files.
+The controller image builds the same JS bundle
 and runs the frontend unit tests. The local build makes the bundle available to
 Playwright when running tests directly from the checkout.
 
@@ -37,6 +42,9 @@ Playwright when running tests directly from the checkout.
   `docker compose config --format json` with and without `PARANOID_BIND=0.0.0.0`.
   The app's only published port should have `host_ip` matching the override
   or `127.0.0.1` by default.
+- [Download tests](../tests/test_downloads.py) race first prompts, interrupt a
+  real loopback HTTP response, verify byte ranges and hashes after retries,
+  pause at the final handoff, and check that a restart never replays work.
 - [Workspace integration tests](../tests/test_workspace.py) race simultaneous
   submissions, delay cancellation cleanup and check restart recovery. Real CLI
   subprocesses read both JSON files and stdin. Image tests inspect both outgoing
@@ -99,11 +107,69 @@ was added.
   and the same complete internal plan. It passed the complete notice and
   failed the one missing an instruction, citing the omission. This checks the
   evidence path, not agreement with human grading across the suite.
-- The Vulkan build is pinned to `bbad387`. Startup probes request a short
+- The frozen Vulkan build uses `bbad387`. Startup probes request a short
   integer reply and inspect draft/acceptance telemetry. These are compatibility
   checks, not throughput comparisons.
 
 ## Memory checks
+
+### Interactive presets, 23 December 2026
+
+The 8/12/16 GiB GPU targets share 32.04 GB of
+[Qwen4 UD-IQ4_XS](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main/UD-IQ4_XS)
+at revision `3260a77`. Each Docker trial used llama.cpp `79513e8`, 32,768
+context, F16 KV, a 512 MiB prompt cache, microbatch 256 and a 28 GiB
+server limit with swap disabled. We used seed 7, temperature 1, top-k 20,
+top-p 0.95 and a shorter 384-token thinking budget within 900 output tokens.
+The app normally requests 2,048 thinking tokens. Both clients now send the
+engine's `reasoning_budget_tokens` field. The old field left three writing
+checks without a final answer at the 900-token limit.
+
+The unscored dispatch check converted 18 orders to CSV, then requested a
+different 18 from the same log. The prompts had 1,339 tokens each with
+1,079 reused on the second request. Rates are server tokens/s, including
+reasoning. Prefill counts newly processed tokens. The writing check used
+a separate volunteer email. These are single runs with 500–594 output
+tokens per response. Short requests can be slower. On a fresh server,
+arithmetic decoded at 12–18 tokens/s on Vulkan and 32–43 on CUDA, rising to
+36–51 and 40–91 respectively with the same prompt repeated.
+
+| GPU and target (GiB) | MTP drafts | GPU peak GiB | Server peak GiB | CSV prefill first / follow-up | CSV decode first / follow-up | Writing decode |
+|---|---:|---:|---:|---:|---:|---:|
+| Radeon 8060S · 8 | 1 | 5.67 | 20.03 | 153 / 182 | 34.5 / 35.6 | 33.2 |
+| Radeon 8060S · 12 | 1 | 8.94 | 0.90 | 201 / 198 | 35.3 / 30.3 | 32.6 |
+| Radeon 8060S · 16 | 2 | 12.21 | 0.88 | 245 / 274 | 49.0 / 54.0 | 41.5 |
+| RTX 4060 Ti · 8 | 1 | 6.48 | 18.48 | 286 / 242 | 45.8 / 48.1 | 46.3 |
+| RTX 4060 Ti · 12 | 1 | 8.48 | 18.48 | 318 / 279 | 62.3 / 66.3 | 57.6 |
+| RTX 4060 Ti · 16 | 2 | 11.98 | 18.50 | 347 / 385 | 88.0 / 94.1 | 69.0 |
+
+Both backends lazily mapped the 10,986 MiB `per_layer_token_embd` table on
+CPU with prefetch. Vulkan placed the first 36/28/20 layers' experts on the
+host. The Radeon GPU column measures the increase in GTT plus VRAM on a
+96 GB unified-memory machine. These counters overlap the server cgroup.
+Only the Radeon 8 run started with cold model files. Warm cgroup peaks omit
+most previously cached pages. CUDA kept all experts on the host with
+3,070/5,118/8,702 MiB of GPU cache on a 16 GiB card. Its lazy shard was on
+NVMe and the main file on ZFS. A 32 GiB host and physical 8/12 GiB cards
+remain sizing targets. Allow headroom for the OS, workers and longer inputs.
+
+With MTP off, CSV decode ranged from 19–20, 23–27 and 26–31 tokens/s on
+Vulkan and about 46, 57 and 62 on CUDA. Increasing the 8 GiB CUDA cache
+from 1,792 to 3,072 MiB improved CSV decode from about 33 to 46–48 with
+MTP on. The larger cache gave similar writing speeds with MTP on or off.
+All 24 arithmetic and CSV checks per backend across both MTP settings
+matched exactly after trimming outer whitespace. In separate app checks
+the CLI added Markdown to the correct number. Some emails included extra
+commentary or an unsupported claim that an entrance was easiest to use.
+
+In the real app, the first Gemma 4 E4B prompt resumed after a download
+pause at 8 MiB. The final Direct checks answered correctly with GPU increases
+of 4.73 GiB for E4B (198/267 MTP drafts accepted) and 17.93 GiB for Glimmer
+(146/525 accepted, engine confirmed `draft-dflash2`). E4B's offline Harness
+produced the exact 27-byte text file, including the newline. One run hit
+a six-minute deadline. The final run took nearly 12 minutes and 76 calls.
+
+### Earlier measurements
 
 These are sizing checks on a 96 GB unified-memory Radeon 8060S, not a test
 of a physically smaller machine. Start unloaded and run one Vulkan server at
@@ -116,8 +182,8 @@ Allow additional headroom for the OS and workers.
 
 | Preset | Model | GPU allocation delta (GiB) | Server peak (GiB) | Available memory drop (GiB) |
 |---|---|---:|---:|---:|
-| 8 | Qwen2.5 Coder 3B | 2.66 | 0.11 | 2.20 |
-| 12 | Qwen3.5 9B | 7.04 | 0.59 | 6.26 |
+| Retired 8 | Qwen2.5 Coder 3B | 2.66 | 0.11 | 2.20 |
+| Retired 12 | Qwen3.5 9B | 7.04 | 0.59 | 6.26 |
 | 24 | Swift QUASAR Q3 on demand, cold | 19.14 | 18.96 | 19.57 |
 | 24 | Swift QUASAR Q3 on demand, warm | 19.19 | 0.91 | 19.25 |
 | Gemma | Gemma 4 31B QAT + MTP | 24.90 | 13.24 | 26.42 |
@@ -192,7 +258,7 @@ host handoff and UI are tested separately and are not measured by this series.
    during measurement.
 2. Install the exact weights in [model profiles](../feedback_agent/model_profiles.py)
    on the Linux Vulkan measurement host. [The download helper](../scripts/download_matrix.sh)
-   covers Gemma 26B, Huihui and Original QUASAR. Use
+   covers Gemma 26B, Huihui, Original QUASAR, Glimmer and Gemma E4B. Use
    [the Qwen4 helper](../scripts/download_qwen4.sh) for Swift QUASAR, Heretic
    v3 and Original UD. Gemma 31B with its MTP head and Qwen3.8 27B are separate
    prerequisites. These helpers use [anonymous access or the saved read token](setup.md#when-a-download-needs-a-token)
@@ -205,10 +271,21 @@ host handoff and UI are tested separately and are not measured by this series.
    the raw results and any disputed verdicts before publishing a comparison.
    Never use the final grades to steer the solver during the series.
 
-Seven solvers each get the same [40 tasks](../benchmarks/suites.json) in both
-modes, for 560 submissions. Swift and Original QUASAR and both Gemmas use QAT
+For the existing seven-model freeze only, run
+`bash scripts/publication.sh --check-extension /path/to/frozen-checkout` from
+the updated checkout. This checks the original images, files and profiles
+without starting a server. Use `--extend` instead to resume. It creates a
+separate launcher and fingerprint alongside the original freeze and reuses
+the original workspaces, solver and judge. Install the additions first with
+`bash scripts/download_matrix.sh --extra-only`.
+
+Nine solvers each get the same [40 tasks](../benchmarks/suites.json) in both
+modes, for 720 submissions. Swift and Original QUASAR and all three Gemmas use QAT
 releases. Qwen3.8 high-thinking, Huihui and Heretic v3 use UD-Q4_K_XL, not
-verified QAT. All seven request MTP. Each approach is limited to one plan
+verified QAT. These eight request MTP. [Muse Glimmer 1.5](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF)
+uses Meta's INT4 QAD with DFlash2, not MTP. [Gemma 4 E4B](https://huggingface.co/unsloth/gemma-4-E4B-it-qat-GGUF)
+uses a 65,536-token context and 4,096 thinking tokens for this comparison;
+the interactive simple-task preset uses 16,384 and 1,024. Each approach is limited to one plan
 cycle with review and repair inside that cycle. Harness attempts use a
 disposable Git workspace and the corpus's validation environment.
 

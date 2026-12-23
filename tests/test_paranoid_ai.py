@@ -12,7 +12,7 @@ from web_support import Fake
 
 from paranoid_ai import __main__ as cli
 from paranoid_ai import hub_token
-from paranoid_ai.catalog import GEMMA, MTP_HEADS, PRESETS, model_files, name, shards
+from paranoid_ai.catalog import DRAFT_FILES, GEMMA, PRESETS, model_files, name, shards
 from paranoid_ai.runtime import configure
 from paranoid_ai.server import Controller
 
@@ -31,7 +31,7 @@ def test_shards():
 
 @pytest.mark.parametrize(
     "install,selected",
-    [("auto", "48"), ("none", None), *((key, key) for key in PRESETS)],
+    [("auto", None), ("none", None), *((key, key) for key in PRESETS)],
 )
 def test_first_launch_and_restart(tmp_path, install, selected):
     app = Controller(tmp_path, Fake())
@@ -156,7 +156,7 @@ def test_unfinished_download_restore_and_removal(tmp_path):
     app = Controller(tmp_path, Fake())
     partial = app.catalog.models / "test.partial"
 
-    def interrupted(data, log, cancel):
+    def interrupted(data, log, cancel, *, transfer):
         partial.write_bytes(b"GGUF")
         cancel.set()
 
@@ -335,7 +335,7 @@ def test_gemma_bundle_does_not_publish_head_as_a_model(service, monkeypatch):
     from hashlib import sha256
 
     app, _ = service
-    weights = {GEMMA: b"GGUF" + bytes(32), MTP_HEADS[GEMMA]: b"GGUF" + bytes(36)}
+    weights = {GEMMA: b"GGUF" + bytes(32), DRAFT_FILES[GEMMA]: b"GGUF" + bytes(36)}
     metadata = Mock(ok=True)
     metadata.json.return_value = {
         "sha": "hash",
@@ -352,7 +352,7 @@ def test_gemma_bundle_does_not_publish_head_as_a_model(service, monkeypatch):
         if "/api/models/" in url:
             return metadata
         file = url.split("resolve/hash/")[1]
-        if file == MTP_HEADS[GEMMA]:
+        if file == DRAFT_FILES[GEMMA]:
             assert (
                 GEMMA not in app.info()["models"] and GEMMA in app.info()["unfinished"]
             )
@@ -428,6 +428,7 @@ def test_model_install_verifies_before_publishing(tmp_path, monkeypatch, verifie
     response = MagicMock()
     response.__enter__.return_value = response
     response.status_code = 200
+    response.headers = {}
 
     def fetch(url, **kw):
         assert kw["headers"]["Authorization"] == "Bearer hf_user"

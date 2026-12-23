@@ -8,7 +8,7 @@ from feedback_agent import model_server_guard
 from feedback_agent.config import DEFAULT_CONFIG
 from feedback_agent.model_profiles import MODEL_PROFILES
 from paranoid_ai import host
-from paranoid_ai.catalog import PRESETS
+from paranoid_ai.catalog import DRAFT_FILES, PRESETS
 from paranoid_ai.runtime import Llama
 from scripts import judge_matrix
 from scripts import run_benchmarks as bench
@@ -195,6 +195,23 @@ def test_container_limits_and_no_browser_publication(monkeypatch, tmp_path, key)
     assert f"--memory-swap={min(46, preset.get('memory', 48))}g" in args
     assert "--publish" not in args
     assert ("draft-mtp" in args) == preset["mtp"]
+
+
+@pytest.mark.parametrize(
+    "key,name,spec",
+    [
+        ("ultra-small-simple", "gemma4-e4b-qat-mtp", "draft-mtp"),
+        ("Glimmer", "muse-glimmer-1.5-30b-qad", "draft-dflash"),
+    ],
+)
+def test_additional_solvers_match_app_weights_and_speculation(key, name, spec):
+    preset, solver = PRESETS[key], MODEL_PROFILES[name]
+    assert solver.repo_id == preset["repo"] and solver.model_file == preset["file"]
+    assert solver.draft_file == DRAFT_FILES[preset["file"]]
+    assert solver.spec_type == spec and solver.spec_draft_n_max > 0
+    assert solver.temperature == preset["temperature"]
+    assert solver.top_k == preset["top_k"] and solver.top_p == preset["top_p"]
+    assert solver.name != JUDGE
 
 
 def test_judge_requires_both_modes_and_solver_identity(tmp_path):

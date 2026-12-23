@@ -8,6 +8,21 @@ import {
   restoreWorkspace,
   rememberWorkspace,
 } from "./session.js";
+test("shared weights preserve the chosen VRAM tier and never leak placement into custom models", () => {
+  const presets = {
+    8: { file: "shared", vram: 8 },
+    16: { file: "shared", vram: 16 },
+  };
+  assert.equal(chooseModel(presets, presets[16], "shared")[0], "16");
+  const [, custom] = chooseModel(
+    presets,
+    { ...presets[16], dflash: true },
+    "custom",
+  );
+  assert.equal(custom.vram, undefined);
+  assert.equal(custom.dflash, undefined);
+  assert.equal(custom.mtp, false);
+});
 test("paging uses server byte counts and exports verbatim", async () => {
   const s = new Session("one");
   const calls = [];

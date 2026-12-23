@@ -12,7 +12,7 @@ import requests
 from playwright.sync_api import expect, sync_playwright
 from web_support import Fake
 
-from paranoid_ai.catalog import PRESETS
+from paranoid_ai.catalog import PRESETS, shards
 from paranoid_ai.server import Controller
 
 
@@ -298,7 +298,7 @@ def test_all_model_controls_have_accessible_help(service, page, monkeypatch):
         deadline_minutes="no deadline",
         request_minutes="no timeout",
         preset="billions",
-        file="defaults",
+        file="first prompt",
         mtp="Multi-token",
         access="temporary",
         internet="model downloads",
@@ -323,7 +323,7 @@ def test_all_model_controls_have_accessible_help(service, page, monkeypatch):
     for field, hint in hints.items():
         check_help(f"label[for='{field}'] + .help button", hint)
     expect(page.locator("#preset option[value='12']")).to_have_text(
-        "12 GiB RAM · Qwen3.5 9B"
+        "12 GiB VRAM · Qwen4 35B"
     )
     expect(page.locator("#webAccess")).to_contain_text("localhost only")
     check_help("#webAccess button", "PARANOID_BIND=0.0.0.0")
@@ -360,6 +360,7 @@ def test_interrupted_public_model_resumes_from_correct_byte_after_reload(
 
     def response(status, chunk=b""):
         r = MagicMock(status_code=status, ok=status < 400)
+        r.headers = {"Content-Range": "bytes 37-103/104"}
         r.__enter__.return_value = r
         r.iter_content.return_value = [chunk]
         return r
@@ -446,6 +447,8 @@ def test_stop_download_run_chat_resume_and_restart(
 
     def response(chunks):
         r = MagicMock(status_code=206, ok=True)
+        offset = 53 if isinstance(chunks, list) else 0
+        r.headers = {"Content-Range": f"bytes {offset}-131/132"}
         r.__enter__.return_value = r
         r.iter_content.return_value = chunks
         return r
@@ -495,6 +498,97 @@ def test_stop_download_run_chat_resume_and_restart(
         fresh.close()
 
 
+@pytest.mark.parametrize("stop", [False, True])
+def test_first_prompt_download_owned_across_tabs_and_disconnection(
+    service, page, monkeypatch, stop
+):
+    from test_downloads import Hub
+
+    app, url = service
+    for model in app.catalog.models.glob("*.gguf"):
+        model.unlink()
+    app.runtime.run = Mock(return_value="done")
+    release = threading.Event()
+
+    def stream(response, count):
+        def chunks(size):
+            yield response.content[:37]
+            assert release.wait(20)
+            yield response.content[37:]
+
+        if count == 1:
+            response.iter_content = chunks
+
+    hub = Hub("12", stream)
+    download = Mock(side_effect=hub)
+    monkeypatch.setattr(requests, "get", download)
+    app.setup("auto")
+    page.reload()
+    page.select_option("#preset", "ultra-small-simple")
+    expect(page.locator("#modelCard")).to_contain_text("simple tasks only")
+    page.select_option("#preset", "12")
+    page.click("#manage")
+    expect(page.locator("#remote")).to_have_value(
+        PRESETS["12"]["folder"] + PRESETS["12"]["file"]
+    )
+    page.keyboard.press("Escape")
+    other = page.context.new_page()
+    try:
+        other.goto(url + "/#" + app.key)
+        expect(other.locator("#preset")).to_have_value("12")
+        download.assert_not_called()
+        page.fill("#prompt", "First request")
+        page.click("#send")
+        expect(other.get_by_role("progressbar")).to_have_attribute(
+            "aria-valuenow", "37"
+        )
+        expect(other.locator("#output")).to_contain_text("First request")
+        expect(page.locator("#transfer")).to_contain_text("Task queued")
+        for w, h in [(320, 568), (740, 360), (1280, 800)]:
+            other.set_viewport_size({"width": w, "height": h})
+            for locator in ("#pauseDownload", "#stop", "#transfer"):
+                box = other.locator(locator).bounding_box()
+                assert box["x"] >= 0 and box["x"] + box["width"] <= w
+                assert box["y"] >= 0 and box["y"] + box["height"] <= h
+        other.get_by_role("button", name="Pause download").click()
+        expect(page.locator("#status")).to_have_text("Paused")
+        release.set()
+        other.close()
+        page.reload()
+        expect(page.locator("#status")).to_have_text("Paused")
+        expect(page.locator("#send")).to_have_count(0)
+        expect(page.get_by_role("progressbar")).to_have_attribute("aria-valuenow", "37")
+        assert len(hub.calls) == 1
+        app.runtime.run.assert_not_called()
+        if stop:
+            page.click("#stop")
+            expect(page.locator("#status")).to_have_text("Stopped")
+            app.runtime.run.assert_not_called()
+            page.fill("#prompt", "Different request")
+            page.click("#send")
+        else:
+            page.get_by_role("button", name="Resume download").click()
+        expect(page.locator("#status")).to_have_text("Finished")
+        app.runtime.run.assert_called_once()
+        request = app.runtime.run.call_args.args[0]
+        assert request["prompt"] == ("Different request" if stop else "First request")
+        assert [offset for _, offset in hub.calls] == [0, 37, 0]
+        assert not app.pending_download.exists()
+        expect(page.locator("#transfer")).not_to_be_visible()
+        page.select_option("#preset", "16")
+        page.fill("#prompt", "Same files")
+        with page.expect_response("**/run"):
+            page.click("#send")
+        expect(page.locator("#output")).to_contain_text("Same files")
+        assert [offset for _, offset in hub.calls] == [0, 37, 0]
+        assert app.runtime.run.call_count == 2
+    finally:
+        release.set()
+        app.stop()
+        if not other.is_closed():
+            other.close()
+
+
 def test_first_install_with_revoked_token_can_return_to_anonymous_download(
     service, page, monkeypatch, verified_hub
 ):
@@ -510,12 +604,18 @@ def test_first_install_with_revoked_token_can_return_to_anonymous_download(
     metadata = Mock(ok=True)
     metadata.json.return_value = {
         "sha": "revision",
-        "siblings": [{"rfilename": file, "lfs": {"sha256": sha256(gguf).hexdigest()}}],
+        "siblings": [
+            {
+                "rfilename": PRESETS["12"]["folder"] + part,
+                "lfs": {"sha256": sha256(gguf).hexdigest()},
+            }
+            for part in shards(file)
+        ],
     }
-    content = MagicMock(status_code=200, ok=True)
+    content = MagicMock(status_code=200, ok=True, headers={})
     content.__enter__.return_value = content
     content.iter_content.return_value = [gguf]
-    get = Mock(side_effect=[metadata, content])
+    get = Mock(side_effect=[metadata, content, content])
     monkeypatch.setattr(requests, "get", get)
     page.select_option("#preset", "12")
     page.click("#manage")
@@ -529,7 +629,7 @@ def test_first_install_with_revoked_token_can_return_to_anonymous_download(
     expect(page.locator("#notice")).to_contain_text("Token removed")
     page.click("#download")
     expect(page.locator("#status")).to_have_text("Finished")
-    assert verified_hub.call_count == 1 and get.call_count == 2
+    assert verified_hub.call_count == 1 and get.call_count == 3
     assert all(
         "Authorization" not in call.kwargs["headers"] for call in get.call_args_list
     )
@@ -621,13 +721,19 @@ def test_anonymous_rejection_prompts_once_and_reuses_token(
     metadata.json.return_value = {
         "sha": "revision",
         "siblings": [
-            {"rfilename": file, "lfs": {"sha256": sha256(payload).hexdigest()}}
+            {
+                "rfilename": PRESETS["8"]["folder"] + part,
+                "lfs": {"sha256": sha256(payload).hexdigest()},
+            }
+            for part in shards(file)
         ],
     }
-    content = MagicMock(status_code=200, ok=True)
+    content = MagicMock(status_code=200, ok=True, headers={})
     content.__enter__.return_value = content
     content.iter_content.return_value = [payload]
-    get = Mock(side_effect=[Mock(ok=False, status_code=401)] + [metadata, content] * 3)
+    get = Mock(
+        side_effect=[Mock(ok=False, status_code=401)] + [metadata, content, content] * 3
+    )
     monkeypatch.setattr(requests, "get", get)
     app.setup("8")
     page.set_viewport_size({"width": 390, "height": 844})
@@ -636,7 +742,7 @@ def test_anonymous_rejection_prompts_once_and_reuses_token(
     expect(page.locator("#retryReason")).to_contain_text(
         "Paste a Hugging Face read token"
     )
-    expect(page.locator("#remote")).to_have_value(file)
+    expect(page.locator("#remote")).to_have_value(PRESETS["8"]["folder"] + file)
     assert not app.active and len(app.info()["history"]) == 1
     assert get.call_args_list[0].kwargs["headers"] == {}
     page.fill("#token", "wrong")
@@ -670,7 +776,7 @@ def test_anonymous_rejection_prompts_once_and_reuses_token(
     page.click("#remove")
     expect(page.locator("#notice")).to_have_text("Removed")
     download_and_check_selection()
-    assert get.call_count == 5
+    assert get.call_count == 7
     assert verified_hub.call_count == 2
     for call in get.call_args_list[1:]:
         assert call.kwargs["headers"]["Authorization"] == "Bearer hf_privateTestValue"
@@ -687,11 +793,11 @@ def test_anonymous_rejection_prompts_once_and_reuses_token(
     page.click("#remove")
     expect(page.locator("#notice")).to_have_text("Removed")
     download_and_check_selection()
-    assert get.call_count == 7
+    assert get.call_count == 10
     assert verified_hub.call_count == 2
     assert all(
         "Authorization" not in call.kwargs["headers"]
-        for call in get.call_args_list[-2:]
+        for call in get.call_args_list[-3:]
     )
 
 
@@ -701,7 +807,7 @@ def test_model_library_and_image_permissions(service, page, monkeypatch):
     partial = app.catalog.models / "example.partial"
     partial.write_bytes(b"GGUF")
 
-    def download(data, log, cancel):
+    def download(data, log, cancel, *, transfer):
         assert data["file"] == "custom.gguf"
         (app.catalog.models / "custom.gguf").write_bytes(b"GGUF" + bytes(32))
 
@@ -794,6 +900,24 @@ def test_engine_selection_layer_offload_and_isolated_preset(page, service):
     page.click("aside summary")
     expect(page.locator("#engine option[value=local]")).to_contain_text("Vulkan")
     expect(page.locator("#engine option[value=external]")).to_be_disabled()
+    page.select_option("#preset", "Glimmer")
+    expect(page.locator("#dflash")).to_be_checked()
+    expect(page.locator("#mtp")).to_have_count(0)
+    expect(page.locator("#modelLabel")).to_contain_text("DFlash2")
+    page.uncheck("#dflash")
+    expect(page.locator("#modelLabel")).not_to_contain_text("DFlash2")
+    for key in ("8", "12", "16"):
+        page.select_option("#preset", key)
+        expect(page.locator("#dflash")).to_have_count(0)
+        expect(page.locator("#lazy")).to_be_checked()
+        expect(page.locator("#modelCard")).to_contain_text("32 GiB system RAM")
+        expect(page.locator("#file")).to_have_value(PRESETS["12"]["file"])
+        expect(page.locator("#mtp")).to_be_checked()
+    page.select_option("#preset", "ultra-small-simple")
+    expect(page.locator("#memory")).to_have_value("8")
+    expect(page.locator("#modelCard")).to_contain_text("simple tasks only")
+    expect(page.locator("#mtp")).to_be_checked()
+    assert not app.active and not app.info()["history"]
     page.select_option("#preset", "24")
     expect(page.locator("#lazy")).to_be_checked()
     expect(page.locator("#memory")).to_have_value("24")
@@ -1214,8 +1338,17 @@ def test_small_screen_advanced_deadlines_and_model_card(service, page):
     )
 
 
-def test_paste_reaches_controller_with_only_referenced_image(service, page):
+def test_paste_reaches_controller_with_only_referenced_image(
+    service, page, monkeypatch
+):
+    from test_downloads import Hub
+    from paranoid_ai.catalog import projector
+
     app, _ = service
+    hub = Hub("48")
+    _, remote, alias = projector(PRESETS["48"]["file"])
+    hub.files[remote] = b"GGUF" + bytes(44)
+    monkeypatch.setattr(requests, "get", hub)
     page.evaluate("""async () => {
         const canvas=document.createElement('canvas');
         canvas.width=canvas.height=2;
@@ -1233,6 +1366,9 @@ def test_paste_reaches_controller_with_only_referenced_image(service, page):
     expect(page.locator("#output")).to_contain_text(file)
     expect(page.locator("#output .turn").first).not_to_contain_text("Activity")
     expect(page.locator("#output")).to_contain_text("Activity")
+    expect(page.locator("#status")).to_have_text("Finished")
+    assert (app.catalog.models / alias).read_bytes() == hub.files[remote]
+    assert hub.calls == [(remote, 0)]
     assert app.runtime.data["images"][0]["image_url"]["url"].startswith(
         "data:image/png;base64,"
     )

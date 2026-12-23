@@ -76,6 +76,7 @@ class RunStats:
             mode=settings.get("mode"),
             context=settings.get("context"),
             mtp=bool(settings.get("mtp")) and not settings.get("external"),
+            dflash=bool(settings.get("dflash")) and not settings.get("external"),
             lazy=bool(settings.get("lazy")) and not settings.get("external"),
             calls=0,
             deadline_minutes=settings.get("deadline_minutes"),

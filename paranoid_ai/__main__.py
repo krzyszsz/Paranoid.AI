@@ -77,7 +77,8 @@ def main():
         help="Folder under data/projects (default: sandbox)",
     )
     parser.add_argument(
-        "--preset", help="Installed model preset, built-in or saved in the browser"
+        "--preset",
+        help="Built-in or saved preset. Missing built-in models download on first use.",
     )
     parser.add_argument(
         "--harness",
@@ -134,11 +135,22 @@ def main():
             parser.error("Unknown settings: " + ", ".join(sorted(unknown)))
     state = call("info")
     profiles = state["presets"] | state["custom"]
+    implicit = not args.preset and "preset" not in settings
     selected = settings.pop("preset", state["default"])
     chosen = args.preset or selected
     if not isinstance(chosen, str) or chosen not in profiles:
         parser.error("Choose a preset: " + ", ".join(profiles))
     preset = profiles[chosen]
+    if implicit and state.get("initial_file") and not args.download:
+        preset = dict(
+            preset,
+            file=state["initial_file"],
+            repo="",
+            folder="",
+            mtp=False,
+            lazy=False,
+            budget=0,
+        )
     options = dict(top_k=20, retries=1)
     options.update(preset)
     options.update(settings)
@@ -173,9 +185,27 @@ def main():
         )["id"]
     else:
         ident = call("run", options)["id"]
+
+    def poll():
+        previous = None
+        while True:
+            state = call("info")
+            if state["active"] == ident and (transfer := state.get("transfer")):
+                phase = "Paused" if transfer["paused"] else transfer["phase"]
+                progress = f"{phase} {transfer['part']}/{transfer['parts']}"
+                if total := transfer["total"]:
+                    progress += f" · {100 * transfer['received'] // total}%"
+                if progress != previous:
+                    print(progress, file=sys.stderr, flush=True)
+                    previous = progress
+            yield state
+            if state["active"] == ident:
+                time.sleep(0.5)
+
     if args.settings or args.answer_only:
-        while call("info")["active"] == ident:
-            time.sleep(0.5)
+        for state in poll():
+            if state["active"] != ident:
+                break
         result = call(f"result?id={ident}")
         if result["status"] != "Finished" or not result["answer"]:
             raise SystemExit(
@@ -185,14 +215,12 @@ def main():
         print(result["answer"])
         return 0
     offset = 0
-    while True:
-        state = call("info")
+    for state in poll():
         event = call(f"events?id={ident}&offset={offset}")
         print(event["text"], end="", flush=True)
         offset += event["size"]
         if state["active"] != ident and not event["more"]:
             return int(event.get("status", state["status"]) != "Finished")
-        time.sleep(0.5)
 
 
 if __name__ == "__main__":

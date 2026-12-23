@@ -12,7 +12,7 @@ services:
     environment:
       PARANOID_DEVICE: ${PARANOID_DEVICE:-amd}
       PARANOID_PRESET: ${PARANOID_PRESET:-}
-      PARANOID_INSTALL: ${PARANOID_INSTALL:-auto}
+      PARANOID_INSTALL: ${PARANOID_INSTALL:-none}
       PARANOID_PORT: ${PARANOID_PORT:-8090}
       PARANOID_BIND: ${PARANOID_BIND:-127.0.0.1}
       PARANOID_ENDPOINT: ${PARANOID_ENDPOINT:-}
@@ -30,5 +30,5 @@ services:
       context: .
       dockerfile: docker/llama-cpp-vulkan.Dockerfile
       args:
-        LLAMA_CPP_REF: bbad387cf9a58ed19722e3a14ea7bdf35331f067
+        LLAMA_CPP_REF: 79513e8fbb9d1d668b5d5f085789576aa077b061
     scale: 0

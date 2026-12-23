@@ -17,6 +17,7 @@ from .handoff import prepare
 from .hub_token import HubAccessError
 from .runtime import CleanupError, Runtime, model_settings, MODEL_FIELDS
 from .stats import RunStats
+from .transfers import Transfer
 from .sync import Workspace
 from .conversations import Conversations
 from . import attachments
@@ -56,6 +57,7 @@ class Controller:
         self.key = secrets.token_urlsafe(32)
         self.lock = threading.Lock()
         self.cancel = threading.Event()
+        self.transfer = None
         self.active = ""
         self.status = "Ready"
         self.error = ""
@@ -100,8 +102,9 @@ class Controller:
                 id=ident,
                 repo=repo,
                 file=file,
+                vision=pending.get("vision") is True,
                 access=False,
-                message="Previous download did not finish. Review the model and retry to resume.",
+                message="Previous download did not finish. Retry to resume. Any interrupted task must be sent again.",
             )
         except (ValueError, TypeError, KeyError, OSError):
             return None
@@ -111,7 +114,10 @@ class Controller:
         self.initial_file = None
         if install in PRESETS:
             self.default = install
-        elif not os.getenv("PARANOID_PRESET"):
+        elif (
+            not os.getenv("PARANOID_PRESET")
+            and PRESETS[self.default]["file"] not in installed
+        ):
             self.default = next(
                 (k for k, p in PRESETS.items() if p["file"] in installed), "48"
             )
@@ -119,10 +125,7 @@ class Controller:
             # model is a local GGUF with no built-in profile.
             if len(installed) == 1 and PRESETS[self.default]["file"] not in installed:
                 self.initial_file = installed[0]
-        if install == "none" or (
-            install == "auto"
-            and (installed or self.runtime.external or self.download_issue)
-        ):
+        if install not in PRESETS:
             return
         preset = PRESETS[self.default]
         if preset["file"] not in installed:
@@ -157,6 +160,7 @@ class Controller:
         with self.lock:
             active, latest, status = self.active, self.latest, self.status
             error, issue, stats = self.error, self.download_issue, self.stats
+            transfer = self.transfer.snapshot() if self.transfer else None
             container = self.runtime.local.container if stats else None
         warning = ""
         try:
@@ -183,6 +187,7 @@ class Controller:
             token_present=self.catalog.token.path.exists()
             or self.catalog.token.path.is_symlink(),
             download_issue=issue,
+            transfer=transfer,
             network_access=os.getenv("PARANOID_BIND") == "0.0.0.0",
             unfinished=self.catalog.unfinished(installed),
             presets=PRESETS,
@@ -211,16 +216,24 @@ class Controller:
                 raise ValueError(
                     "Restart the controller to recover the interrupted task first."
                 )
+            download = (
+                data
+                if kind == "download"
+                else self.catalog.required_download(data, self.saved)
+            )
             ident = time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3)
             (self.history / (ident + ".log")).touch(exist_ok=False)
             self.active = ident
             self.reason = ""
             self.interrupting = None
             self.cleanup_error = ""
-            if kind == "download":
+            if download:
                 self.download_issue = None
+                self.transfer = Transfer(
+                    Path(download["file"]).name, queued=kind == "run"
+                )
             self.error = ""
-            self.status = "Running" if kind == "run" else "Downloading"
+            self.status = "Downloading" if download else "Running"
             self.cancel.clear()
             try:
                 if kind == "run":
@@ -230,10 +243,11 @@ class Controller:
                     pending.write_text(ident)
                     pending.replace(self.pending_task)
                 threading.Thread(
-                    target=self.execute, args=(kind, data, ident), daemon=True
+                    target=self.execute, args=(kind, data, ident, download), daemon=True
                 ).start()
             except (RuntimeError, OSError):
                 self.active, self.status = "", "Error"
+                self.transfer = None
                 if kind == "run":
                     self.pending_task.unlink(missing_ok=True)
                 raise
@@ -288,7 +302,33 @@ class Controller:
         )
         self.error = self.cleanup_error
 
-    def execute(self, kind, data, ident):
+    def install(self, ident, download, log):
+        pending = self.pending_download.with_suffix(".tmp")
+        pending.unlink(missing_ok=True)
+        with pending.open("x") as stream:
+            record = dict(id=ident, repo=download["repo"], file=download["file"])
+            if download.get("vision"):
+                record["vision"] = True
+            json.dump(record, stream)
+        pending.replace(self.pending_download)
+        self.catalog.download(download, log, self.cancel, transfer=self.transfer)
+        # A pause arriving on the last byte must not let a queued prompt slip
+        # through. Transition under the same lock as pause, stop and start.
+        while self.transfer.ready(self.cancel):
+            with self.lock:
+                if self.transfer.paused or self.cancel.is_set():
+                    continue
+                self.pending_download.unlink(missing_ok=True)
+                if self.transfer.snapshot()["queued"]:
+                    self.status = "Running"
+                self.transfer = None
+                return True
+        return False
+
+    def execute(self, kind, data, ident, download=None):
+        if kind == "download" and download is None:
+            download = data
+            self.transfer = Transfer(data["file"])
         status, error = "Error", ""
         answer = ""
         timer = None
@@ -300,6 +340,17 @@ class Controller:
                     print(message, file=f)
 
                 try:
+                    if kind == "run":
+                        for turn in data.get("history", []):
+                            log("===== Earlier " + turn["role"] + " =====")
+                            log(turn["content"])
+                        log("===== You =====")
+                        log(data["prompt"])
+                        log("===== Activity =====")
+                    if download:
+                        if not self.install(ident, download, log):
+                            return
+                        download = None
                     if kind == "run":
                         if minutes := data.get("deadline_minutes"):
                             timer = threading.Timer(
@@ -313,28 +364,8 @@ class Controller:
                             timer.start()
                         self.stats = RunStats(data, os.getenv("PARANOID_DEVICE", "amd"))
                         self.runtime.telemetry = self.stats.record
-                        for turn in data.get("history", []):
-                            log("===== Earlier " + turn["role"] + " =====")
-                            log(turn["content"])
-                        log("===== You =====")
-                        log(data["prompt"])
-                        log("===== Activity =====")
                         if not self.cancel.is_set():
                             answer = self.runtime.run(data, log, self.cancel)
-                    else:
-                        # Reopen the same download after a reboot, without persisting
-                        # form credentials or automatically repeating a network request.
-                        pending = self.pending_download.with_suffix(".tmp")
-                        pending.unlink(missing_ok=True)
-                        with pending.open("x") as stream:
-                            json.dump(
-                                dict(id=ident, repo=data["repo"], file=data["file"]),
-                                stream,
-                            )
-                        pending.replace(self.pending_download)
-                        self.catalog.download(data, log, self.cancel)
-                        if not self.cancel.is_set():
-                            self.pending_download.unlink(missing_ok=True)
                     status = "Finished"
                 except Exception as exc:
                     if isinstance(exc, HubAccessError):
@@ -344,7 +375,7 @@ class Controller:
                         self.record_cleanup_error(exc)
                     elif isinstance(exc, OSError) and exc.errno:
                         error = storage_error(exc)
-                    elif kind == "download" and not isinstance(exc, ValueError):
+                    elif download and not isinstance(exc, ValueError):
                         error = "Download interrupted. Check your connection and retry in Manage models to resume."
                     else:
                         error = (
@@ -389,18 +420,24 @@ class Controller:
                     try:
                         self.conversations.save(ident, data, status, error, answer)
                     except OSError as exc:
-                        status, error = "Error", self.cleanup_error or storage_error(exc)
+                        status, error = (
+                            "Error",
+                            self.cleanup_error or storage_error(exc),
+                        )
                     if not self.cleanup_error:
                         try:
                             self.pending_task.unlink(missing_ok=True)
                         except OSError as exc:
                             status, error = "Error", storage_error(exc)
                 self.stats = None
-                if kind == "download" and status in ("Error", "Stopped"):
+                self.transfer = None
+                if download and status in ("Error", "Stopped"):
                     self.download_issue = dict(
                         id=ident,
-                        repo=data.get("repo", ""),
-                        file=data.get("file", ""),
+                        repo=download["repo"],
+                        file=download["file"],
+                        vision=bool(download.get("vision")),
+                        queued=kind == "run",
                         access=bool(access_hint) and status == "Error",
                         message=(access_hint or error)
                         if status == "Error"
@@ -455,6 +492,21 @@ class Controller:
             return {}
         if kind == "stop":
             self.stop(data.get("id"))
+        elif kind in ("pause", "resume"):
+            with self.lock:
+                if (
+                    not self.transfer
+                    or self.active != data.get("id")
+                    or self.finishing
+                    or self.cancel.is_set()
+                ):
+                    raise ValueError(
+                        "This download is no longer active. Check the latest status."
+                    )
+                paused = kind == "pause"
+                self.transfer.pause(paused)
+                self.status = "Paused" if paused else "Downloading"
+                self.workspace.update({})
         elif kind == "remove":
             with self.lock:
                 if self.active or self.uploading:
@@ -709,7 +761,7 @@ def main():
         )
     if os.getenv("PARANOID_DEVICE", "amd") not in ("cpu", "nvidia", "amd"):
         raise SystemExit("Set PARANOID_DEVICE to amd, nvidia or cpu")
-    install = os.getenv("PARANOID_INSTALL", "auto")
+    install = os.getenv("PARANOID_INSTALL", "none")
     if install not in (*PRESETS, "auto", "none"):
         raise SystemExit(
             f"Set PARANOID_INSTALL to auto, none or one of: {', '.join(PRESETS)}"

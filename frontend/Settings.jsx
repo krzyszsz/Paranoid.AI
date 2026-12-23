@@ -467,7 +467,7 @@ export function Sidebar({
       </h3>
       <div class="field" hidden={!!externalApi}>
         <label for="preset">Memory preset</label>
-        <Help text="GiB is the memory budget you can spare for inference, not a download size. B means billions of model parameters. Leave room for the system and other apps. A preset selects the model and its settings." />
+        <Help text="VRAM means dedicated graphics memory. Hybrid presets also need system RAM and an SSD. RAM presets target shared memory. These are budgets, not hard GPU limits or download sizes. B means billions of model parameters." />
         <select
           id="preset"
           value={preset}
@@ -476,8 +476,18 @@ export function Sidebar({
           }
         >
           {!preset && <option value="">Custom</option>}
-          <optgroup label="Available RAM for inference">
+          <optgroup label="Dedicated GPU + system RAM">
             {Object.entries(info.presets)
+              .filter(([, p]) => p.vram)
+              .map(([k, p]) => (
+                <option key={k} value={k}>
+                  {p.vram} GiB VRAM · {p.label}
+                </option>
+              ))}
+          </optgroup>
+          <optgroup label="Shared memory">
+            {Object.entries(info.presets)
+              .filter(([, p]) => !p.vram)
               .sort(([, a], [, b]) => (a.memory ?? 48) - (b.memory ?? 48))
               .map(([k, p]) => (
                 <option key={k} value={k}>
@@ -498,17 +508,19 @@ export function Sidebar({
       </div>
       {!externalApi && card && (
         <div id="modelCard">
-          {
-            {
-              48: "Swift Q4 for coding and review, with native token drafting.",
-              24: "Swift Q3 trades speed for lower memory use. An SSD is recommended.",
-              12: "A smaller Qwen for everyday coding and questions.",
-              8: "Compact text-only Qwen Coder for short tasks.",
-              Original: "Original Qwen4 for general work and coding.",
-              Gemma: "Google’s Gemma for writing, analysis and coding.",
-              Heretic: "Reduced safeguards. Avoid host access.",
-            }[card[0]]
-          }{" "}
+          {options.vram
+            ? "Hybrid Q4: allow 32 GiB system RAM and 33 GB on SSD. The GPU tiers share one download."
+            : {
+                48: "Swift Q4 for coding and review, with native token drafting.",
+                24: "Swift Q3 trades speed for lower memory use. An SSD is recommended.",
+                Glimmer:
+                  "Meta’s 4-bit Glimmer for coding and reasoning, with a DFlash2 drafter.",
+                Original: "Original Qwen4 for general work and coding.",
+                Gemma: "Google’s Gemma for writing, analysis and coding.",
+                "ultra-small-simple":
+                  "Fast and the least demanding. Use Gemma 4 E4B for simple tasks only.",
+                Heretic: "Reduced safeguards. Avoid host access.",
+              }[card[0]]}{" "}
           <a
             href={"https://huggingface.co/" + card[1].repo}
             target="_blank"
@@ -520,7 +532,7 @@ export function Sidebar({
       )}
       <div class="field">
         <label for="file">Model</label>
-        <Help text="Choose a local model with matching defaults or select External API to use another server from this tab." />
+        <Help text="Download a preset in Manage models or send your first prompt to install it automatically. External API uses another server without downloading weights." />
         <select
           id="file"
           title={externalApi ? "External API" : options.file}
@@ -532,9 +544,11 @@ export function Sidebar({
             <option key={k} value={k}>
               {(info.models.includes(k)
                 ? ""
-                : info.unfinished.includes(k)
-                  ? "Incomplete: "
-                  : "Not installed: ") + modelName(k)}
+                : info.transfer?.model === k
+                  ? info.status + ": "
+                  : info.unfinished.includes(k)
+                    ? "Incomplete: "
+                    : "Not installed: ") + modelName(k)}
             </option>
           ))}
         </select>
@@ -667,7 +681,16 @@ export function Sidebar({
               </div>
             ))}
         </div>
-        {!externalApi && (
+        {!externalApi && card?.[0] === "Glimmer" && (
+          <Toggle
+            id="dflash"
+            checked={options.dflash}
+            onChange={(v) => set("dflash", v)}
+            label="DFlash2"
+            help="Glimmer uses a companion model to draft up to 15 tokens at a time. Turn it off to reduce memory use or compare speed."
+          />
+        )}
+        {!externalApi && card?.[0] !== "Glimmer" && (
           <Toggle
             id="mtp"
             checked={options.mtp}
@@ -779,6 +802,8 @@ export function Library({
       {retry && (
         <div id="retryReason" role="alert">
           {retry.message}
+          {retry.queued &&
+            " The task did not start. Send it again after installation."}
           {retry.access && /^[\w.-]+\/[\w.-]+$/.test(retry.repo) && (
             <a
               href={"https://huggingface.co/" + retry.repo}
@@ -796,6 +821,12 @@ export function Library({
         method="post"
         onSubmit={guarded(async (e) => {
           const data = Object.fromEntries(new FormData(e.target));
+          if (
+            retry?.vision &&
+            data.repo === retry.repo &&
+            data.file === retry.file
+          )
+            data.vision = true;
           e.target.elements.token.value = "";
           await start("download", data);
         })}
@@ -856,7 +887,7 @@ export function Library({
         </p>
         <label>
           Hugging Face repository
-          <Help text="The owner and repository name on huggingface.co, for example Qwen/Qwen2.5-Coder-3B-Instruct-GGUF. The preset fills this in for you." />
+          <Help text="The owner and repository name on huggingface.co, for example unsloth/Qwen4-35B-A3B-GGUF. The preset fills this in for you." />
           <input
             required
             id="repo"
@@ -866,7 +897,7 @@ export function Library({
         </label>
         <label>
           File in repository
-          <Help text="Use the exact GGUF filename with any subfolder. For a split model, enter the first file; the rest download automatically." />
+          <Help text="Use the exact GGUF filename with any subfolder. Enter the first file for a split model. Remaining parts and preset draft models download automatically." />
           <input
             required
             id="remote"

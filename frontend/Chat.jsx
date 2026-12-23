@@ -4,6 +4,8 @@ import {
   BookOpen,
   SquarePen,
   Download,
+  Pause,
+  Play,
   Upload,
   Paperclip,
   Zap,
@@ -20,6 +22,59 @@ import { modelName, transcript } from "./session.js";
 import { preview } from "./markdown.js";
 import { Iris } from "./Iris.jsx";
 import { RunStats } from "./RunStats.jsx";
+
+function bytes(value) {
+  if (value < 1024) return value + " B";
+  const unit = value >= 2 ** 30 ? 3 : value >= 2 ** 20 ? 2 : 1;
+  return (value / 1024 ** unit).toFixed(1) + ["", " KiB", " MiB", " GiB"][unit];
+}
+
+function DownloadProgress({ info, api, act }) {
+  const { file, total, received, phase, paused, part, parts, queued } =
+    info.transfer;
+  const percent = total
+    ? Math.min(100, Math.floor((100 * received) / total))
+    : null;
+  const label = paused ? "Resume download" : "Pause download";
+  return (
+    <div id="transfer" data-paused={paused}>
+      <div>
+        <div class="transfer-heading">
+          <strong role="status">
+            {paused ? "Paused" : phase} {parts > 1 && "· " + part + "/" + parts}
+          </strong>
+          <span>{percent !== null && percent + "%"}</span>
+        </div>
+        <div
+          class="track"
+          role="progressbar"
+          aria-label={file}
+          aria-valuenow={percent ?? undefined}
+          aria-valuemin="0"
+          aria-valuemax="100"
+        >
+          <div style={{ width: (percent ?? 100) + "%" }} />
+        </div>
+        <div class="transfer-detail">
+          <span title={file}>{modelName(file)}</span>
+          {bytes(received)}
+          {total ? " / " + bytes(total) : ""}
+        </div>
+        {queued && <small>Task queued · Starts after verification</small>}
+      </div>
+      <button
+        id="pauseDownload"
+        title={label}
+        aria-label={label}
+        onClick={act(() =>
+          api.request(paused ? "resume" : "pause", { id: info.active }),
+        )}
+      >
+        {paused ? <Play /> : <Pause />}
+      </button>
+    </div>
+  );
+}
 
 function Message({ body, formatted }) {
   const html = useMemo(
@@ -99,6 +154,16 @@ export function Chat({
   const [sending, setSending] = useState(false);
   const text = session.text;
   const external = permissions.external || !!externalApi;
+  const missing = !external && !info.models.includes(options.file);
+  const canInstall =
+    Object.values(info.presets).some((p) => p.file === options.file) ||
+    Object.values(info.custom).some(
+      (p) =>
+        p.file === options.file &&
+        p.repo &&
+        p.repo === options.repo &&
+        (p.folder || "") === (options.folder || ""),
+    );
   const stats =
     info.active && info.active === session.id ? info.stats : session.stats;
   const submit = act(async () => {
@@ -113,7 +178,7 @@ export function Chat({
       (!externalApi.base_url.trim() || !externalApi.model.trim())
     )
       throw Error("Enter the API base URL and model ID under Model.");
-    if (!info.models.includes(options.file) && !external) return manage();
+    if (missing && !canInstall) return manage();
     if (sending) return;
     setSending(true);
     try {
@@ -279,21 +344,25 @@ export function Chat({
             {parent ? "Including earlier turns" : "Follow up"}
           </button>
         )}
-        {info.active && (
-          <div id="working" role="status">
-            <LoaderCircle />
-            {info.status === "Stopping"
-              ? "Stopping"
-              : info.status === "Downloading"
-                ? "Downloading model"
-                : stats?.live
-                  ? stats.live.generated
-                    ? "Generating"
-                    : "Reading prompt"
-                  : stats?.calls
-                    ? "Working"
-                    : "Starting task"}
-          </div>
+        {info.transfer && info.status !== "Stopping" ? (
+          <DownloadProgress info={info} api={api} act={act} />
+        ) : (
+          info.active && (
+            <div id="working" role="status">
+              <LoaderCircle />
+              {info.status === "Stopping"
+                ? "Stopping"
+                : info.status === "Downloading"
+                  ? "Downloading model"
+                  : stats?.live
+                    ? stats.live.generated
+                      ? "Generating"
+                      : "Reading prompt"
+                    : stats?.calls
+                      ? "Working"
+                      : "Starting task"}
+            </div>
+          )
         )}
         <div id="error" role="alert">
           {connection ||
@@ -406,12 +475,13 @@ export function Chat({
             {external
               ? externalApi?.model || "External API"
               : modelName(options.file)}
-            {!external &&
-            !info.models.includes(options.file) &&
-            info.status !== "Downloading"
-              ? " · Not installed"
+            {missing && !info.transfer
+              ? canInstall
+                ? " · Downloads on first use"
+                : " · Not installed"
               : ""}
             {options.mtp && !external ? " · MTP" : ""}
+            {options.dflash && !external ? " · DFlash2" : ""}
           </span>
           <span id="modelConfig">
             {options.deadline_minutes || options.request_minutes ? (

@@ -321,8 +321,8 @@ def test_worker_reuses_project_but_not_its_private_transcripts(controller, exter
         history=[{"role": "user", "content": "selected prior turn"}],
     )
     for agent in (fresh, followup):
-        for client in (agent.impl_client, agent.feedback_client):
-            messages = json.dumps(client.chat.call_args.args[0])
+        for model_client in (agent.impl_client, agent.feedback_client):
+            messages = json.dumps(model_client.chat.call_args.args[0])
             assert "legacy instruction" not in messages
             assert "private local prompt" not in messages
             assert "private tool output" not in messages
@@ -341,9 +341,31 @@ def test_cuda_only_grants_gpu_to_the_managed_model(controller, monkeypatch):
         c.args for c in runtime.docker.call_args_list if c.args[0] == "create"
     ]
     assert model[model.index("--gpus") + 1] == "all"
-    assert "test-cuda-image" in model and "--memory=12g" in model
+    assert "test-cuda-image" in model and "--memory=28g" in model
+    assert model[model.index("--moe-cache-mib") + 1] == "5120"
+    assert "--cpu-moe" in model and "--n-cpu-moe" not in model
     assert not any(arg.startswith("--device") for arg in model)
     assert "--gpus" not in worker
+
+
+@pytest.mark.parametrize(
+    "tier,cache,count", [(8, 3072, 36), (12, 5120, 28), (16, 8704, 20)]
+)
+def test_hybrid_tiers_share_weights_but_split_experts_by_backend(tier, cache, count):
+    preset = PRESETS[str(tier)]
+    assert preset["file"] == PRESETS["12"]["file"] and preset["lazy"]
+    assert preset["mtp"]
+    for device in ("cpu", "amd", "nvidia"):
+        args = runtime.placement_args(preset, device)
+        assert "per_layer_token_embd=CPU" in args and "--lazy-mode" in args
+        if device == "nvidia":
+            assert args[args.index("--moe-cache-mib") + 1] == str(cache)
+            assert "--cpu-moe" in args
+        elif device == "amd":
+            assert "--moe-cache-mib" not in args
+            assert args[args.index("--n-cpu-moe") + 1] == str(count)
+        else:
+            assert not any("moe" in arg for arg in args)
 
 
 def test_cuda_stats_share_bounded_samples_and_survive_teardown(monkeypatch):
@@ -487,10 +509,11 @@ def test_reject_missing_model_and_invalid_settings_before_launch(controller):
         ({"context": 32}, "context"),
         ({"project": "../bad"}, "letters"),
         ({"budget": 0, "critical": 4}, "normal thinking"),
-        ({}, "Manage models"),
     ]:
         with pytest.raises(ValueError, match=msg):
             runner.validate(options(**changes))
+    with pytest.raises(ValueError, match="Manage models"):
+        Controller(runner.root, runner).action("run", options(file="unknown.gguf"))
     proc.stdin.write.assert_not_called()
 
 
@@ -593,7 +616,11 @@ def test_direct_is_one_user_message_even_on_length_limit(
     assert post.call_args.args == ("http://inference/v1/chat/completions",)
     body = post.call_args.kwargs["json"]
     assert body["messages"] == [{"role": "user", "content": options()["prompt"]}]
-    assert body.get("reasoning_budget", 0) == budget
+    assert "reasoning_budget" not in body
+    if budget:
+        assert body["reasoning_budget_tokens"] == budget
+    else:
+        assert "reasoning_budget_tokens" not in body
     out = capsys.readouterr().out
     assert all(value in out for value in ("trace", "answer", "32.1 tokens/s", "42"))
 

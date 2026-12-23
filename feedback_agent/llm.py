@@ -300,7 +300,7 @@ class OpenAICompatClient:
         if self.cfg.repeat_penalty is not None:
             payload["repeat_penalty"] = self.cfg.repeat_penalty
         if self.cfg.send_reasoning_budget and reasoning_budget_tokens is not None:
-            payload["reasoning_budget"] = reasoning_budget_tokens
+            payload["reasoning_budget_tokens"] = reasoning_budget_tokens
         if request_json_object:
             payload["response_format"] = JSON_OBJECT_RESPONSE_FORMAT
         data = json.dumps(payload).encode("utf-8")

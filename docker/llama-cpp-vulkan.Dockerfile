@@ -1,7 +1,7 @@
 FROM ubuntu:26.04 AS build
 
-# Pin the tested upstream b11176 runtime so benchmark runs remain reproducible.
-ARG LLAMA_CPP_REF=bbad387cf9a58ed19722e3a14ea7bdf35331f067
+# Match the CUDA image revision, including Glimmer 1.5 projector support.
+ARG LLAMA_CPP_REF=79513e8fbb9d1d668b5d5f085789576aa077b061
 ARG LLAMA_CPP_CACHEBUST=0
 ENV DEBIAN_FRONTEND=noninteractive
 

@@ -219,6 +219,38 @@ for name, repo, filename, port in (
     )
 
 
+MODEL_PROFILES["muse-glimmer-1.5-30b-qad"] = replace(
+    MODEL_PROFILES["gemma4-31b-qat-mtp"],
+    name="muse-glimmer-1.5-30b-qad",
+    repo_id="meta-models/Muse-Glimmer-1.5-30B-GGUF",
+    local_dir=str(Path.home() / "models" / "muse-glimmer-1.5-30b-qad"),
+    model_file="Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+    draft_file="dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+    container_name="agentic-glimmer-15-server",
+    port=8195,
+    context_window=65536,
+    spec_type="draft-dflash",
+    spec_draft_n_max=15,
+    server_extra_args="--reasoning-effort high --spec-draft-ngl 999",
+    notes="Meta INT4 quantization-aware distillation with the matching DFlash2 drafter.",
+)
+MODEL_PROFILES["gemma4-e4b-qat-mtp"] = replace(
+    MODEL_PROFILES["gemma4-31b-qat-mtp"],
+    name="gemma4-e4b-qat-mtp",
+    role="small",
+    repo_id="unsloth/gemma-4-E4B-it-qat-GGUF",
+    local_dir=str(Path.home() / "models" / "gemma4-e4b-qat-mtp"),
+    model_file="gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf",
+    draft_file="MTP/mtp-gemma-4-E4B-it-Q4_0.gguf",
+    container_name="agentic-gemma4-e4b-server",
+    port=8196,
+    context_window=65536,
+    memory_reservation="8g",
+    spec_draft_n_max=3,
+    notes="Simple-task model evaluated on the same full suite with benchmark budgets.",
+)
+
+
 def resolve_profile(name: str) -> ModelProfile:
     key = name
     try:

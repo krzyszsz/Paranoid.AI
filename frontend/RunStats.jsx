@@ -87,7 +87,7 @@ export function RunStats({ data: d, active }) {
         : time(d.decode_ms / 1000),
     ],
   ];
-  if (d.mtp || d.draft)
+  if (d.mtp || d.dflash || d.draft)
     fields.push(
       ["Draft accepted", count(d.accepted) + " / " + count(d.draft)],
       ["Acceptance rate", ratio(d.accepted, d.draft)],
@@ -145,6 +145,7 @@ export function RunStats({ data: d, active }) {
           {d.engine}
           {d.lazy ? " · SSD" : ""}
           {d.mtp ? " · MTP" : ""}
+          {d.dflash ? " · DFlash2" : ""}
         </p>
         <div class="contextMeter">
           <span>{live ? "Current" : "Last"} context</span>

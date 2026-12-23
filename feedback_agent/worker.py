@@ -24,7 +24,7 @@ def direct(config, history=(), images=(), headers=None):
     content = [{"type": "text", "text": prompt}, *images] if images else prompt
     body["messages"] = [*history, {"role": "user", "content": content}]
     if model["send_reasoning_budget"]:
-        body["reasoning_budget"] = model["reasoning_budget_tokens"]
+        body["reasoning_budget_tokens"] = model["reasoning_budget_tokens"]
     try:
         response = requests.post(
             model["base_url"] + "/chat/completions",

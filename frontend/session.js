@@ -263,12 +263,16 @@ export function profile(settings) {
 export const modelName = (file) =>
   file?.replace(/-00001-of-\d{5}/, "").replace(/\.gguf$/, "") || "";
 export function chooseModel(profiles, current, file) {
-  const selected = Object.entries(profiles).find(([, p]) => p.file === file);
+  const matches = Object.entries(profiles).filter(([, p]) => p.file === file);
+  // One GGUF can be shared by several GPU budgets.
+  const selected =
+    matches.find(([, p]) => p.vram === current.vram) ?? matches[0];
   if (selected) return [selected[0], profile(selected[1])];
+  const { vram, dflash, ...shared } = current;
   return [
     "",
     {
-      ...current,
+      ...shared,
       file,
       repo: "",
       folder: "",

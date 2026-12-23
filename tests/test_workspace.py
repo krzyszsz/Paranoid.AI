@@ -305,7 +305,7 @@ def test_vision_adapter_is_optional_isolated_and_not_a_model(service):
     with pytest.raises(ValueError, match="vision adapter"):
         catalog.ensure_projector(first, False, print, threading.Event())
     with pytest.raises(ValueError, match="vision adapter"):
-        projector(PRESETS["8"]["file"])
+        projector("unknown.gguf")
     installed = catalog.installed()
 
     def download(data, log, cancel, *, alias):
@@ -340,9 +340,12 @@ def test_download_finishing_mid_poll_never_reports_finished_with_stale_models(se
     preset = PRESETS["8"]
     release = threading.Event()
 
-    def download(data, log, cancel):
+    def download(data, log, cancel, *, transfer):
         assert release.wait(3)
-        (app.catalog.models / data["file"]).write_bytes(b"GGUF" + bytes(32))
+        from paranoid_ai.catalog import model_files
+
+        for part in model_files(data["file"]):
+            (app.catalog.models / part).write_bytes(b"GGUF" + bytes(32))
 
     app.catalog.download = download
     ident = app.action("download", dict(preset))["id"]

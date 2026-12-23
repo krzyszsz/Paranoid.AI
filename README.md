@@ -42,14 +42,15 @@ docker build -o Paranoid.AI -f docker/install.Dockerfile https://github.com/krzy
 ```
 
 **NVIDIA (CUDA)** · Requires the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
-Starts with Qwen3.5 9B, tested on a 16 GB RTX 4060 Ti.
+The default Qwen4 preset targets 12 GiB VRAM plus 32 GiB system RAM and an SSD.
 
 ```bash
 docker build -o Paranoid.AI -f docker/install.Dockerfile https://github.com/krzyszsz/Paranoid.AI.git#99ff8433cd55d37d284ed47459d90d214e065c45 && cd Paranoid.AI && docker compose -f compose.yaml -f compose.nvidia.yaml up --build
 ```
 
 Already cloned the repo? Run just the `docker compose` part for your GPU.
-To choose a model before downloading, put `PARANOID_INSTALL=none` immediately before it.
+Startup downloads no weights. Choose a preset and send your first prompt, or
+download it ahead of time in **Manage models**. You can pause and resume in the chat.
 
 Models, projects and chat history live in `./data` beside `compose.yaml`.
 To use another directory, prefix your Compose command with `PARANOID_DATA=/path/to/data`.
@@ -58,7 +59,7 @@ Open the **private localhost link** printed in the terminal. If Docker runs on
 another machine, run `ssh -N -L 8090:127.0.0.1:8090 user@server` locally and
 open the same link. [Remote access and LAN sharing](docs/setup.md#network-access)
 
-Once the model downloads, try this in the default `sandbox` project:
+Try this in the default `sandbox` project:
 
 > Write a Python tool that finds duplicate files by content. Test it with
 > two identical files with different names and two different files with the

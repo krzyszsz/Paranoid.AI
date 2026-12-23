@@ -1,16 +1,33 @@
 import hashlib
 import re
-import shutil
 from pathlib import Path
 
 from .hub_token import HubAccessError, HubToken
+from .transfers import InvalidRange, Transfer, receive
 
 SWIFT = "Swift-Qwen4-35B-A3B-QUASAR-Q4_K_XL-00001-of-00002.gguf"
 ORIGINAL = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+HYBRID = "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
 HERETIC = "Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00001-of-00002.gguf"
 GEMMA = "gemma-4-31B-it-qat-UD-Q4_K_XL.gguf"
-MTP_HEADS = {GEMMA: "MTP/mtp-gemma-4-31B-it-Q4_0.gguf"}
-HEAD_OWNERS = {Path(path).name: model for model, path in MTP_HEADS.items()}
+E4B = "gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf"
+GLIMMER = "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
+DRAFT_FILES = {
+    GEMMA: "MTP/mtp-gemma-4-31B-it-Q4_0.gguf",
+    E4B: "MTP/mtp-gemma-4-E4B-it-Q4_0.gguf",
+    GLIMMER: "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+}
+HEAD_OWNERS = {Path(path).name: model for model, path in DRAFT_FILES.items()}
+MISSING_ADAPTER = "Missing vision adapter. Use Internet for the first image task with this model, then return to offline mode."
+
+# GPU targets, not Docker RAM limits. All three use the same two files.
+# CUDA caches experts in VRAM; Vulkan keeps the first N layers' experts on CPU.
+HYBRID_TIERS = {
+    8: dict(cache_mib=3072, cpu_moe=36, drafts=1),
+    12: dict(cache_mib=5120, cpu_moe=28, drafts=1),
+    16: dict(cache_mib=8704, cpu_moe=20, drafts=2),
+}
+
 PRESETS = {
     "48": dict(
         label="Swift 35B",
@@ -69,44 +86,63 @@ PRESETS.update(
             cache=512,
             batch=256,
         ),
-        "12": dict(
-            label="Qwen3.5 9B",
-            memory=12,
-            file="Qwen3.5-9B-UD-Q4_K_XL.gguf",
-            repo="unsloth/Qwen3.5-9B-GGUF",
-            context=32768,
-            budget=2048,
+        "Glimmer": dict(
+            label="Muse Glimmer 1.5 30B",
+            memory=40,
+            file=GLIMMER,
+            repo="meta-models/Muse-Glimmer-1.5-30B-GGUF",
+            context=65536,
+            budget=4096,
             mtp=False,
-            temperature=0.6,
-            cache=512,
-            batch=512,
-        ),
-        "8": dict(
-            label="Coder 3B",
-            memory=8,
-            file="qwen2.5-coder-3b-instruct-q4_k_m.gguf",
-            repo="Qwen/Qwen2.5-Coder-3B-Instruct-GGUF",
-            context=16384,
-            budget=0,
-            temperature=0.2,
-            mtp=False,
-            cache=512,
-            batch=512,
+            dflash=True,
+            temperature=1,
+            top_p=0.95,
+            top_k=64,
+            cache=1024,
+            batch=256,
         ),
     }
+)
+for vram in HYBRID_TIERS:
+    PRESETS[str(vram)] = dict(
+        PRESETS["Original"],
+        label="Qwen4 35B",
+        file=HYBRID,
+        folder="UD-IQ4_XS/",
+        vram=vram,
+        memory=28,
+        lazy=True,
+        context=32768,
+        budget=2048,
+        cache=512,
+        batch=256,
+    )
+
+PRESETS["ultra-small-simple"] = dict(
+    PRESETS["Gemma"],
+    label="Gemma 4 E4B · Simple tasks",
+    memory=8,
+    file=E4B,
+    repo="unsloth/gemma-4-E4B-it-qat-GGUF",
+    context=16384,
+    budget=1024,
+    top_p=0.95,
+    cache=256,
+    batch=256,
 )
 
 
 def projector(file):
     """A repository-local filename can refer to incompatible weights."""
     profile = next((p for p in PRESETS.values() if p["file"] == file), None)
-    if not profile or file == PRESETS["8"]["file"]:
+    if not profile:
         raise ValueError(
             "This local model has no configured vision adapter. Choose a vision preset or remove the image."
         )
     remote = {
         PRESETS["48"]["repo"]: "mmproj-Swift-Qwen4-35B-A3B-Q8_0.gguf",
         PRESETS["Heretic"]["repo"]: "mmproj-Qwen4-35B-A3B-BF16.gguf",
+        PRESETS["Glimmer"]["repo"]: "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf",
     }.get(profile["repo"], "mmproj-F16.gguf")
     alias = (
         "mmproj-" + hashlib.sha256(profile["repo"].encode()).hexdigest()[:16] + ".gguf"
@@ -138,10 +174,10 @@ def shards(file):
 
 
 def model_files(file):
-    """Local files that make up one library entry, including a separate MTP head."""
+    """Local files that make up one library entry, including any draft model."""
     parts = shards(file)
-    if file in MTP_HEADS:
-        parts.append(Path(MTP_HEADS[file]).name)
+    if file in DRAFT_FILES:
+        parts.append(Path(DRAFT_FILES[file]).name)
     return parts
 
 
@@ -153,14 +189,16 @@ def check(file):
             raise ValueError("Invalid GGUF header")
 
 
-def checksum(path, cancel):
+def checksum(path, cancel, transfer=None):
     """Long GGUF verification is interruptible without losing the partial file."""
     digest = hashlib.sha256()
+    transfer = transfer or Transfer(path.name)
     with path.open("rb") as stream:
         while chunk := stream.read(4 * 1024**2):
-            if cancel.is_set():
+            if not transfer.ready(cancel):
                 return None
             digest.update(chunk)
+            transfer.update(received=stream.tell())
     return digest.hexdigest()
 
 
@@ -236,16 +274,51 @@ class Catalog:
         path = self.models / alias
         if not path.exists():
             if not allow_download:
-                raise ValueError(
-                    "Missing vision adapter. Use Internet for the first image task with this model, then return to offline mode."
-                )
+                raise ValueError(MISSING_ADAPTER)
             log("Downloading the vision adapter for this model")
             self.download(dict(repo=repo, file=remote), log, cancel, alias=alias)
         if not cancel.is_set():
             check(path)
         return alias
 
-    def download(self, data, log, cancel, *, alias=None):
+    def required_download(self, data, saved=None):
+        file = data.get("file")
+        if data.get("external") or not file:
+            return None
+        vision = (
+            bool(data.get("images")) and not (self.models / projector(file)[2]).exists()
+        )
+        if vision and not data.get("internet"):
+            raise ValueError(MISSING_ADAPTER)
+        if not vision and file in self.installed():
+            return None
+        # Never choose a remote repository from arbitrary task parameters.
+        preset = next((p for p in PRESETS.values() if p["file"] == file), None)
+        if not preset and saved:
+            preset = next(
+                (
+                    p
+                    for p in saved().values()
+                    if p["file"] == file
+                    and p.get("repo")
+                    and p["repo"] == data.get("repo")
+                    and p.get("folder", "") == data.get("folder", "")
+                ),
+                None,
+            )
+        if not preset:
+            raise ValueError(
+                f"Missing {file}. Install the selected model in Manage models."
+            )
+        remote = preset.get("folder", "") + file
+        if Path(remote).name != file:
+            raise ValueError("Invalid model folder. Use Manage models.")
+        source = dict(repo=preset["repo"], file=remote)
+        if vision:
+            source["vision"] = True
+        return source
+
+    def download(self, data, log, cancel, *, alias=None, transfer=None):
         import requests
 
         repo = data["repo"]
@@ -256,39 +329,75 @@ class Catalog:
             raise ValueError("Invalid path")
         if path.name in HEAD_OWNERS:
             raise ValueError(
-                "Choose the main model. Its MTP head downloads automatically."
+                "Choose the main model. Its draft model downloads automatically."
             )
-        parts = model_files(path.name)
+        parts = [
+            (
+                DRAFT_FILES[path.name]
+                if part in HEAD_OWNERS
+                else str(path.with_name(part)),
+                alias or part,
+            )
+            for part in model_files(path.name)
+        ]
+        if data.get("vision") is True:
+            owner, remote, target = projector(path.name)
+            if repo != owner:
+                raise ValueError("Choose the preset repository for the vision adapter.")
+            if path.name in self.installed():
+                parts.clear()
+            parts.append((remote, target))
+        transfer = transfer or Transfer(path.name)
+        if not transfer.ready(cancel):
+            return
         token = self.token.verified(data.get("token"))
         headers = {"Authorization": "Bearer " + token} if token else {}
-        metadata = requests.get(
-            f"https://huggingface.co/api/models/{repo}?blobs=true",
-            headers=headers,
-            timeout=30,
-        )
-        check_response(metadata, self.token)
-        info = metadata.json()
-        entries = {
-            item["rfilename"]: item.get("lfs") or {} for item in info["siblings"]
-        }
-        for part in parts:
-            remote = (
-                MTP_HEADS[path.name]
-                if part in HEAD_OWNERS
-                else str(path.with_name(part))
+        try:
+            metadata = requests.get(
+                f"https://huggingface.co/api/models/{repo}?blobs=true",
+                headers=headers,
+                timeout=30,
             )
+        except requests.RequestException:
+            raise ValueError(
+                "Cannot reach Hugging Face. Check your connection and retry."
+            ) from None
+        check_response(metadata, self.token)
+        try:
+            info = metadata.json()
+            revision = info["sha"]
+            entries = {
+                item["rfilename"]: item.get("lfs") or {} for item in info["siblings"]
+            }
+        except (ValueError, KeyError, TypeError):
+            raise ValueError(
+                "Incomplete model metadata from Hugging Face. Retry later."
+            ) from None
+        for number, (remote, local) in enumerate(parts, 1):
+            if not transfer.ready(cancel):
+                return
+            part = Path(remote).name
             entry = entries.get(remote, {})
             expected = entry.get("sha256")
             if not expected:
                 raise ValueError(
                     "GGUF file or SHA-256 missing in repository: " + remote
                 )
-            dest = self.models / (alias or part)
+            dest = self.models / local
+            size = entry.get("size") or 0
+            transfer.update(
+                file=part,
+                part=number,
+                parts=len(parts),
+                total=size,
+                received=0,
+                phase="Verifying",
+            )
             if dest.is_symlink():
                 raise ValueError("Unexpected model link")
             if dest.exists():
                 check(dest)
-                actual = checksum(dest, cancel)
+                actual = checksum(dest, cancel, transfer)
                 if actual is None:
                     return
                 if actual != expected:
@@ -300,47 +409,36 @@ class Catalog:
             tmp = dest.with_suffix(".partial")
             if tmp.is_symlink():
                 raise ValueError("Unexpected download link")
-            offset = tmp.stat().st_size if tmp.exists() else 0
-            size = entry.get("size")
-            if size and offset > size:
-                tmp.unlink()
-                offset = 0
-            if size and size - offset > shutil.disk_usage(self.models).free:
-                raise ValueError(
-                    f"Not enough disk space for {part}. Free space in the data directory and retry."
-                )
-            url = f"https://huggingface.co/{repo}/resolve/{info['sha']}/{remote}"
-            if not size or offset != size:
-                with requests.get(
-                    url,
-                    headers={**headers, "Range": f"bytes={offset}-"},
-                    timeout=(15, 90),
-                    stream=True,
-                ) as r:
-                    check_response(r, self.token)
-                    if r.status_code != 206:
-                        offset = 0
-                    total = size or offset + int(r.headers.get("Content-Length", 0))
-                    with tmp.open("ab" if offset else "wb") as out:
-                        for i, chunk in enumerate(r.iter_content(1024**2)):
-                            if cancel.is_set():
-                                return
-                            out.write(chunk)
-                            if i % 128 == 0:
-                                log(
-                                    f"{part}: {out.tell() // 2**20} MiB / {total // 2**20} MiB"
-                                )
-            if cancel.is_set():
-                return
-            if size and tmp.stat().st_size < size:
-                raise ValueError("Incomplete download. Retry to resume.")
-            log("Verifying " + part)
-            actual = checksum(tmp, cancel)
-            if actual is None or cancel.is_set():
-                return
-            if actual != expected:
-                tmp.unlink()
-                raise ValueError("Checksum mismatch. Download again.")
+            url = f"https://huggingface.co/{repo}/resolve/{revision}/{remote}"
+            log(f"Downloading {part} ({number}/{len(parts)})")
+            for attempt in range(2):
+                try:
+                    receive(
+                        url,
+                        headers,
+                        lambda r: check_response(r, self.token),
+                        tmp,
+                        size,
+                        transfer,
+                        cancel,
+                        log,
+                    )
+                    if not transfer.ready(cancel):
+                        return
+                    log("Verifying " + part)
+                    transfer.update(phase="Verifying", received=0)
+                    actual = checksum(tmp, cancel, transfer)
+                    if actual is None or not transfer.ready(cancel):
+                        return
+                    if actual == expected:
+                        break
+                    failure = "Checksum mismatch."
+                except InvalidRange:
+                    failure = "Invalid download range."
+                tmp.unlink(missing_ok=True)
+                if attempt:
+                    raise ValueError(failure + " Download again.")
+                log(failure + " Restarting this part from zero.")
             check(tmp)
             tmp.replace(dest)
             log(f"Installed {part}")

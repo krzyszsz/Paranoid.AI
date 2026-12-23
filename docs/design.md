@@ -27,14 +27,21 @@ Controller  --------> model library, presets, history
   removes the fragment and uses the key in a request header or authenticated
   WebSocket subprotocol. The socket also checks the browser origin. The in-container
   CLI reads a private file. Workers do not get either credential.
-- With no credential, the controller downloads anonymously, including during
-  first-run setup. A supplied or saved token is verified before use. A rejected
+- An empty library is valid. Only an explicit installation or the first local
+  prompt for a missing built-in or saved Hub model starts a download. The controller uses
+  the catalogued source, not a repository supplied by the prompt. The same job
+  owns installation and inference; pausing retains that slot. Stop cancels
+  both. A restart never silently replays a queued prompt. Transfer offsets come
+  from the saved file, not a browser. Invalid ranges and failed hashes allow
+  one clean restart per part. Only verified files are renamed into place.
+- With no credential, the controller downloads anonymously.
+  A supplied or saved token is verified before use. A rejected
   token is not silently ignored. A new token replaces the previous one only
   after all files pass verification. The token stays in the data directory,
   outside model and project mounts. The browser receives its status, not the
   saved value. An access denial reopens the same repository and filename.
-  The retry file (`data/.download.json`) holds only those two fields and
-  the download ID. After a restart, automatic setup offers a retry instead
+  The retry file (`data/.download.json`) holds only those two fields,
+  the download ID and an optional vision flag. After a restart, setup offers a retry instead
   of silently starting an unrelated installation.
 - The controller admits one operation at a time. A fixed Docker name prevents
   managed inference from overlapping with a second launch, including the
@@ -88,7 +95,7 @@ Controller  --------> model library, presets, history
 | `paranoid_ai/conversations.py`, `attachments.py` | Per-run results, role-preserving follow-ups and bounded image input |
 | `frontend/Chat.jsx`, `Settings.jsx` | Transcript, prompt, attachments, modes, model library and settings |
 | `feedback_agent/telemetry.py`, `paranoid_ai/stats.py`, `frontend/RunStats.jsx` | Engine measurements, per-task totals and live display |
-| `paranoid_ai/server.py`, `catalog.py` | Local API, job lifecycle, data directory, GGUF downloads and checksums |
+| `paranoid_ai/server.py`, `catalog.py`, `transfers.py` | Local API, job lifecycle, data directory, resumable GGUF downloads and checksums |
 | `paranoid_ai/runtime.py` | Validate settings, select a managed or external engine and launch a disposable worker |
 | `paranoid_ai/handoff.py`, `host.py` | Prepare a one-task description and review it in a separate local terminal |
 | `docker/install.Dockerfile` | Export the application, including the optional host CLI, without benchmark cases or development credentials |

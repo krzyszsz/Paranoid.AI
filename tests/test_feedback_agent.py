@@ -2048,7 +2048,8 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 urllib_request.urlopen = original_urlopen
 
             self.assertEqual(result, "durable summary")
-            self.assertEqual(captured["payload"]["reasoning_budget"], 512)
+            self.assertEqual(captured["payload"]["reasoning_budget_tokens"], 512)
+            self.assertNotIn("reasoning_budget", captured["payload"])
             self.assertEqual(captured["payload"]["max_tokens"], 256)
             self.assertEqual(captured["payload"]["top_p"], 0.95)
             self.assertEqual(captured["payload"]["top_k"], 64)
@@ -2101,7 +2102,8 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 urllib_request.urlopen = original_urlopen
 
             self.assertEqual(result, "{}")
-            self.assertEqual(captured["payload"]["reasoning_budget"], 16384)
+            self.assertEqual(captured["payload"]["reasoning_budget_tokens"], 16384)
+            self.assertNotIn("reasoning_budget", captured["payload"])
             self.assertEqual(captured["payload"]["max_tokens"], 20480)
             self.assertEqual(
                 captured["payload"]["response_format"],

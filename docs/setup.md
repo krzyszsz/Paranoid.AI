@@ -13,12 +13,12 @@ below from the app directory. Keep your environment overrides on restart.
   Use `docker compose -f compose.yaml -f compose.nvidia.yaml up --build`.
   This pulls the pinned [llama.cpp CUDA server](https://github.com/ggml-org/llama.cpp/blob/master/docs/docker.md)
   instead of compiling Vulkan. Keep both `-f` flags on subsequent starts.
-  Direct and Harness were tested on a 16 GB RTX 4060 Ti with Qwen3.5 9B.
+  The default targets 12 GiB VRAM. Select a different tier before sending a prompt.
 - **Windows NVIDIA:** enable [Docker Desktop GPU support with WSL2](https://docs.docker.com/desktop/features/gpu/).
   Try the NVIDIA command from a WSL2 Linux checkout. WSL2 has not been tested here.
 - **Windows AMD:** Docker Desktop does not provide the same NVIDIA GPU path.
   Use native Linux, CPU or a separate inference endpoint.
-- **CPU:** try `PARANOID_DEVICE=cpu PARANOID_INSTALL=8 docker compose up --build`.
+- **CPU:** try `PARANOID_DEVICE=cpu PARANOID_PRESET=ultra-small-simple docker compose up --build`.
 
 Set `PARANOID_ENGINE` to override the managed llama-server image. Stop other
 model servers before starting a managed run.
@@ -27,7 +27,6 @@ model servers before starting a managed run.
 
 Choose **Model → External API**. Enter the server's OpenAI-compatible Chat
 Completions base URL, model ID and optional key. No local model is required.
-Start with `PARANOID_INSTALL=none` to skip the initial download.
 
 Keep **Internet** on. The worker must be able to reach the server. For an
 engine on the Docker host, try `http://host.docker.internal:8000/v1` and allow
@@ -53,10 +52,19 @@ under **Advanced → Inference engine** or use `"external":true` with the
 
 ## Model downloads
 
-On a fresh install, Compose prepares llama.cpp and the app downloads the default model.
-Use `PARANOID_INSTALL=none` to skip the download or set it to a built-in
-preset ID to install that model instead. The model loads on the first request.
-To download a model from a second terminal without opening the app:
+Startup and preset selection do not download weights. The first prompt in the
+browser or CLI installs a missing built-in or saved Hub model, verifies its files, then runs
+the task. The worker's Internet setting does not control model installation.
+Use **Manage models** for other repositories, uploads or early installation.
+
+**Pause** keeps the prompt queued, even if you close a tab. **Resume** continues
+the same job. **Stop** cancels the prompt but keeps partial files. After a stop,
+error or application restart, resend the prompt or retry the download separately.
+One job is shared by all tabs and the CLI. Download progress goes to stderr
+when using `--answer-only` or `--settings`.
+
+`PARANOID_PRESET` selects a default without fetching it. To explicitly preinstall
+on startup, set `PARANOID_INSTALL` to a built-in preset ID. Or use a second terminal:
 
 ```bash
 docker compose exec app python -m paranoid_ai --download --preset 48
@@ -64,7 +72,13 @@ docker compose exec app python -m paranoid_ai --download --preset 48
 
 Hugging Face downloads are checked against SHA-256 hashes. Local GGUF uploads
 get a header check only. For a split model, drop all parts together. For a
-manual Gemma import with MTP, include `mtp-gemma-4-31B-it-Q4_0.gguf`.
+manual Gemma or Glimmer import include the matching MTP or DFlash draft file.
+
+**Smaller systems:** choose `ultra-small-simple` for fast, simple tasks on
+Gemma 4 E4B. The Qwen4 `8`, `12` and `16` presets target dedicated GPU memory,
+not total RAM. All three share one 4-bit download and need about 33 GB of
+SSD space and 32 GiB of system RAM. Placement and speed depend on the backend;
+these are targets, not hard VRAM caps. [Sizing notes](measurement.md#memory-checks)
 
 ### When a download needs a token
 
