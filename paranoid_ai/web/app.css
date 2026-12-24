@@ -421,6 +421,7 @@ h2 {
 }
 .field {
   margin-top: 12px;
+  scroll-margin-block: 8px;
 }
 .field label {
   display: inline;
@@ -480,9 +481,20 @@ aside details[open] > summary:after {
   font-size: 13px;
   padding: 10px 0;
 }
-#retryLimits small,
+#retryLimits small:not(.danger),
 #skills small {
   color: var(--accent);
+}
+.limitNote {
+  display: flex;
+  align-items: center;
+  color: var(--sub);
+  font-size: 12px;
+  line-height: 1.5;
+  gap: 8px;
+}
+.limitNote svg {
+  vertical-align: text-bottom;
 }
 .skillBar {
   display: flex;
@@ -546,6 +558,44 @@ aside select {
   font-weight: 600;
   margin-top: 8px;
 }
+#modelState {
+  color: var(--sub);
+  font-size: 12px;
+  margin-top: 5px;
+}
+#staged {
+  position: sticky;
+  top: -12px;
+  z-index: 1;
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  background: var(--side);
+  color: var(--sub);
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  padding-block: 10px;
+}
+#staged + h3 {
+  margin: 0;
+  border: none;
+}
+#staged svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: var(--accent);
+}
+#staged div {
+  min-width: 0;
+}
+#staged strong {
+  display: block;
+  color: var(--text);
+}
+aside:has(#staged) {
+  scroll-padding-top: 64px;
+}
 #hostReview {
   color: var(--sub);
 }
@@ -553,13 +603,6 @@ aside select {
   color: var(--text);
   margin: 0;
   cursor: pointer;
-}
-#numbers div {
-  margin-top: 14px;
-}
-#numbers label {
-  display: inline;
-  margin-right: 6px;
 }
 .help {
   display: inline-flex;
@@ -579,6 +622,9 @@ aside select {
   border: 1px solid var(--line);
   border-radius: 8px;
   max-width: min(330px, 90%);
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+  overflow-wrap: anywhere;
   padding: 20px;
   line-height: 1.7;
   box-shadow: 0 12px 36px #0003;
@@ -597,6 +643,9 @@ dialog::backdrop {
   background: #ed665d;
 }
 #status[data-status="Running"]:before,
+#status[data-status="Starting"]:before,
+#status[data-status="Pausing"]:before,
+#status[data-status="Stopping"]:before,
 #status[data-status="Downloading"]:before {
   background: var(--accent);
 }
@@ -686,7 +735,10 @@ textarea::placeholder {
   color: var(--sub);
   font: 11px Jet;
 }
-#modelLabel {
+#modelLabel,
+#staged strong,
+#working strong,
+.transfer-heading strong {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -746,10 +798,19 @@ textarea::placeholder {
 }
 #modelConfig,
 #working,
+#working [role="status"],
 #timeWarning {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+#working [role="status"] {
+  min-width: 0;
+}
+#pauseTask {
+  margin-left: auto;
+  padding: 5px;
+  background: var(--muted);
 }
 #working,
 #continue {
@@ -757,6 +818,16 @@ textarea::placeholder {
   font-size: 13px;
   margin: 0 0 6px;
   font-weight: 650;
+}
+#working strong {
+  color: var(--text);
+}
+#working span {
+  white-space: nowrap;
+}
+#working strong + span {
+  color: var(--sub);
+  font-weight: 500;
 }
 #transfer {
   display: grid;
@@ -857,7 +928,7 @@ aside {
   scrollbar-width: thin;
 }
 @media (prefers-reduced-motion: no-preference) {
-  #working svg {
+  .spin {
     animation: turn 1.1s linear infinite;
   }
   @keyframes turn {

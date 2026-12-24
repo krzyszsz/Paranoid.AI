@@ -12,6 +12,8 @@ import {
   WorkspaceLink,
   Session,
   chooseModel,
+  modelChoice,
+  activity,
   modelCard,
   rememberWorkspace,
   restoreWorkspace,
@@ -21,6 +23,8 @@ import { Sidebar, Library, Host } from "./Settings.jsx";
 import { Chat } from "./Chat.jsx";
 
 class Workspace extends Component {
+  revision = 0;
+  applied = 0;
   state = {
     dark: localStorage.dark !== "false",
     markdown: localStorage.markdown !== "false",
@@ -136,7 +140,17 @@ class Workspace extends Component {
     }
   };
   refresh = async () => {
-    const info = await this.props.api.request("info");
+    // A slow pre-submit poll must not reopen the task slot or rewind progress.
+    const revision = ++this.revision;
+    let info;
+    try {
+      info = await this.props.api.request("info");
+    } catch (error) {
+      if (revision < this.applied) return this.state.info;
+      throw error;
+    }
+    if (revision < this.applied) return this.state.info;
+    this.applied = revision;
     let initial = {};
     if (!this.state.options) {
       let saved;
@@ -170,6 +184,8 @@ class Workspace extends Component {
       const issue = info.download_issue;
       if (
         issue?.access &&
+        !info.active &&
+        issue.id === info.latest &&
         issue.id !== sessionStorage.getItem("paranoid.accessIssue") &&
         !document.querySelector("dialog[open]")
       ) {
@@ -177,18 +193,15 @@ class Workspace extends Component {
         this.retryDownload();
       }
     });
-    if (
-      this.install &&
-      info.history.includes(this.install.id) &&
-      !info.active
-    ) {
-      const { file, previous, source } = this.install;
+    if (this.install && !info.active) {
+      const { id, file, previous, source } = this.install;
       this.install = null;
       if (
+        id === info.latest &&
         info.status === "Finished" &&
         info.models.includes(file) &&
-        this.state.options?.file === previous &&
-        file !== previous
+        file !== this.state.options.file &&
+        previous === this.selection()
       )
         this.selectFile(file, info, source);
     }
@@ -229,8 +242,27 @@ class Workspace extends Component {
       this.poll,
     );
   };
+  selection = () => {
+    const { options, preset, permissions, externalApi } = this.state;
+    return JSON.stringify([preset, options, permissions, !!externalApi]);
+  };
   start = async (route, data) => {
-    const result = await this.props.api.request(route, data);
+    if (this.launching || this.blocked())
+      throw Error("Wait for the current operation to finish.");
+    const previous = this.selection();
+    const keepConversation = route === "download" && !!this.state.parent;
+    this.launching = true;
+    this.setState({ submitting: true });
+    let result;
+    try {
+      result = await this.props.api.request(
+        route,
+        keepConversation ? { ...data, keep_conversation: true } : data,
+      );
+    } finally {
+      this.launching = false;
+      this.setState({ submitting: false }, this.poll);
+    }
     if (route === "download") {
       this.install = {
         id: result.id,
@@ -239,17 +271,72 @@ class Workspace extends Component {
           repo: data.repo,
           folder: data.file.slice(0, data.file.lastIndexOf("/") + 1),
         },
-        previous: this.state.options.file,
+        previous,
       };
     }
-    document.querySelector("#models").close();
+    document.querySelector("#models")?.close();
     this.setState({ visible: false });
     if (route === "import") this.open(result.id);
     else {
       this.latest = result.id;
-      this.setState({ session: new Session(result.id), parent: "" }, this.poll);
+      this.applied = ++this.revision;
+      this.setState(({ info }) => ({
+        ...(!keepConversation && {
+          session: new Session(result.id),
+          parent: "",
+        }),
+        info: {
+          ...info,
+          active: result.id,
+          latest: result.id,
+          status: "Starting",
+          error: "",
+          stats: null,
+          transfer: null,
+          model_phase: "idle",
+          can_pause: false,
+        },
+      }));
     }
   };
+  blocked = () => {
+    const { info, connection, submitting } = this.state;
+    return !!(
+      submitting ||
+      connection ||
+      info.active ||
+      info.uploading ||
+      info.recovery_required
+    );
+  };
+  control = (action, id) =>
+    this.act(async () => {
+      if (!id || this.state.info.active !== id) return;
+      // Stop may supersede a pending pause/resume. Late replies belong to
+      // their original task and cannot unlock or report on its successor.
+      const pending = this.command;
+      if (
+        pending?.id === id &&
+        (action !== "stop" || pending.action === "stop")
+      )
+        return;
+      const command = (this.command = { id, action });
+      this.setState({ command });
+      try {
+        await this.props.api.request(action, { id });
+        if (this.command !== command || this.state.info.active !== id) return;
+        this.applied = ++this.revision;
+        await this.refresh();
+      } catch (error) {
+        if (this.command === command && this.state.info.active === id)
+          throw error;
+      } finally {
+        if (this.command === command) {
+          this.command = null;
+          this.setState({ command: null }, this.poll);
+        }
+      }
+    });
   manage = () => this.showLibrary(null);
   retryDownload = () => this.showLibrary(this.state.info.download_issue);
   showLibrary = (retry) =>
@@ -264,14 +351,22 @@ class Workspace extends Component {
       this.state.options,
       file,
     );
+    this.select(
+      preset,
+      !preset && source ? { ...options, ...source } : options,
+    );
+  };
+  select = (preset, options) => {
+    const isolated = modelCard(this.state.info, options.file)?.isolated;
     this.setState(
-      {
+      ({ permissions }) => ({
         preset,
-        options: !preset && source ? { ...options, ...source } : options,
-        ...(modelCard(info, file)?.isolated
-          ? { permissions: { external: false, access: false, internet: false } }
-          : {}),
-      },
+        options,
+        externalApi: null,
+        permissions: isolated
+          ? { external: false, access: false, internet: false }
+          : { ...permissions, external: false },
+      }),
       () => this.share(["preset", "options", "permissions"]),
     );
   };
@@ -289,8 +384,17 @@ class Workspace extends Component {
   render({ api }, state) {
     const { info, dark, options, visible, connection } = state;
     const status = connection ? "Offline" : info?.status || "Connecting";
+    const command = state.command?.id === info?.active && state.command?.action;
     const props = {
       ...state,
+      choice:
+        info &&
+        modelChoice(info, options, state.externalApi, state.permissions),
+      operation: info && activity(info),
+      blocked: info && this.blocked(),
+      control: (action) => this.control(action, info.active),
+      controlling: !!command,
+      stopping: command === "stop" || info?.status === "Stopping",
       api,
       act: this.act,
       manage: this.manage,
@@ -313,8 +417,8 @@ class Workspace extends Component {
             <button
               id="stopDrawer"
               title="Stop task"
-              disabled={status === "Stopping"}
-              onClick={this.act(() => api.request("stop", { id: info.active }))}
+              disabled={props.stopping}
+              onClick={props.control("stop")}
             >
               <Square />
             </button>
@@ -356,6 +460,7 @@ class Workspace extends Component {
               setProject={this.set("project")}
               setPermissions={this.set("permissions")}
               setOptions={this.set("options")}
+              select={this.select}
               setPreset={this.set("preset")}
               openHost={() =>
                 this.setState({ hostOpen: { options, prompt: state.prompt } })

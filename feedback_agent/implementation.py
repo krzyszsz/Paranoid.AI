@@ -4,7 +4,7 @@ import hashlib
 import json
 from typing import Any
 
-from .bounds import clamp_text
+from .bounds import attempt_numbers, clamp_text, reached
 from .component import WorkflowComponent
 from .prompts import (
     ANTI_TUNNEL_VISION_GUIDANCE,
@@ -31,20 +31,19 @@ class Implementation(WorkflowComponent):
         *,
         inherited_rework: bool = False,
     ) -> dict:
-        """Run bounded implement/review attempts for one validated plan step."""
+        """Run implement/review attempts for one validated plan step."""
         attempts: list[dict[str, Any]] = []
         unchanged_evidence_count = 0
         unchanged_artifact_count = 0
         last_progress_signature = ""
         last_artifact_signature = ""
         reassessment_signature = ""
-        implementation_budget = max(1, self.agent.config.phases.implementation.max_iterations)
-        allocated_review_attempts = max(1, (
-            max(0, self.agent.config.review_policy.hard_pushback_iterations)
-            + max(0, self.agent.config.review_policy.compromise_iterations)
-        ))
-        max_attempts = min(implementation_budget, allocated_review_attempts)
-        for attempt in range(1, max_attempts + 1):
+        max_attempts = self.agent.config.review_policy.step_limit(
+            self.agent.config.phases.implementation.max_iterations
+        )
+        no_progress_threshold = self.agent.config.resolution_policy.max_same_error_repeats
+        for attempt in attempt_numbers(max_attempts):
+            can_retry = not reached(attempt, max_attempts)
             critical_reasoning = self.agent.model_turns.critical_reasoning_for_iteration(
                 attempt,
                 inherited_rework=inherited_rework,
@@ -224,7 +223,7 @@ class Implementation(WorkflowComponent):
                         self.agent.runbook.append_plan_note(f"[{step['id']}] cannot resolve: {reassessment_summary}")
                         self.agent.runbook.write_plan_doc()
                         return {"step_id": step["id"], "status": "cannot_resolve", "attempts": attempts}
-                    if attempt < max_attempts:
+                    if can_retry:
                         self.agent.conversation.append(
                             "user",
                             self.next_implementation_directive(
@@ -284,7 +283,6 @@ class Implementation(WorkflowComponent):
                     "attempts": attempts,
                     "resolution": resolution,
                 }
-            no_progress_threshold = max(1, self.agent.config.resolution_policy.max_same_error_repeats)
             guard_repeat_count = (
                 unchanged_evidence_count
                 if progress_signature
@@ -294,8 +292,8 @@ class Implementation(WorkflowComponent):
                 status == "needs_rework"
                 and not reassessment_signature
                 and guard_signature
-                and guard_repeat_count >= no_progress_threshold
-                and attempt < max_attempts
+                and reached(guard_repeat_count, no_progress_threshold)
+                and can_retry
             ):
                 reassessment_signature = guard_signature
                 attempts[-1]["no_progress_guard"] = {
@@ -313,16 +311,16 @@ class Implementation(WorkflowComponent):
                     "the next model turn must reassess the blocker before editing.",
                 )
             elif (
-                attempt < max_attempts
+                can_retry
                 and bool(progress_signature)
-                and unchanged_evidence_count < no_progress_threshold
-                and unchanged_artifact_count >= no_progress_threshold
+                and not reached(unchanged_evidence_count, no_progress_threshold)
+                and reached(unchanged_artifact_count, no_progress_threshold)
             ):
                 self.agent.runbook.append_plan_note(
                     f"[{step['id']}] artifact state repeated {unchanged_artifact_count} times while repair evidence "
                     "changed; the next model turn must distinguish an implementation defect from validator churn.",
                 )
-            if attempt < max_attempts:
+            if can_retry:
                 self.agent.conversation.append(
                     "user",
                     self.next_implementation_directive(
@@ -472,7 +470,8 @@ class Implementation(WorkflowComponent):
                 "wrong. Do not ignore a finding or assume it proves an implementation defect.\n"
             )
         progress_checkpoint = ""
-        if repeated_evidence_count >= max(1, self.agent.config.resolution_policy.max_same_error_repeats):
+        threshold = self.agent.config.resolution_policy.max_same_error_repeats
+        if reached(repeated_evidence_count, threshold):
             progress_checkpoint = (
                 "REPAIR_PROGRESS_CHECKPOINT:\n"
                 f"The last {repeated_evidence_count} unresolved reviews had the same validation outcome and "
@@ -483,7 +482,7 @@ class Implementation(WorkflowComponent):
                 "change or report that the step cannot currently be resolved. Do not repeat a near-identical "
                 "command or edit merely to consume another attempt.\n"
             )
-        elif repeated_artifact_count >= max(1, self.agent.config.resolution_policy.max_same_error_repeats):
+        elif reached(repeated_artifact_count, threshold):
             progress_checkpoint = (
                 "ARTIFACT_PROGRESS_CHECKPOINT:\n"
                 f"The project artifact snapshot has stayed unchanged for {repeated_artifact_count} unresolved "

@@ -8,6 +8,14 @@ export class LocalApi {
       response = await fetch("/" + route, {
         headers: { "X-Session": this.key },
         method: data ? "POST" : "GET",
+        // A dead connection must not hold the polling loop forever.
+        signal:
+          !data ||
+          ["pause", "resume", "pause-task", "resume-task", "stop"].includes(
+            route,
+          )
+            ? AbortSignal.timeout(15000)
+            : undefined,
         body: data instanceof File ? data : JSON.stringify(data),
       });
     } catch {
@@ -247,6 +255,20 @@ export function transcript(text) {
   return turns;
 }
 
+export const retryDefaults = {
+  retries: 1,
+  analysis_attempts: 2,
+  requirements_attempts: 2,
+  plan_attempts: 2,
+  repairs: 7,
+  pushbacks: 3,
+  compromises: 4,
+  final_reviews: 1,
+  repeat_limit: 2,
+  request_attempts: 2,
+  compaction_retries: 1,
+};
+
 // Engine metadata comes from the built-in card, never the editable tab state.
 export function profile({
   description,
@@ -263,25 +285,85 @@ export function profile({
     memory: 48,
     top_k: 20,
     top_p: 0.95,
-    analysis_attempts: 2,
-    requirements_attempts: 2,
-    plan_attempts: 2,
-    request_attempts: 2,
-    compaction_retries: 1,
-    repeat_limit: 2,
-    retries: 1,
+    ...retryDefaults,
     critical: 0,
     layers: 999,
     lazy: false,
-    repairs: 7,
-    pushbacks: 3,
-    compromises: 4,
-    final_reviews: 1,
     ...settings,
   };
 }
 export const modelName = (file) =>
   file?.replace(/-00001-of-\d{5}/, "").replace(/\.gguf$/, "") || "";
+
+export const modelLabel = (info, file) =>
+  modelCard(info, file)?.label || modelName(file);
+
+// The editor describes the next task, never the running server.
+export function modelChoice(info, options, externalApi, permissions) {
+  if (externalApi || permissions.external)
+    return {
+      external: true,
+      name: externalApi
+        ? externalApi.model || "External API"
+        : "Server endpoint",
+      status: "External",
+    };
+  const { file } = options;
+  const installed = info.models.includes(file);
+  const available =
+    installed ||
+    modelCard(info, file) ||
+    Object.values(info.custom).some(
+      (p) =>
+        p.file === file &&
+        p.repo &&
+        p.repo === options.repo &&
+        (p.folder || "") === (options.folder || ""),
+    );
+  return {
+    name: modelLabel(info, file),
+    installed,
+    needsInstall: !available,
+    status:
+      info.transfer?.model === file
+        ? info.transfer.paused
+          ? "Download paused"
+          : "Installing"
+        : installed
+          ? "Loads on send"
+          : !available
+            ? "Install first"
+            : info.unfinished.includes(file)
+              ? "Resumes on send"
+              : "Downloads on send",
+  };
+}
+
+export function activity(info) {
+  const { active, transfer, stats, status, model_phase: phase } = info;
+  if (!active) return info.uploading ? { phase: "Uploading" } : null;
+  const file = transfer?.model || stats?.model;
+  const remote = stats?.engine === "External";
+  const name = remote ? file : modelLabel(info, file);
+  if (status === "Stopping") return { phase: "Stopping", name, file };
+  if (transfer)
+    return { phase: transfer.paused ? "Paused" : transfer.phase, name, file };
+  if (phase === "unloading") return { phase: "Unloading", name, file };
+  if (info.can_pause && (status === "Paused" || status === "Pausing"))
+    return { phase: status, name, file, step: remote ? "External" : "Loaded" };
+  if (phase === "loading") return { phase: "Loading", name, file };
+  if (phase === "unknown") return { phase: "Checking cleanup", name, file };
+  if (!remote && phase !== "loaded") return { phase: "Preparing", name, file };
+  const step = stats?.live
+    ? stats.live.generated
+      ? "Generating"
+      : "Reading prompt"
+    : stats?.calls
+      ? "Working"
+      : "";
+  return { phase: remote ? "External" : "Loaded", name, file, step };
+}
+
 export function chooseModel(profiles, current, file) {
   const matches = Object.entries(profiles).filter(([, p]) => p.file === file);
   // One GGUF can be shared by several GPU budgets.

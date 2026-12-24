@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from .bounds import reached
 from .component import WorkflowComponent
 from .prompts import (
     ANTI_TUNNEL_VISION_GUIDANCE,
@@ -28,7 +29,7 @@ class Completion(WorkflowComponent):
     def final_review_phase(self, step_results: list[dict[str, Any]]) -> dict:
         """Run whole-project review after individual plan steps complete."""
         iterations: list[dict[str, Any]] = []
-        max_corrections = max(0, self.agent.config.review_policy.final_review_iterations)
+        max_corrections = self.agent.config.review_policy.final_review_iterations
         corrections_used = 0
         attempt = 1
         while True:
@@ -54,7 +55,7 @@ class Completion(WorkflowComponent):
                     "approach review will decide whether to retry or stop."
                 )
                 break
-            if corrections_used >= max_corrections:
+            if reached(corrections_used, max_corrections):
                 iterations.append(item)
                 break
             correction = self.final_correction_pass(attempt, review)
@@ -194,8 +195,8 @@ class Completion(WorkflowComponent):
         satisfied narrow tests while missing the user's broader intent.
         """
         available_evidence = self.approach_review_evidence_catalog(step_results, final_review)
-        remaining_attempts = max(0, self.agent.config.loop.max_approach_reattempts - approach_attempt)
-        retry_available = remaining_attempts > 0
+        limit = self.agent.config.loop.max_approach_reattempts
+        retry_available = not reached(approach_attempt, limit)
         final_status = self.agent._final_status(step_results, final_review)
         choices = ["stop_unresolved"]
         guidance = []
@@ -210,8 +211,8 @@ class Completion(WorkflowComponent):
         prompt = {
             "phase": "APPROACH_REVIEW_PHASE",
             "approach_attempt": approach_attempt,
-            "max_approach_reattempts": self.agent.config.loop.max_approach_reattempts,
-            "remaining_approach_attempts": remaining_attempts,
+            "max_approach_reattempts": limit,
+            "remaining_approach_attempts": "unlimited" if limit is None else max(0, limit - approach_attempt),
             "retry_available": retry_available,
             "workflow_final_status": final_status,
             "available_evidence": available_evidence,

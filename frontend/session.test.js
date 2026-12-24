@@ -2,12 +2,46 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   Session,
+  activity,
+  modelChoice,
   profile,
   chooseModel,
   transcript,
   restoreWorkspace,
   rememberWorkspace,
 } from "./session.js";
+
+test("installed files never imply loaded models; the live model belongs to the task", () => {
+  const info = {
+    presets: { local: { file: "a.gguf", label: "First" } },
+    unfinished: [],
+    models: ["b.gguf"],
+    custom: {},
+  };
+  assert.equal(activity(info), null);
+  const selected = (file) => modelChoice(info, { file }, null, {});
+  assert.equal(selected("a.gguf").status, "Downloads on send");
+  assert.equal(selected("b.gguf").status, "Loads on send");
+  assert.ok(selected("custom.gguf").needsInstall);
+  info.unfinished.push("a.gguf");
+  assert.equal(selected("a.gguf").status, "Resumes on send");
+  info.active = "running";
+  info.stats = { model: "a.gguf", live: { generated: 9 } };
+  for (const phase of ["loading", "loaded", "unloading"]) {
+    const operation = activity({ ...info, model_phase: phase });
+    assert.equal(operation.name, "First");
+    assert.equal(operation.phase.toLowerCase(), phase);
+    assert.equal(operation.step, phase === "loaded" ? "Generating" : undefined);
+  }
+  info.stats = { engine: "External", model: "team/remote" };
+  assert.equal(activity(info).name, "team/remote");
+  assert.equal(activity(info).phase, "External");
+  assert.equal(
+    modelChoice(info, {}, null, { external: true }).name,
+    "Server endpoint",
+  );
+  assert.equal(activity({ ...info, status: "Stopping" }).phase, "Stopping");
+});
 test("shared weights preserve the chosen VRAM tier and never leak placement into custom models", () => {
   const presets = {
     8: { file: "shared", vram: 8 },

@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .bounds import attempt_numbers, reached
 from .component import WorkflowComponent
 from .prompts import (
     ANTI_TUNNEL_VISION_GUIDANCE,
@@ -216,7 +217,7 @@ class Planning(WorkflowComponent):
         iterations: list[dict[str, Any]] = []
         latest: dict[str, Any] = {}
         review: dict[str, Any] = {}
-        for index in range(1, self.agent.config.phases.requirements_refinement.max_iterations + 1):
+        for index in attempt_numbers(self.agent.config.phases.requirements_refinement.max_iterations):
             critical_reasoning = self.agent.model_turns.critical_reasoning_for_iteration(
                 index,
                 inherited_rework=bool(extra_context),
@@ -325,6 +326,9 @@ class Planning(WorkflowComponent):
                     self.agent.runbook.append_plan_note(f"[requirements] resolved after iteration {index}: {doc_review.get('summary', '')}")
                 return {"status": review_status, "iterations": iterations}
             self.agent.last_requirements_review = self.agent.context.compact_review_for_transcript(review)
+            if review_status == "cannot_resolve":
+                self.agent.runbook.write_requirements_doc(review)
+                return {"status": review_status, "iterations": iterations}
             self.agent.conversation.append(
                 "user",
                 review_directive_text(
@@ -421,7 +425,8 @@ class Planning(WorkflowComponent):
         """Block implementation until the ordered plan is executable and checkable."""
         iterations: list[dict[str, Any]] = []
         review: dict[str, Any] = {}
-        for index in range(1, self.agent.config.phases.plan_validation.max_iterations + 1):
+        limit = self.agent.config.phases.plan_validation.max_iterations
+        for index in attempt_numbers(limit):
             critical_reasoning = self.agent.model_turns.critical_reasoning_for_iteration(
                 index,
                 inherited_rework=inherited_rework,
@@ -464,7 +469,7 @@ class Planning(WorkflowComponent):
                             "note": blocker.get("last_review_summary", "Requirements change did not resolve."),
                         }),
                     }
-                if index >= self.agent.config.phases.plan_validation.max_iterations:
+                if reached(index, limit):
                     note = (
                         "Requirements changed on the final plan-validation iteration, so the revised plan has not "
                         "received a fresh validation review. Increase the plan-validation budget or retry the "

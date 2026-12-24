@@ -25,7 +25,7 @@ class ModelConfig:
     presence_penalty: float | None
     repeat_penalty: float | None
     request_timeout_seconds: int
-    retry_attempts: int
+    retry_attempts: int | None
     retry_sleep_seconds: int
     request_heartbeat_seconds: int
     preserve_reasoning: bool
@@ -74,7 +74,7 @@ class CompactionConfig:
     summary_max_tokens: int
     reasoning_budget_tokens: int = 1024
     critical_reasoning_budget_tokens: int = 4096
-    model_repair_attempts: int = 1
+    model_repair_attempts: int | None = 1
     initial_request_max_tokens: int = 0
     initial_request_reference_max_tokens: int = 8192
     source_max_tokens: int = 65536
@@ -92,12 +92,12 @@ class CompactionConfig:
 
 @dataclass(frozen=True)
 class LoopConfig:
-    max_approach_reattempts: int
+    max_approach_reattempts: int | None
 
 
 @dataclass(frozen=True)
 class PhaseLoopConfig:
-    max_iterations: int
+    max_iterations: int | None
 
 
 @dataclass(frozen=True)
@@ -110,7 +110,7 @@ class PhaseConfig:
 
 @dataclass(frozen=True)
 class ResolutionPolicy:
-    max_same_error_repeats: int
+    max_same_error_repeats: int | None
     allow_skip_with_note: bool
     stop_on_cannot_resolve: bool
 
@@ -122,9 +122,16 @@ class QualityPolicy:
 
 @dataclass(frozen=True)
 class ReviewPolicy:
-    hard_pushback_iterations: int
-    compromise_iterations: int
-    final_review_iterations: int
+    hard_pushback_iterations: int | None
+    compromise_iterations: int | None
+    final_review_iterations: int | None
+
+    def step_limit(self, implementation: int | None) -> int | None:
+        strict, compromise = self.hard_pushback_iterations, self.compromise_iterations
+        if strict is None or compromise is None:
+            return implementation
+        reviews = strict + compromise
+        return reviews if implementation is None else min(implementation, reviews)
 
 
 @dataclass(frozen=True)
@@ -363,7 +370,7 @@ def _model(data: dict[str, Any], *, base_url_override: str | None = None) -> Mod
         ),
         repeat_penalty=None if data.get("repeat_penalty") is None else float(data["repeat_penalty"]),
         request_timeout_seconds=int(data.get("request_timeout_seconds", 21_600)),
-        retry_attempts=int(data.get("retry_attempts", 20)),
+        retry_attempts=data.get("retry_attempts", 20),
         retry_sleep_seconds=int(data.get("retry_sleep_seconds", 30)),
         request_heartbeat_seconds=int(data.get("request_heartbeat_seconds", 30)),
         preserve_reasoning=bool(data.get("preserve_reasoning", True)),
@@ -378,7 +385,7 @@ def _model(data: dict[str, Any], *, base_url_override: str | None = None) -> Mod
 
 def _phase_loop(data: dict[str, Any], key: str, default: int) -> PhaseLoopConfig:
     value = data.get(key, {})
-    return PhaseLoopConfig(max_iterations=int(value.get("max_iterations", default)))
+    return PhaseLoopConfig(max_iterations=value.get("max_iterations", default))
 
 
 def _phases(data: dict[str, Any]) -> PhaseConfig:
@@ -394,7 +401,7 @@ def _phases(data: dict[str, Any]) -> PhaseConfig:
 def _resolution_policy(data: dict[str, Any]) -> ResolutionPolicy:
     policy = data.get("resolution_policy", {})
     return ResolutionPolicy(
-        max_same_error_repeats=int(policy.get("max_same_error_repeats", 2)),
+        max_same_error_repeats=policy.get("max_same_error_repeats", 2),
         allow_skip_with_note=bool(policy.get("allow_skip_with_note", True)),
         stop_on_cannot_resolve=bool(policy.get("stop_on_cannot_resolve", False)),
     )
@@ -410,9 +417,9 @@ def _quality_policy(data: dict[str, Any]) -> QualityPolicy:
 def _review_policy(data: dict[str, Any]) -> ReviewPolicy:
     policy = data.get("review_policy", {})
     return ReviewPolicy(
-        hard_pushback_iterations=int(policy.get("hard_pushback_iterations", 3)),
-        compromise_iterations=int(policy.get("compromise_iterations", 4)),
-        final_review_iterations=int(policy.get("final_review_iterations", 1)),
+        hard_pushback_iterations=policy.get("hard_pushback_iterations", 3),
+        compromise_iterations=policy.get("compromise_iterations", 4),
+        final_review_iterations=policy.get("final_review_iterations", 1),
     )
 
 
@@ -524,6 +531,10 @@ def validate_config(config: AgentConfig) -> None:
     """Validate a fully constructed config, including runtime overrides."""
     errors: list[str] = []
 
+    def limit(field: str, value: int | None, minimum: int = 1) -> None:
+        if value is not None and (type(value) is not int or value < minimum):
+            errors.append(f"{field} must be null or an integer of at least {minimum}")
+
     for label, model in (
         ("implementation_model", config.implementation_model),
         ("feedback_model", config.feedback_model),
@@ -550,8 +561,7 @@ def validate_config(config: AgentConfig) -> None:
             errors.append(f"{label}.repeat_penalty must be greater than zero")
         if model.request_timeout_seconds < 0:
             errors.append(f"{label}.request_timeout_seconds must be nonnegative")
-        if model.retry_attempts <= 0:
-            errors.append(f"{label}.retry_attempts must be greater than zero")
+        limit(f"{label}.retry_attempts", model.retry_attempts)
         if model.retry_sleep_seconds < 0:
             errors.append(f"{label}.retry_sleep_seconds must be zero or greater")
         if model.request_heartbeat_seconds < 0:
@@ -647,8 +657,7 @@ def validate_config(config: AgentConfig) -> None:
     ):
         if int(getattr(compaction, field)) <= 0:
             errors.append(f"context_compaction.{field} must be greater than zero")
-    if compaction.model_repair_attempts < 0:
-        errors.append("context_compaction.model_repair_attempts must be zero or greater")
+    limit("context_compaction.model_repair_attempts", compaction.model_repair_attempts, 0)
     if compaction.critical_reasoning_budget_tokens < compaction.reasoning_budget_tokens:
         errors.append(
             "context_compaction.critical_reasoning_budget_tokens must be at least reasoning_budget_tokens"
@@ -666,21 +675,14 @@ def validate_config(config: AgentConfig) -> None:
             "context_compaction.workspace_snapshot_max_chars must be at least workspace_file_max_bytes"
         )
 
-    if config.loop.max_approach_reattempts <= 0:
-        errors.append("loop.max_approach_reattempts must be greater than zero")
+    limit("loop.max_approach_reattempts", config.loop.max_approach_reattempts)
     for field in ("analysis", "requirements_refinement", "plan_validation", "implementation"):
-        if getattr(config.phases, field).max_iterations <= 0:
-            errors.append(f"phases.{field}.max_iterations must be greater than zero")
-    if config.resolution_policy.max_same_error_repeats <= 0:
-        errors.append("resolution_policy.max_same_error_repeats must be greater than zero")
-    if config.review_policy.hard_pushback_iterations < 0:
-        errors.append("review_policy.hard_pushback_iterations must be zero or greater")
-    if config.review_policy.compromise_iterations < 0:
-        errors.append("review_policy.compromise_iterations must be zero or greater")
-    if config.review_policy.hard_pushback_iterations + config.review_policy.compromise_iterations <= 0:
+        limit(f"phases.{field}.max_iterations", getattr(config.phases, field).max_iterations)
+    limit("resolution_policy.max_same_error_repeats", config.resolution_policy.max_same_error_repeats)
+    for field in ("hard_pushback_iterations", "compromise_iterations", "final_review_iterations"):
+        limit(f"review_policy.{field}", getattr(config.review_policy, field), 0)
+    if config.review_policy.hard_pushback_iterations == config.review_policy.compromise_iterations == 0:
         errors.append("review policy must allocate at least one step-review iteration")
-    if config.review_policy.final_review_iterations < 0:
-        errors.append("review_policy.final_review_iterations must be zero or greater")
 
     research = config.web_research
     for field in ("max_search_results", "max_pages", "timeout_seconds", "max_page_bytes", "excerpt_chars"):
@@ -766,7 +768,7 @@ def config_from_dict(raw_data: dict, repo_root: Path) -> AgentConfig:
         ),
         context_compaction=CompactionConfig(**data["context_compaction"]),
         loop=LoopConfig(
-            max_approach_reattempts=int(data.get("loop", {}).get("max_approach_reattempts", 5)),
+            max_approach_reattempts=data.get("loop", {}).get("max_approach_reattempts", 5),
         ),
         phases=_phases(data),
         resolution_policy=_resolution_policy(data),

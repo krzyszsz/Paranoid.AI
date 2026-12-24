@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import TextIO
 
 from . import telemetry
+from .bounds import attempt_numbers, reached
 from .config import ModelConfig
 
 MIN_MODEL_RESPONSE_BYTES = 1_000_000
@@ -66,19 +67,19 @@ class ModelRequestRetrier:
     def __init__(
         self,
         *,
-        attempts: int,
+        attempts: int | None,
         sleep_seconds: int,
         sleep: Callable[[float], None] = time.sleep,
         stream: TextIO = sys.stderr,
     ):
-        self.attempts = max(1, attempts)
+        self.attempts = None if attempts is None else max(1, attempts)
         self.sleep_seconds = max(0, sleep_seconds)
         self.sleep = sleep
         self.stream = stream
 
     def run(self, operation: Callable[[], str]) -> str:
         last_error: BaseException | None = None
-        for attempt in range(1, self.attempts + 1):
+        for attempt in attempt_numbers(self.attempts):
             try:
                 return operation()
             except (
@@ -94,10 +95,9 @@ class ModelRequestRetrier:
                 last_error = exc
                 if not self._is_retryable(exc):
                     raise
-                remaining = self.attempts - attempt
-                if remaining <= 0:
+                if reached(attempt, self.attempts):
                     break
-                self._log_retry(attempt, remaining, exc)
+                self._log_retry(attempt, exc)
                 if self.sleep_seconds:
                     self.sleep(self.sleep_seconds)
         raise RuntimeError(f"model request failed after {self.attempts} attempts: {last_error}") from last_error
@@ -109,10 +109,12 @@ class ModelRequestRetrier:
             return True
         return exc.code in {408, 409, 425, 429} or 500 <= exc.code < 600
 
-    def _log_retry(self, attempt: int, remaining: int, exc: BaseException) -> None:
+    def _log_retry(self, attempt: int, exc: BaseException) -> None:
+        total = self.attempts
+        remaining = "no retry limit" if total is None else f"{total - attempt} attempts left"
         print(
-            f"[model-retry] request failed on attempt {attempt}/{self.attempts}: "
-            f"{exc!r}. Retrying in {self.sleep_seconds}s; {remaining} attempts left.",
+            f"[model-retry] request failed on attempt {attempt}/{total or 'unlimited'}: "
+            f"{exc!r}. Retrying in {self.sleep_seconds}s; {remaining}.",
             file=self.stream,
             flush=True,
         )
@@ -406,6 +408,7 @@ class OpenAICompatClient:
             return format_assistant_message(msg, preserve_reasoning=self.cfg.preserve_reasoning)
 
         def send_with_heartbeat() -> str:
+            telemetry.checkpoint()
             if measured is None:
                 estimate = sum(max(1, len(message["content"]) // 4) for message in messages)
                 input_tokens = f"~{estimate}"
@@ -417,10 +420,12 @@ class OpenAICompatClient:
                 file=sys.stderr,
                 flush=True,
             )
-            return ModelRequestHeartbeat(
+            response = ModelRequestHeartbeat(
                 interval_seconds=self.cfg.request_heartbeat_seconds,
                 health_check=self.health_status,
             ).run(request_label, send_once)
+            telemetry.checkpoint()
+            return response
 
         return ModelRequestRetrier(
             attempts=self.cfg.retry_attempts if retry_attempts is None else retry_attempts,

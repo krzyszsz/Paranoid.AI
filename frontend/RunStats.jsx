@@ -28,7 +28,7 @@ function time(seconds) {
     .join(":");
 }
 
-export function RunStats({ data: d, active }) {
+export function RunStats({ data: d, active, operation }) {
   const dialog = useRef(null);
   const hw = d.machine || {};
   const live = active && d.live;
@@ -40,15 +40,9 @@ export function RunStats({ data: d, active }) {
       : d.last.input + (d.last.output || 0);
   const input =
     live?.processed != null ? (d.input || 0) + live.processed : d.input;
-  const phase = live
-    ? live.generated
-      ? "Generating"
-      : "Reading prompt"
-    : active
-      ? d.calls
-        ? "Running"
-        : "Starting"
-      : "Run statistics";
+  const phase = active
+    ? [operation.phase, operation.step].filter(Boolean).join(" · ")
+    : "Run statistics";
   const fields = [
     ["Elapsed", time(d.elapsed)],
     ...(d.deadline_minutes

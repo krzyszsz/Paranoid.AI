@@ -12,6 +12,8 @@ from paranoid_ai.server import API, Controller
 
 class Fake:
     local = Mock(container=None)
+    model_phase = "loaded"
+    control_dir = None
     host = "/data"
     external = False
 

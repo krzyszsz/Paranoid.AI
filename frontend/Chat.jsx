@@ -29,9 +29,8 @@ function bytes(value) {
   return (value / 1024 ** unit).toFixed(1) + ["", " KiB", " MiB", " GiB"][unit];
 }
 
-function DownloadProgress({ info, api, act }) {
-  const { file, total, received, phase, paused, part, parts, queued } =
-    info.transfer;
+function DownloadProgress({ info, control, controlling, operation }) {
+  const { file, total, received, paused, part, parts, queued } = info.transfer;
   const percent = total
     ? Math.min(100, Math.floor((100 * received) / total))
     : null;
@@ -40,8 +39,9 @@ function DownloadProgress({ info, api, act }) {
     <div id="transfer" data-paused={paused}>
       <div>
         <div class="transfer-heading">
-          <strong role="status">
-            {paused ? "Paused" : phase} {parts > 1 && "· " + part + "/" + parts}
+          <strong role="status" title={operation.file}>
+            {operation.phase} {parts > 1 && "· " + part + "/" + parts} ·{" "}
+            {operation.name}
           </strong>
           <span>{percent !== null && percent + "%"}</span>
         </div>
@@ -66,9 +66,8 @@ function DownloadProgress({ info, api, act }) {
         id="pauseDownload"
         title={label}
         aria-label={label}
-        onClick={act(() =>
-          api.request(paused ? "resume" : "pause", { id: info.active }),
-        )}
+        disabled={controlling}
+        onClick={control(paused ? "resume" : "pause")}
       >
         {paused ? <Play /> : <Pause />}
       </button>
@@ -132,6 +131,13 @@ export function Chat({
   api,
   options,
   permissions,
+  choice,
+  operation,
+  control,
+  controlling,
+  stopping,
+  blocked,
+  submitting,
   project,
   start,
   session,
@@ -151,22 +157,15 @@ export function Chat({
   setAttachments,
 }) {
   const [uploading, setUploading] = useState(false);
-  const [sending, setSending] = useState(false);
   const text = session.text;
-  const external = permissions.external || !!externalApi;
-  const missing = !external && !info.models.includes(options.file);
-  const canInstall =
-    Object.values(info.presets).some((p) => p.file === options.file) ||
-    Object.values(info.custom).some(
-      (p) =>
-        p.file === options.file &&
-        p.repo &&
-        p.repo === options.repo &&
-        (p.folder || "") === (options.folder || ""),
-    );
+  const { external, needsInstall } = choice;
+  const paused = info.status === "Paused";
+  const pausing = info.status === "Pausing";
+  const resume = paused || pausing;
   const stats =
     info.active && info.active === session.id ? info.stats : session.stats;
   const submit = act(async () => {
+    if (blocked || uploading) return;
     if (!prompt.trim()) return document.querySelector("#prompt").focus();
     if (prompt.length > 262144) return;
     if (external && !permissions.internet)
@@ -178,36 +177,34 @@ export function Chat({
       (!externalApi.base_url.trim() || !externalApi.model.trim())
     )
       throw Error("Enter the API base URL and model ID under Model.");
-    if (missing && !canInstall) return manage();
-    if (sending) return;
-    setSending(true);
-    try {
-      const files = attachments.filter((name) =>
-        prompt.includes("/project/" + name),
-      );
-      await start("run", {
-        ...options,
-        ...permissions,
-        ...(externalApi && { external: true, external_api: externalApi }),
-        mode,
-        project,
-        prompt,
-        parent,
-        attachments: files,
-      });
-      setAttachments((current) =>
-        current.filter((name) => !attachments.includes(name)),
-      );
-      write((p) => (p === prompt ? "" : p));
-    } finally {
-      setSending(false);
-    }
+    if (needsInstall) return manage();
+    const files = attachments.filter((name) =>
+      prompt.includes("/project/" + name),
+    );
+    await start("run", {
+      ...options,
+      ...permissions,
+      ...(externalApi && { external: true, external_api: externalApi }),
+      mode,
+      project,
+      prompt,
+      parent,
+      attachments: files,
+    });
+    setAttachments((current) =>
+      current.filter((name) => !attachments.includes(name)),
+    );
+    write((p) => (p === prompt ? "" : p));
   });
   const attach = act(async (e) => {
     const files =
       e.dataTransfer?.files || e.clipboardData?.files || e.target.files;
     if (!files?.length) return;
     e.preventDefault();
+    if (blocked || uploading)
+      throw Error(
+        "Wait for the current operation to finish before attaching an image.",
+      );
     if (!permissions.access || !project)
       throw Error("Attachments require a project with file access.");
     setUploading(true);
@@ -279,6 +276,7 @@ export function Chat({
         </button>
         <button
           id="import"
+          disabled={blocked}
           title="Import conversation"
           onClick={() => document.querySelector("#archive").click()}
         >
@@ -320,6 +318,7 @@ export function Chat({
           key={session.id}
           data={stats}
           active={info.active === session.id}
+          operation={operation}
         />
       )}
       <Transcript id={session.id} text={text} markdown={markdown} />
@@ -345,22 +344,31 @@ export function Chat({
           </button>
         )}
         {info.transfer && info.status !== "Stopping" ? (
-          <DownloadProgress info={info} api={api} act={act} />
+          <DownloadProgress {...{ info, control, controlling, operation }} />
         ) : (
-          info.active && (
-            <div id="working" role="status">
-              <LoaderCircle />
-              {info.status === "Stopping"
-                ? "Stopping"
-                : info.status === "Downloading"
-                  ? "Downloading model"
-                  : stats?.live
-                    ? stats.live.generated
-                      ? "Generating"
-                      : "Reading prompt"
-                    : stats?.calls
-                      ? "Working"
-                      : "Starting task"}
+          (operation || submitting) && (
+            <div id="working">
+              <div role="status" title={operation?.file}>
+                {paused ? <Pause /> : <LoaderCircle class="spin" />}
+                <span>{operation?.phase || "Starting"}</span>
+                {operation?.name && <strong>{operation.name}</strong>}
+                {operation?.step && <span>{operation.step}</span>}
+              </div>
+              {info.can_pause && (
+                <button
+                  id="pauseTask"
+                  aria-label={resume ? "Resume task" : "Pause task"}
+                  title={
+                    resume
+                      ? "Resume task"
+                      : "Pause between model calls. The model stays loaded and deadlines still apply."
+                  }
+                  disabled={controlling}
+                  onClick={control(resume ? "resume-task" : "pause-task")}
+                >
+                  {resume ? <Play /> : <Pause />}
+                </button>
+              )}
             </div>
           )
         )}
@@ -369,9 +377,17 @@ export function Chat({
             (prompt.length > 262144 &&
               "Draft too large to sync or send. Shorten it to 262,144 characters or use a project file.") ||
             error ||
+            (info.recovery_required &&
+              (info.error ||
+                "Restart the controller to recover before running a task.")) ||
             (info.download_issue?.id !== info.latest && info.error) ||
             (info.download_issue && !info.active ? (
-              <button id="retryDownload" onClick={retryDownload}>
+              <button
+                id="retryDownload"
+                title={info.download_issue.file}
+                disabled={blocked}
+                onClick={retryDownload}
+              >
                 <RefreshCw />{" "}
                 {info.download_issue.access
                   ? "Check access and retry"
@@ -400,7 +416,7 @@ export function Chat({
               if (
                 (e.ctrlKey || e.metaKey) &&
                 e.key === "Enter" &&
-                !info.active &&
+                !blocked &&
                 !uploading
               )
                 submit();
@@ -410,7 +426,7 @@ export function Chat({
             <button
               title="Attach project image"
               id="attach"
-              disabled={uploading || !permissions.access || !!info.active}
+              disabled={uploading || !permissions.access || blocked}
               onClick={() => document.querySelector("#image").click()}
             >
               <Paperclip />
@@ -453,35 +469,33 @@ export function Chat({
               <button
                 id="stop"
                 title="Stop"
-                disabled={info.status === "Stopping"}
-                onClick={act(() => api.request("stop", { id: info.active }))}
+                disabled={stopping}
+                onClick={control("stop")}
               >
                 <Square />
               </button>
             ) : (
               <button
                 id="send"
-                title="Run task"
-                disabled={uploading || sending || prompt.length > 262144}
+                title={needsInstall ? "Install model first" : "Run task"}
+                disabled={uploading || blocked || prompt.length > 262144}
                 onClick={submit}
               >
-                <ArrowUp />
+                {needsInstall ? <Download /> : <ArrowUp />}
               </button>
             )}
           </div>
         </div>
         <div id="meta">
-          <span id="modelLabel">
-            {external
-              ? externalApi?.model || "External API"
-              : modelName(options.file)}
-            {missing && !info.transfer
-              ? canInstall
-                ? " · Downloads on first use"
-                : " · Not installed"
-              : ""}
+          <span id="modelLabel" title={external ? choice.name : options.file}>
+            {operation ? "Next · " : ""}
+            {choice.name}
             {options.mtp && !external ? " · MTP" : ""}
             {options.dflash && !external ? " · DFlash2" : ""}
+            {!external &&
+              !operation &&
+              !info.recovery_required &&
+              " · " + choice.status}
           </span>
           <span id="modelConfig">
             {options.deadline_minutes || options.request_minutes ? (

@@ -4,6 +4,7 @@ import json
 import secrets
 from typing import Any, Callable
 
+from .bounds import attempt_numbers, reached
 from .command_checks import CommandChecks
 from .completion import Completion
 from .config import AgentConfig
@@ -186,7 +187,8 @@ class FeedbackLoopAgent:
         partial_report = ""
         retry_context = ""
         baseline_attempted = False
-        for approach_attempt in range(1, self.config.loop.max_approach_reattempts + 1):
+        approach_limit = self.config.loop.max_approach_reattempts
+        for approach_attempt in attempt_numbers(approach_limit):
             self.runbook.append_plan_note(f"[approach {approach_attempt}] starting analysis and planning pass.")
             analysis_result = self.discovery.analysis_phase(extra_context=retry_context, approach_attempt=approach_attempt)
             phase_blocker = self._blocking_phase_step("analysis", analysis_result)
@@ -311,7 +313,7 @@ class FeedbackLoopAgent:
             else:
                 approach_review = self.completion.approach_review_phase(approach_attempt, step_results, final_review)
             final_status = self._final_status(step_results, final_review)
-            at_limit = approach_attempt >= self.config.loop.max_approach_reattempts
+            at_limit = reached(approach_attempt, approach_limit)
             if approach_review.get("decision") == "stop_unresolved":
                 if approach_review.get("status") == HARNESS_PROTOCOL_ERROR_STATUS:
                     # An invalid review cannot certify an otherwise successful run.

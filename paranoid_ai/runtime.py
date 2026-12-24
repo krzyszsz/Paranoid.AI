@@ -70,7 +70,7 @@ class PartialResult(RuntimeError):
     """A reviewed but incomplete result, distinct from a worker failure."""
 
 
-def stop(container):
+def stop(container, *, graceful=False):
     try:
         managed = docker(
             "inspect",
@@ -80,6 +80,9 @@ def stop(container):
         )
         if managed != "1":
             raise CleanupError(f"Refusing to remove unmanaged container {container}")
+        if graceful:
+            # A failed graceful stop still needs the owned-ID removal below.
+            docker("stop", "--time", "5", container, required=False)
         docker("rm", "-f", container)
     except CleanupError:
         raise
@@ -116,6 +119,12 @@ def integer(data, key, low, high):
     if type(value) is not int or not low <= value <= high:
         raise ValueError(f"{key} must be an integer between {low} and {high}")
     return value
+
+
+def retry_limit(data, key, minimum=1):
+    # configure has already filled in defaults. Explicit null is different
+    # from an omitted field (default) and from zero (no extra rounds).
+    return None if data[key] is None else integer(data, key, minimum, 1000000)
 
 
 TUNING_FIELDS = frozenset(
@@ -234,7 +243,7 @@ def configure(data, endpoint):
         raise ValueError(
             "Set normal thinking tokens above zero before setting a critical budget"
         )
-    if not data["pushbacks"] and not data["compromises"]:
+    if data["pushbacks"] == data["compromises"] == 0:
         raise ValueError("Keep at least one step review")
     prompt = data["prompt"]
     if not isinstance(prompt, str) or not prompt.strip():
@@ -266,7 +275,7 @@ def configure(data, endpoint):
                 top_k=integer(data, "top_k", 0, 500),
                 top_p=top_p,
                 min_p=min_p(data["file"]),
-                retry_attempts=integer(data, "request_attempts", 1, 1000000),
+                retry_attempts=retry_limit(data, "request_attempts"),
                 request_timeout_seconds=(data.get("request_minutes") or 0) * 60,
                 reasoning_budget_tokens=budget,
                 critical_reasoning_budget_tokens=critical,
@@ -279,19 +288,19 @@ def configure(data, endpoint):
                 live_turn_max_chars=0,
                 max_command_timeout_seconds=0,
             ),
-            loop=dict(max_approach_reattempts=integer(data, "retries", 1, 1000000)),
+            loop=dict(max_approach_reattempts=retry_limit(data, "retries")),
             phases=dict(
-                analysis=dict(max_iterations=integer(data, "analysis_attempts", 1, 1000000)),
-                requirements_refinement=dict(max_iterations=integer(data, "requirements_attempts", 1, 1000000)),
-                plan_validation=dict(max_iterations=integer(data, "plan_attempts", 1, 1000000)),
-                implementation=dict(max_iterations=integer(data, "repairs", 1, 1000000)),
+                analysis=dict(max_iterations=retry_limit(data, "analysis_attempts")),
+                requirements_refinement=dict(max_iterations=retry_limit(data, "requirements_attempts")),
+                plan_validation=dict(max_iterations=retry_limit(data, "plan_attempts")),
+                implementation=dict(max_iterations=retry_limit(data, "repairs")),
             ),
-            context_compaction=dict(model_repair_attempts=integer(data, "compaction_retries", 0, 1000000)),
-            resolution_policy=dict(max_same_error_repeats=integer(data, "repeat_limit", 1, 1000000)),
+            context_compaction=dict(model_repair_attempts=retry_limit(data, "compaction_retries", 0)),
+            resolution_policy=dict(max_same_error_repeats=retry_limit(data, "repeat_limit")),
             review_policy=dict(
-                hard_pushback_iterations=integer(data, "pushbacks", 0, 1000000),
-                compromise_iterations=integer(data, "compromises", 0, 1000000),
-                final_review_iterations=integer(data, "final_reviews", 0, 1000000),
+                hard_pushback_iterations=retry_limit(data, "pushbacks", 0),
+                compromise_iterations=retry_limit(data, "compromises", 0),
+                final_review_iterations=retry_limit(data, "final_reviews", 0),
             ),
             git_policy=dict(enabled=False),
         ),
@@ -415,10 +424,12 @@ class Llama:
     def close(self):
         container = self.container
         if container:
-            stop(container)
+            stop(container, graceful=True)
             self.container = None
 
     def start(self, data, log, cancel):
+        if self.container:
+            raise RuntimeError("The previous model has not unloaded yet.")
         if not self.local_api_key:
             return self._start(data, log, cancel)
         # The host launcher is unprivileged; the engine drops all capabilities
@@ -599,6 +610,9 @@ class Runtime:
     def __init__(self, root):
         self.telemetry = None
         self.worker = None
+        self.control_dir = None
+        self.run_lock = threading.Lock()
+        self.model_phase = "idle"
         self.cleanup_lock = threading.Lock()
         self.root = root
         mounts = json.loads(
@@ -623,6 +637,8 @@ class Runtime:
         # succeeds, and always attempt to free the model as well as the worker.
         with self.cleanup_lock:
             try:
+                if self.local.container:
+                    self.model_phase = "unloading"
                 try:
                     if self.worker:
                         stop(self.worker)
@@ -662,6 +678,19 @@ class Runtime:
         configure(data, "")
 
     def run(self, data, log, cancel):
+        # This lock belongs to the entire operation, not to the interrupt
+        # thread. A cancelling caller must never free a successor's engine.
+        if not self.run_lock.acquire(blocking=False):
+            raise RuntimeError("Another task is still using the runtime.")
+        try:
+            if self.worker or self.local.container:
+                raise CleanupError("The previous task has not been cleaned up.")
+            return self._run(data, log, cancel)
+        finally:
+            self.model_phase = "unknown" if self.local.container else "idle"
+            self.run_lock.release()
+
+    def _run(self, data, log, cancel):
         engine: Engine = (
             External(data, self.external)
             if data.get("external")
@@ -699,10 +728,17 @@ class Runtime:
             mount = ["-v", f"{self.host}/projects/{project.name}:/project"]
         else:
             mount = ["--tmpfs", "/project:exec,size=1g,mode=1777"]
+        if self.control_dir:
+            # Only the controller may create the pause marker. Never take a
+            # control mount or path from a submitted task or its project.
+            mount += ["-v", f"{self.host}/{self.control_dir.name}:/run/paranoid-task:ro"]
         try:
+            self.model_phase = "loading" if engine is self.local else "external"
             engine.start(data, log, cancel)
             if cancel.is_set():
                 return
+            if engine is self.local:
+                self.model_phase = "loaded"
             log("Running " + data["mode"])
             worker = create_container(
                 WORKER,

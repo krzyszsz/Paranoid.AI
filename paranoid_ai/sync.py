@@ -31,6 +31,8 @@ class Workspace:
             self.state.update(patch)
             if running is not None:
                 self.running = running
+                if not running and not self.clients:
+                    self.state.clear()
             self.revision += 1
 
     def publish(self, message):
@@ -107,7 +109,11 @@ class Workspace:
                 with self.lock:
                     self.clients -= 1
                     if not self.clients:
-                        self.state.clear()
+                        # A reload mid-task must not pair the active model's
+                        # options with the next model's preset. Never retain
+                        # the draft, attachments or external credentials.
+                        keep = ("preset", "options", "mode", "project") if self.running else ()
+                        self.state = {k: self.state[k] for k in keep if k in self.state}
         except (OSError, ProtocolError, ValueError, StopIteration):
             return
 

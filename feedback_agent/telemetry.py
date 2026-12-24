@@ -5,9 +5,27 @@ import math
 import sys
 import threading
 import time
+from pathlib import Path
 from urllib.request import urlopen
 
 _tag = ""
+_pause = Path("/run/paranoid-task/pause")
+
+
+def checkpoint():
+    """Pause only the Harness main thread, never an in-flight tool monitor."""
+    if not _tag or threading.current_thread() is not threading.main_thread():
+        return
+    acknowledged = None
+    while True:
+        try:
+            generation = int(_pause.read_text())
+        except FileNotFoundError:
+            return
+        if generation != acknowledged:
+            _send("paused", {"generation": generation})
+            acknowledged = generation
+        time.sleep(0.2)
 
 
 def answer(text, *, partial=False):

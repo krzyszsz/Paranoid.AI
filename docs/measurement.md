@@ -30,7 +30,9 @@ Playwright when running tests directly from the checkout.
   temporary storage, with inference and Hugging Face responses simulated.
   The two-tab scenario closes a live WebSocket, checks the replacement
   connection, reloads during a run, stops from the mobile settings drawer and
-  continues in a new task with the prior turns.
+  continues in a new task with the prior turns. Additional cases switch presets
+  during loading, pause and resume from another tab, stage settings for the
+  next task and verify blank limits on short screens.
   They cover optional sign-in, access denial, replacement and removal of
   credentials, resumed downloads, split GGUF uploads, settings help, mobile
   layouts, attachments, both host approval modes and playback with captions. Persistence
@@ -51,6 +53,8 @@ Playwright when running tests directly from the checkout.
   subprocesses read both JSON files and stdin. Image tests inspect both outgoing
   model requests without using a GPU. A controlled download finishes during
   a library scan to check status consistency.
+- [Retry-limit tests](../tests/test_retry_limits.py) exercise finite and unlimited
+  policies with scripted decisions, including partial limits and explicit blockers.
 - [Runtime tests](../tests/test_runtime.py) inspect both model roles after
   reusing a project locally or switching to an external endpoint. They also
   simulate Docker inspection and removal errors, including a restart with

@@ -129,6 +129,7 @@ class Environment(WorkflowComponent):
         ]
 
     def review_mode(self, attempt: int) -> str:
-        if attempt <= self.agent.config.review_policy.hard_pushback_iterations:
+        strict = self.agent.config.review_policy.hard_pushback_iterations
+        if strict is None or attempt <= strict:
             return "hard_pushback"
         return "compromise"

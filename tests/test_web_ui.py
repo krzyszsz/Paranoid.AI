@@ -12,7 +12,7 @@ import requests
 from playwright.sync_api import expect, sync_playwright
 from web_support import Fake
 
-from paranoid_ai.catalog import PRESETS, shards
+from paranoid_ai.catalog import PRESETS, model_files, shards
 from paranoid_ai.server import Controller
 
 
@@ -347,6 +347,182 @@ def test_all_model_controls_have_accessible_help(service, page, monkeypatch):
     check_help("label:has(#remote) .help button", "subfolder")
     expect(page.locator("#tokenHint")).to_contain_text("Public models")
     assert page.locator("#models").evaluate("d=>d.scrollWidth<=d.clientWidth")
+
+
+def test_unlimited_retry_controls_fit_and_round_trip_without_losing_zero(service, page):
+    app, url = service
+    page.click("aside > details > summary")
+    page.click("#retryLimits summary")
+    page.click("#skills summary")
+    expect(page.locator(".skillList")).to_be_visible()
+    fields = page.locator("#retryLimits input").evaluate_all("els => els.map(e => e.id)")
+    assert len(fields) == 11
+    rng = random.Random(507)
+    page.set_viewport_size({"width": 320, "height": 320})
+    page.click("#settings")
+    for key in rng.sample(fields, len(fields)):
+        page.set_viewport_size({"width": rng.choice([320, 375, 740, 741, 1150]),
+                                "height": rng.choice([320, 385, 520, 680])})
+        field = page.locator("#" + key)
+        field.fill("")
+        expect(field).to_have_attribute("placeholder", "No limit")
+        expect(field).to_be_in_viewport(ratio=1)
+        assert page.locator("aside").evaluate("e=>e.scrollWidth <= e.clientWidth")
+        page.click(f"label[for='{key}'] + .help button")
+        help_text = page.locator(".explanation:popover-open")
+        expect(help_text).to_contain_text("infinite loops")
+        expect(help_text).to_be_in_viewport(ratio=1)
+        page.keyboard.press("Escape")
+    expect(page.locator("#retryLimits summary")).to_contain_text("11 unlimited")
+    expect(page.locator(".limitNote .danger")).to_contain_text("Not recommended")
+    page.set_viewport_size({"width": 1100, "height": 680})
+    page.fill("#final_reviews", "0")
+    page.once("dialog", lambda d: d.accept("long-job"))
+    page.click("#savePreset")
+    expect(page.locator("#preset")).to_have_value("long-job")
+    expected = dict.fromkeys(fields) | {"final_reviews": 0}
+    saved = app.saved()["long-job"]
+    assert {key: saved[key] for key in fields} == expected
+    page.reload()
+    page.click("aside > details > summary")
+    page.click("#retryLimits summary")
+    expect(page.locator("#final_reviews")).to_have_value("0")
+    expect(page.locator("#retryLimits summary")).to_contain_text("10 unlimited")
+    page.fill("#prompt", "One short reply")
+    page.click("#send")
+    expect(page.locator("#status")).to_have_text("Finished")
+    assert {key: app.runtime.data[key] for key in fields} == expected
+    other = page.context.new_page()
+    other.goto(url + "/#" + app.key)
+    other.click("aside > details > summary")
+    other.click("#retryLimits summary")
+    expect(other.locator("#retries")).to_have_value("")
+    other.click("#resetRetries")
+    expect(page.locator("#retries")).to_have_value("1")
+    expect(page.locator(".limitNote .danger")).to_have_count(0)
+    assert app.saved()["long-job"]["retries"] is None
+
+
+@pytest.mark.parametrize("stop", [True, False])
+def test_switch_to_installed_preset_while_next_download_is_paused(
+    service, page, monkeypatch, stop
+):
+    from test_downloads import Hub
+
+    app, url = service
+    release = threading.Event()
+
+    def slow(response, count):
+        def chunks(size):
+            yield response.content[:37]
+            assert release.wait(15)
+            yield response.content[37:]
+
+        if count == 1:
+            response.iter_content = chunks
+
+    hub = Hub("12", slow)
+    monkeypatch.setattr(requests, "get", hub)
+    app.runtime.run = Mock(return_value="complete")
+    other = page.context.new_page()
+    try:
+        page.select_option("#preset", "12")
+        expect(page.locator("#modelState")).to_contain_text("Downloads on send")
+        page.fill("#prompt", "Queued for the missing model")
+        page.click("#send")
+        expect(page.get_by_role("progressbar")).to_have_attribute("aria-valuenow", "37")
+        other.goto(url + "/#" + app.key)
+        other.click("#pauseDownload")
+        expect(page.locator("#status")).to_have_text("Paused")
+        release.set()
+        page.select_option("#preset", "48")
+        expect(other.locator("#modelLabel")).to_contain_text("Next · Swift")
+        expect(other.locator("#transfer")).to_contain_text("Qwen4 35B")
+        page.fill("#prompt", "Try an installed model now")
+        expect(other.locator("#prompt")).to_have_value("Try an installed model now")
+        page.press("#prompt", "Control+Enter")
+        app.runtime.run.assert_not_called()
+        other.click("#stop" if stop else "#pauseDownload")
+        expect(page.locator("#status")).to_have_text("Stopped" if stop else "Finished")
+        expect(page.locator("#send")).to_be_enabled()
+        expect(page.locator("#modelLabel")).to_contain_text("Swift 35B")
+        if stop:
+            assert (app.catalog.models / PRESETS["12"]["file"]).with_suffix(".partial").stat().st_size == 37
+            app.runtime.run.assert_not_called()
+        else:
+            assert app.runtime.run.call_args.args[0]["file"] == PRESETS["12"]["file"]
+        calls = hub.calls.copy()
+        page.click("#send")
+        expect(page.locator("#output")).to_contain_text("Try an installed model now")
+        expect(page.locator("#status")).to_have_text("Finished")
+        assert app.runtime.run.call_args.args[0]["file"] == PRESETS["48"]["file"]
+        assert app.runtime.run.call_count == (1 if stop else 2)
+        assert hub.calls == calls
+    finally:
+        release.set()
+        other.close()
+        app.stop()
+
+
+def test_manual_install_before_followup_preserves_chat_and_permissions(service, page, monkeypatch):
+    from test_downloads import Hub
+
+    app, url = service
+    monkeypatch.setattr(requests, "get", Hub("Gemma"))
+    app.runtime.run = Mock(return_value="original answer")
+    page.uncheck("#internet")
+    page.uncheck("#access")
+    page.fill("#prompt", "First request")
+    page.click("#send")
+    page.click("#continue")
+    parent = page.input_value("#history")
+    page.fill("#prompt", "Check that answer")
+    page.select_option("#preset", "Gemma")
+    other = page.context.new_page()
+    other.goto(url + "/#" + app.key)
+    expect(other.locator("#continue")).to_have_attribute("aria-pressed", "true")
+    page.click("#manage")
+    page.click("#download")
+    expect(page.locator("#modelState")).to_have_text("Installed · Loads on send")
+    for tab in [other, page]:
+        expect(tab.locator("#history")).to_have_value(parent)
+        expect(tab.locator("#continue")).to_have_attribute("aria-pressed", "true")
+        expect(tab.locator("#prompt")).to_have_value("Check that answer")
+    page.click("#send")
+    expect(page.locator("#output")).to_contain_text("Check that answer")
+    sent = app.runtime.run.call_args.args[0]
+    assert sent["file"] == PRESETS["Gemma"]["file"]
+    assert not sent["internet"] and not sent["access"]
+    assert sent["history"] == [
+        {"role": "user", "content": "First request"},
+        {"role": "assistant", "content": "original answer"},
+    ]
+
+
+def test_late_library_install_does_not_override_a_more_recent_selection(service, page):
+    app, _ = service
+    finish = threading.Event()
+
+    def download(data, log, cancel, *, transfer):
+        assert finish.wait(10)
+        (app.catalog.models / data["file"]).write_bytes(b"GGUF" + bytes(32))
+
+    app.catalog.download = download
+    page.select_option("#preset", "12")
+    page.click("#manage")
+    page.fill("#remote", "manual.gguf")
+    page.click("#download")
+    try:
+        expect(page.locator("#transfer")).to_contain_text("manual")
+        page.select_option("#preset", "16")  # Same file, different offload settings.
+        expect(page.locator("#preset")).to_have_value("16")
+    finally:
+        finish.set()
+    expect(page.locator("#status")).to_have_text("Finished")
+    expect(page.locator("#file option[value='manual.gguf']")).to_have_count(1)
+    expect(page.locator("#preset")).to_have_value("16")
+    expect(page.locator("#file")).to_have_value(PRESETS["16"]["file"])
+    expect(page.locator("#manage")).to_be_enabled()
 
 
 def test_interrupted_public_model_resumes_from_correct_byte_after_reload(
@@ -1264,6 +1440,186 @@ def test_shared_tabs_reconnect_rehydrate_stop_and_follow_up(service, page):
     finally:
         app.stop()
         second.close()
+
+
+def test_delayed_poll_double_send_and_stop_during_inflight_pause(service, page):
+    app, _ = service
+
+    def run(data, log, cancel):
+        cancel.wait(20)
+
+    app.runtime.run = Mock(side_effect=run)
+    page.evaluate("""() => {
+        // Hold responses after the controller has handled each request.
+        const original = window.fetch;
+        const delayed = new Set(['/info', '/pause-task']);
+        window.releases = {};
+        window.posts = [];
+        window.states = [];
+        new MutationObserver(() => states.push(document.querySelector('#status').textContent))
+          .observe(document.querySelector('#status'), {subtree:true, childList:true, characterData:true});
+        window.fetch = async (path, opts) => {
+            if (opts.method === 'POST') posts.push(path);
+            const reply = await original(path, opts);
+            if (delayed.delete(path))
+                await new Promise(resolve => {
+                    releases[path] = resolve;
+                    document.body.setAttribute("data-held", path);
+                });
+            return reply;
+        };
+    }""")
+    try:
+        expect(page.locator("body")).to_have_attribute("data-held", "/info")
+        page.fill("#prompt", "Please start only once")
+        page.evaluate("""() => {
+            const send = document.querySelector('#send');
+            send.click();
+            send.click();
+        }""")
+        expect(page.locator("#stop")).to_be_visible()
+        page.evaluate("releases['/info']()")
+        expect(page.locator("#pauseTask")).to_be_visible()
+        assert "Ready" not in page.evaluate("states")
+        page.click("#pauseTask")
+        expect(page.locator("body")).to_have_attribute("data-held", "/pause-task")
+        expect(page.locator("#stop")).to_be_enabled()
+        page.click("#stop")
+        expect(page.locator("#status")).to_have_text("Stopped")
+        page.evaluate("releases['/pause-task']()")
+        expect(page.locator("#send")).to_be_enabled()
+        expect(page.locator("#error")).to_be_empty()
+        assert page.evaluate("posts") == ["/run", "/pause-task", "/stop"]
+        app.runtime.run.assert_called_once()
+    finally:
+        app.stop()
+
+
+def test_pause_task_acknowledgement_reload_resume_and_stop_across_tabs(service, page):
+    app, url = service
+    checkpoint = threading.Event()
+    resumed = threading.Event()
+
+    def run(data, log, cancel):
+        marker = app.runtime.control_dir / "pause"
+        assert checkpoint.wait(15)
+        for index in range(2):
+            while not marker.exists():
+                if cancel.wait(0.02):
+                    return
+            app.runtime.telemetry(dict(kind="paused", generation=int(marker.read_text())))
+            while marker.exists():
+                if cancel.wait(0.02):
+                    return
+            resumed.set()
+        return "finished"
+
+    app.runtime.run = Mock(side_effect=run)
+    app.runtime.interrupt = Mock()
+    other = page.context.new_page()
+    try:
+        page.fill("#prompt", "Pause safely")
+        page.click("#send")
+        page.click("#pauseTask")
+        expect(page.locator("#status")).to_have_text("Pausing")
+        other.goto(url + "/#" + app.key)
+        expect(other.locator("#working")).to_contain_text("Pausing")
+        checkpoint.set()
+        expect(other.locator("#status")).to_have_text("Paused")
+        expect(page.locator("#working .spin")).to_have_count(0)
+        other.reload()
+        expect(other.locator("#pauseTask")).to_have_attribute("aria-label", "Resume task")
+        ident = app.active
+        with pytest.raises(ValueError, match="already running"):
+            app.action("download", {"repo": "unused/mock", "file": "other.gguf"})
+        other.click("#pauseTask")
+        assert resumed.wait(3)
+        expect(page.locator("#status")).to_have_text("Running")
+        page.click("#pauseTask")
+        expect(other.locator("#status")).to_have_text("Paused")
+        other.click("#stop")
+        expect(page.locator("#status")).to_have_text("Stopped")
+        expect(page.locator("#send")).to_be_enabled()
+        app.runtime.interrupt.assert_called_once()
+        app.runtime.run.assert_called_once()
+        assert app.runtime.control_dir is None
+        with pytest.raises(ValueError, match="cannot be paused"):
+            app.action("resume-task", {"id": ident})
+    finally:
+        checkpoint.set()
+        other.close()
+        app.stop()
+
+
+def test_switch_while_loading_keeps_one_live_model_and_stages_next_task(service, page):
+    app, url = service
+    for part in model_files(PRESETS["Gemma"]["file"]):
+        (app.catalog.models / part).touch()
+    loaded, finish, release = (threading.Event() for _ in range(3))
+    calls = []
+
+    def run(data, log, cancel):
+        calls.append(data)
+        if len(calls) == 1:
+            app.runtime.model_phase = "loading"
+            assert loaded.wait(20)
+            app.runtime.model_phase = "loaded"
+            app.runtime.telemetry(dict(kind="live", generated=3, context=7))
+            assert finish.wait(20)
+            app.runtime.model_phase = "unloading"
+            assert release.wait(20)
+        return "First answer"
+
+    app.runtime.run = run
+    other = page.context.new_page()
+    try:
+        page.fill("#prompt", "Use the first model")
+        page.click("#send")
+        expect(page.locator("#working")).to_contain_text("Loading")
+        expect(page.locator("#pauseTask")).to_have_count(0)
+        other.goto(url + "/#" + app.key)
+        expect(other.locator("#staged")).to_contain_text("next task")
+        other.select_option("#preset", "Gemma")
+        other.click("aside > details > summary")
+        other.fill("#temperature", "0.31")
+        expect(page.locator("#modelLabel")).to_contain_text("Next · Gemma")
+        expect(page.locator("#working")).to_contain_text(PRESETS["48"]["label"])
+        expect(page.locator("#manage")).to_be_disabled()
+        expect(page.locator("#hostReview")).to_be_disabled()
+        loaded.set()
+        expect(other.locator("#working")).to_contain_text("Loaded")
+        expect(other.locator("#working")).to_contain_text("Generating")
+        expect(other.locator("#working [role=status]")).to_have_attribute("title", PRESETS["48"]["file"])
+        assert calls[0]["temperature"] != 0.31
+        assert calls[0]["file"] == PRESETS["48"]["file"]
+        other.close()
+        page.reload()
+        expect(page.locator("#working")).to_contain_text("Loaded")
+        expect(page.locator("#preset")).to_have_value("Gemma")
+        expect(page.locator("#file")).to_have_value(PRESETS["Gemma"]["file"])
+        expect(page.locator("#temperature")).to_have_value("0.31")
+        finish.set()
+        expect(page.locator("#working")).to_contain_text("Unloading")
+        expect(page.locator("#pauseTask")).to_have_count(0)
+        page.fill("#prompt", "Use the next model")
+        page.press("#prompt", "Control+Enter")
+        expect(page.locator("#send")).to_have_count(0)
+        release.set()
+        expect(page.locator("#status")).to_have_text("Finished")
+        expect(page.locator("#working")).to_have_count(0)
+        expect(page.locator("#modelState")).to_have_text("Installed · Loads on send")
+        page.click("#continue")
+        page.click("#send")
+        expect(page.locator("#output")).to_contain_text("Use the next model")
+        assert len(calls) == 2
+        assert calls[1]["temperature"] == 0.31
+        assert calls[1]["file"] == PRESETS["Gemma"]["file"]
+        assert calls[1]["history"][-1]["content"] == "First answer"
+    finally:
+        loaded.set()
+        finish.set()
+        release.set()
+        app.stop()
 
 
 def test_stop_and_replace_prompt_then_reopen_history(service, page):

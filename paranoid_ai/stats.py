@@ -69,7 +69,9 @@ class RunStats:
         self.next_sample = self.started
         self.sampling = threading.Lock()
         self.state = dict(
-            model=(settings.get("external_api") or {}).get("model") or settings.get("file"),
+            model=(settings.get("external_api") or {}).get("model") or (
+                "Server endpoint" if settings.get("external") else settings.get("file")
+            ),
             engine="External"
             if settings.get("external")
             else {"amd": "Vulkan", "nvidia": "CUDA", "cpu": "CPU"}.get(device, "Local"),

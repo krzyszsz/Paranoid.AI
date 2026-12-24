@@ -15,8 +15,17 @@ import {
   Trash2,
   Network,
   TriangleAlert,
+  RotateCcw,
+  LoaderCircle,
+  Pause,
 } from "lucide-preact";
-import { modelCard, modelName, chooseModel, profile } from "./session.js";
+import {
+  modelCard,
+  modelName,
+  chooseModel,
+  profile,
+  retryDefaults,
+} from "./session.js";
 
 const fields = {
   context: [
@@ -108,7 +117,7 @@ const retryFields = {
   ],
   pushbacks: [
     "Strict reviews",
-    "Rounds per step that require the model to address important issues before a compromise can be considered. Keep at least one strict or compromise review.",
+    "Strict rounds come before compromise reviews. Zero skips them. Without a limit, every review is strict. Keep at least one type of review.",
     0,
   ],
   compromises: [
@@ -123,7 +132,7 @@ const retryFields = {
   ],
   repeat_limit: [
     "Unchanged results",
-    "Repeated evidence or unchanged work before Harness asks for a different approach to the step. The step can stop early if that also makes no progress.",
+    "After this many unchanged results, Harness asks for a different approach and can stop the step if progress stalls. Blank disables this check.",
     1,
   ],
   request_attempts: [
@@ -138,24 +147,76 @@ const retryFields = {
   ],
 };
 
-function NumberField({ name, spec, options, set }) {
+const unlimitedWarning =
+  "Leave blank for no limit. Not recommended: this can cause infinite loops.";
+
+function NumberField({ name, spec, options, set, optional = false }) {
   const [label, hint, min, max = 1000000, step = 1] = spec;
   return (
-    <div>
+    <div class="field">
       <label for={name}>{label}</label>
-      <Help text={hint} />
+      <Help
+        text={name in retryDefaults ? hint + " " + unlimitedWarning : hint}
+      />
       <input
         id={name}
         type="number"
+        onFocus={(e) =>
+          e.currentTarget.parentElement.scrollIntoView({ block: "nearest" })
+        }
         min={min}
         max={max}
         step={step}
-        value={options[name]}
-        onInput={(e) =>
-          set(name, e.target.value === "" ? "" : Number(e.target.value))
-        }
+        placeholder={optional ? "No limit" : undefined}
+        value={options[name] ?? ""}
+        onInput={({ target }) => {
+          // Browsers also report an empty value for incomplete numbers like "-".
+          const blank = !target.value && !target.validity.badInput;
+          set(
+            name,
+            optional && blank
+              ? null
+              : Number.isFinite(target.valueAsNumber)
+                ? target.valueAsNumber
+                : "",
+          );
+        }}
       />
     </div>
+  );
+}
+
+function RetryLimits({ options, set, setOptions }) {
+  const unlimited = Object.keys(retryDefaults).filter(
+    (key) => options[key] === null,
+  ).length;
+  const summary =
+    options.retries === 1 ? "No restart" : options.retries + " plans";
+  return (
+    <details id="retryLimits">
+      <summary>
+        Harness retries
+        <small class={unlimited ? "danger" : ""}>
+          {unlimited ? unlimited + " unlimited" : summary}
+        </small>
+      </summary>
+      <div class="limitNote">
+        <span class={unlimited ? "danger" : ""} role="note">
+          {unlimited > 0 && <TriangleAlert />} {unlimitedWarning}
+        </span>
+        <button
+          id="resetRetries"
+          title="Restore all retry defaults"
+          aria-label="Restore all retry defaults"
+          onClick={() => setOptions((old) => ({ ...old, ...retryDefaults }))}
+        >
+          <RotateCcw />
+        </button>
+      </div>
+      {Object.entries(retryFields).map(([name, spec]) => (
+        <NumberField key={name} optional {...{ name, spec, options, set }} />
+      ))}
+    </details>
   );
 }
 
@@ -497,6 +558,7 @@ export function Sidebar({
   setExternalApi,
   options,
   setOptions,
+  select,
   preset,
   setPreset,
   project,
@@ -507,18 +569,15 @@ export function Sidebar({
   refresh,
   act,
   visible,
+  operation,
+  choice,
+  blocked,
   manage,
   openHost,
 }) {
   const profiles = { ...info.presets, ...info.custom };
   const card = modelCard(info, options.file);
   const set = (name, value) => setOptions((old) => ({ ...old, [name]: value }));
-  const select = (id, p) => {
-    setPreset(id);
-    setOptions(p);
-    if (modelCard(info, p.file)?.isolated)
-      setPermissions({ access: false, internet: false, external: false });
-  };
   const location = info.host + "/projects/" + project;
   const [copied, copy] = useState(false);
   const files = [
@@ -538,9 +597,7 @@ export function Sidebar({
       return;
     }
     if (externalApi) {
-      setExternalApi(null);
-      permission("external")(false);
-      if (file === options.file && !card?.isolated) return;
+      if (file === options.file) return select(preset, options);
     }
     select(...chooseModel(profiles, options, file));
   };
@@ -554,6 +611,21 @@ export function Sidebar({
   });
   return (
     <aside class={visible ? "show" : ""}>
+      {operation && (
+        <div id="staged" role="status">
+          {operation.phase === "Paused" ? (
+            <Pause />
+          ) : (
+            <LoaderCircle class="spin" />
+          )}
+          <div>
+            <strong title={operation.file}>
+              {[operation.phase, operation.name].filter(Boolean).join(" · ")}
+            </strong>
+            Changes apply to the next task.
+          </div>
+        </div>
+      )}
       <h3>
         <FolderOpen />
         Workspace
@@ -650,8 +722,8 @@ export function Sidebar({
         </div>
       )}
       <div class="field">
-        <label for="file">Model</label>
-        <Help text="Download a preset in Manage models or send your first prompt to install it automatically. External API uses another server without downloading weights." />
+        <label for="file">{operation ? "Next model" : "Model"}</label>
+        <Help text="Choose a model for the next task. Send your first prompt to download it or install it in Manage models. One local model loads at a time and unloads when the task ends. External API uses another server." />
         <select
           id="file"
           title={externalApi ? "External API" : options.file}
@@ -675,7 +747,21 @@ export function Sidebar({
       {externalApi && (
         <ApiFields connection={externalApi} change={setExternalApi} />
       )}
-      <button id="manage" onClick={manage} hidden={!!externalApi}>
+      {!choice.external && (
+        <div id="modelState">
+          {info.recovery_required
+            ? "Restart controller to recover"
+            : (choice.installed ? "Installed" : "Not installed") +
+              " · " +
+              choice.status}
+        </div>
+      )}
+      <button
+        id="manage"
+        onClick={manage}
+        disabled={blocked}
+        hidden={!!externalApi}
+      >
         <PackageOpen />
         Manage models
       </button>
@@ -717,21 +803,13 @@ export function Sidebar({
             "Limits how long to wait without a response from the model per call. Leave blank for no timeout.",
           ],
         ].map(([key, label, hint]) => (
-          <div class="field" key={key}>
-            <label for={key}>{label}</label>
-            <Help text={hint} />
-            <input
-              type="number"
-              id={key}
-              min="1"
-              max="10000000"
-              placeholder="No limit"
-              value={options[key] ?? ""}
-              onInput={(e) =>
-                set(key, e.target.value === "" ? null : Number(e.target.value))
-              }
-            />
-          </div>
+          <NumberField
+            key={key}
+            name={key}
+            spec={[label, hint, 1, 10000000]}
+            optional
+            {...{ options, set }}
+          />
         ))}
         {options.deadline_minutes || options.request_minutes ? (
           <p id="timeWarning" class="danger">
@@ -786,15 +864,7 @@ export function Sidebar({
               <NumberField key={name} {...{ name, spec, options, set }} />
             ))}
           {mode === "harness" && (
-            <details id="retryLimits">
-              <summary>
-                Harness retries
-                <small>{options.retries === 1 ? "No restart" : `${options.retries} plans`}</small>
-              </summary>
-              {Object.entries(retryFields).map(([name, spec]) => (
-                <NumberField key={name} {...{ name, spec, options, set }} />
-              ))}
-            </details>
+            <RetryLimits {...{ options, set, setOptions }} />
           )}
         </div>
         {!externalApi && card?.dflash && (
@@ -843,6 +913,7 @@ export function Sidebar({
       <button
         id="hostReview"
         onClick={openHost}
+        disabled={blocked}
         hidden={!!externalApi || permissions.external}
       >
         <Terminal />
@@ -854,6 +925,7 @@ export function Sidebar({
 export function Library({
   api,
   info,
+  blocked,
   options,
   refresh,
   selectFile,
@@ -883,7 +955,7 @@ export function Library({
     const files = [...(e.dataTransfer?.files || e.target.files)];
     if (!files.length) return;
     if (!e.dataTransfer) e.target.value = "";
-    if (info.active)
+    if (blocked)
       throw Error(
         "Wait for the current task to finish or stop it before uploading.",
       );
@@ -987,7 +1059,7 @@ export function Library({
             <button
               type="button"
               id="forgetToken"
-              disabled={busy || !!info.active}
+              disabled={busy || blocked}
               onClick={guarded(async () => {
                 if (
                   !confirm(
@@ -1028,7 +1100,7 @@ export function Library({
             defaultValue={retry?.file ?? (options.folder || "") + options.file}
           />
         </label>
-        <button class="primary" id="download" disabled={busy || !!info.active}>
+        <button class="primary" id="download" disabled={busy || blocked}>
           <Download />
           {unfinished
             ? "Resume download"
@@ -1044,7 +1116,7 @@ export function Library({
           id="gguf"
           multiple
           accept=".gguf"
-          disabled={busy || !!info.active}
+          disabled={busy || blocked}
           onChange={upload}
         />
       </label>
@@ -1052,7 +1124,7 @@ export function Library({
         id="remove"
         disabled={
           busy ||
-          !!info.active ||
+          blocked ||
           (!(installed && file === options.file) && !unfinished)
         }
         onClick={guarded(async () => {

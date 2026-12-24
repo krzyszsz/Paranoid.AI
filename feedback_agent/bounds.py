@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
+from itertools import count
 from pathlib import Path
 from concurrent.futures import Future, ThreadPoolExecutor
 import os
@@ -11,6 +13,15 @@ from typing import Any, Callable
 
 
 MAX_RETAINED_PROGRESS_REVIEWS = 20
+
+
+def attempt_numbers(limit: int | None) -> Iterable[int]:
+    """The first attempt is 1. Only an explicit null removes the limit."""
+    return count(1) if limit is None else range(1, limit + 1)
+
+
+def reached(used: int, limit: int | None) -> bool:
+    return limit is not None and used >= limit
 
 
 def estimate_tokens(text: str) -> int:

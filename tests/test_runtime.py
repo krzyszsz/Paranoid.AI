@@ -4,6 +4,8 @@ import io
 import json
 import subprocess
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import MagicMock, Mock
 
@@ -112,12 +114,152 @@ def test_external_api_only_starts_worker_with_auth_on_stdin(controller):
     assert not job["watch_slot"]
 
 
+def test_harness_pause_channel_is_read_only_and_scoped_to_its_task(controller):
+    from test_workspace import wait_idle
+
+    runner, cancel, proc = controller
+    app = Controller(runner.root, runner)
+    for part in runtime.shards(PRESETS["48"]["file"]):
+        (app.catalog.models / part).touch()
+    seen = []
+
+    def replies():
+        path = runner.control_dir
+        tag = json.loads(proc.stdin.write.call_args.args[0])["telemetry"]
+        ident = {"id": app.active}
+        app.action("pause-task", ident)
+        first = int((path / "pause").read_text())
+        app.action("resume-task", ident)
+        app.action("pause-task", ident)
+        current = int((path / "pause").read_text())
+        for generation in (first, current):
+            yield tag + json.dumps(dict(kind="paused", generation=generation)) + "\n"
+            seen.append(app.info()["status"])
+        app.action("resume-task", ident)
+        seen.append((path / "pause").exists())
+        yield tag + '{"kind":"answer","text":"done"}\n'
+
+    proc.stdout = replies()
+    app.action("run", options(mode="harness"))
+    wait_idle(app)
+    assert app.status == "Finished", app.error
+    assert seen == ["Pausing", "Paused", False]
+    creates = [c.args for c in runtime.docker.call_args_list if c.args[0] == "create"]
+    [mount] = [arg for args in creates for arg in args if "/run/paranoid-task" in arg]
+    assert mount.startswith("/srv/local/.control-") and mount.endswith(":/run/paranoid-task:ro")
+    assert mount in creates[1] and runner.control_dir is None
+    assert not list(runner.root.glob(".control-*"))
+
+
+def test_worker_acknowledges_each_pause_once_and_does_not_block_monitor(tmp_path, monkeypatch):
+    from feedback_agent import telemetry
+
+    marker = tmp_path / "pause"
+    marker.write_text("1")
+    sent = Mock()
+    monkeypatch.setattr(telemetry, "_tag", "tag")
+    monkeypatch.setattr(telemetry, "_pause", marker)
+    monkeypatch.setattr(telemetry, "_send", sent)
+    sleep = Mock(side_effect=[None, None, None])
+
+    def resume(_):
+        sleep()
+        if sleep.call_count == 2:
+            marker.write_text("2")
+
+    monkeypatch.setattr(telemetry, "time", Mock(sleep=resume))
+    with ThreadPoolExecutor(1) as pool:
+        pool.submit(telemetry.checkpoint).result(timeout=1)
+    sent.assert_not_called()
+    sent.side_effect = lambda _, data: marker.unlink() if data["generation"] == 2 else None
+    telemetry.checkpoint()
+    assert [call.args for call in sent.call_args_list] == [
+        ("paused", {"generation": 1}), ("paused", {"generation": 2}),
+    ]
+
+
 def test_cancel_during_load_does_not_launch_worker(controller):
     runner, cancel, proc = controller
     cancel.wait.return_value = cancel.is_set.return_value = True
     runner.run(options(), print, cancel)
-    runtime.stop.assert_called_once_with("inference-id")
+    runtime.stop.assert_called_once_with("inference-id", graceful=True)
     proc.stdin.write.assert_not_called()
+
+
+def test_model_slot_from_load_through_cleanup_cannot_be_reentered(controller):
+    runner, cancel, proc = controller
+    loading = threading.Event()
+    loaded = threading.Event()
+    unloading = threading.Event()
+    ready, finish, release = (threading.Event() for _ in range(3))
+
+    def health():
+        loading.set()
+        return ready.wait(5)
+
+    def output():
+        loaded.set()
+        assert finish.wait(5)
+        yield "Done"
+
+    def remove(ident, *, graceful=False):
+        if ident == "inference-id":
+            assert graceful
+            unloading.set()
+            assert release.wait(5)
+
+    runner.local.healthy = health
+    runtime.stop.side_effect = remove
+    proc.stdout = output()
+    other = options(**PRESETS["Gemma"])
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(runner.run, options(), Mock(), cancel)
+        try:
+            for gate, phase, proceed in [(loading, "loading", ready), (loaded, "loaded", finish),
+                                         (unloading, "unloading", release)]:
+                assert gate.wait(2) and runner.model_phase == phase
+                with pytest.raises(RuntimeError, match="still using"):
+                    runner.run(other, Mock(), cancel)
+                assert runner.local.container == "inference-id"
+                proceed.set()
+        finally:
+            ready.set()
+            finish.set()
+            release.set()
+        first.result(timeout=3)
+    assert runner.model_phase == "idle" and not runner.local.container
+    runner.run(other, Mock(), cancel)
+    models = [call.args for call in runtime.docker.call_args_list
+              if call.args[:3] == ("create", "--name", runtime.MODEL)]
+    assert [args[args.index("--model") + 1] for args in models] == [
+        "/models/" + p["file"] for p in (PRESETS["48"], other)
+    ]
+
+
+def test_health_failure_and_failed_unload_do_not_free_a_still_owned_model(controller):
+    runner, cancel, proc = controller
+    runner.local.healthy.side_effect = RuntimeError("health failed")
+    runtime.stop.side_effect = RuntimeError("cannot unload")
+    with pytest.raises(runtime.CleanupError, match="cannot unload"):
+        runner.run(options(), Mock(), cancel)
+    assert runner.model_phase == "unknown" and runner.local.container == "inference-id"
+    with pytest.raises(runtime.CleanupError, match="cleaned up"):
+        runner.run(options(), Mock(), cancel)
+    proc.stdin.write.assert_not_called()
+    runtime.stop.side_effect = None
+    runner.interrupt()
+    runner.local.healthy.side_effect = None
+    runner.run(options(), Mock(), cancel)
+    assert runner.model_phase == "idle"
+
+
+def test_graceful_unload_only_after_ownership_check(monkeypatch):
+    call = Mock(side_effect=["1", "owned", "owned"])
+    monkeypatch.setattr(runtime, "docker", call)
+    runtime.stop("owned", graceful=True)
+    assert [entry.args[0] for entry in call.call_args_list] == ["inspect", "stop", "rm"]
+    assert call.call_args_list[1].kwargs == {"required": False}
+    assert all(entry.args[-1] == "owned" for entry in call.call_args_list)
 
 
 @pytest.mark.parametrize("fail", [False, True])
@@ -563,7 +705,7 @@ def test_docker_start_failure_removes_only_the_new_server(controller):
     ]
     with pytest.raises(RuntimeError, match="device unavailable"):
         runner.run(options(), print, cancel)
-    runtime.stop.assert_called_once_with("new-engine-id")
+    runtime.stop.assert_called_once_with("new-engine-id", graceful=True)
     assert runner.local.container is None
 
 

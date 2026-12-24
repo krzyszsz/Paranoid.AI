@@ -6,6 +6,7 @@ import os
 import secrets
 import signal
 import shutil
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -54,6 +55,7 @@ class Controller:
         self.workspace = Workspace()
         self.interrupting = None
         self.finishing = False
+        self.pause_generation = 0
         self.cleanup_error = ""
         self.reason = ""
         self.latest = ""
@@ -163,7 +165,6 @@ class Controller:
             ) from None
 
     def info(self):
-        history = sorted(self.history.glob("*.log"), reverse=True)
         # Snapshot the job before scanning the library. If it finishes during
         # the scan, this poll still says Downloading, never Finished with the
         # previous file list. Keep disk and telemetry reads outside the lock.
@@ -172,6 +173,11 @@ class Controller:
             error, issue, stats = self.error, self.download_issue, self.stats
             transfer = self.transfer.snapshot() if self.transfer else None
             container = self.runtime.local.container if stats else None
+            phase = self.runtime.model_phase if stats else "idle"
+            uploading = self.uploading
+            can_pause = self.can_pause()
+            recovery_required = not active and self.pending_task.exists()
+        history = sorted(self.history.glob("*.log"), reverse=True)
         warning = ""
         try:
             saved = self.saved()
@@ -198,6 +204,10 @@ class Controller:
             or self.catalog.token.path.is_symlink(),
             download_issue=issue,
             transfer=transfer,
+            model_phase=phase,
+            can_pause=can_pause,
+            uploading=uploading,
+            recovery_required=recovery_required,
             network_access=os.getenv("PARANOID_BIND") == "0.0.0.0",
             unfinished=self.catalog.unfinished(installed),
             presets=PRESETS,
@@ -218,14 +228,16 @@ class Controller:
             stats=stats.snapshot(container=container) if stats else None,
         )
 
+    def require_idle(self):
+        """Check under the controller lock before claiming or changing model files."""
+        if self.active or self.uploading:
+            raise ValueError("A task is already running. Wait for the current task or upload to finish.")
+        if self.pending_task.exists():
+            raise ValueError("Restart the controller to recover the interrupted task first.")
+
     def start(self, kind, data):
         with self.lock:
-            if self.active or self.uploading:
-                raise ValueError("A task is already running")
-            if self.pending_task.exists():
-                raise ValueError(
-                    "Restart the controller to recover the interrupted task first."
-                )
+            self.require_idle()
             download = (
                 data
                 if kind == "download"
@@ -262,19 +274,16 @@ class Controller:
                     self.pending_task.unlink(missing_ok=True)
                 raise
             self.latest = ident
-            running = {}
+            running = dict(history=ident)
             if kind == "run" and "file" in data and "external_api" not in data:
-                running = dict(
-                    history=ident,
+                running.update(
                     project=data["project"],
                     mode=data["mode"],
                     options={k: data[k] for k in MODEL_FIELDS if k in data},
-                    permissions={
-                        k: data.get(k, False)
-                        for k in ("external", "access", "internet")
-                    },
                 )
-            self.workspace.update(dict(history=ident, parent=""), running=running)
+            # Manual installation is not a new turn in a pending follow-up.
+            preserve = kind == "download" and data.get("keep_conversation") is True
+            self.workspace.update({} if preserve else dict(history=ident, parent=""), running=running)
             return dict(id=ident)
 
     def stop(self, ident=None, reason=""):
@@ -288,7 +297,7 @@ class Controller:
                 return
             self.cancel.set()
             self.reason = reason
-            running = self.status == "Running"
+            running = self.status in ("Running", "Pausing", "Paused") and not self.transfer
             self.status = "Stopping"
             if running:
                 # A Docker call can take seconds. Acknowledge immediately, but
@@ -335,6 +344,42 @@ class Controller:
                 return True
         return False
 
+    def can_pause(self):
+        return (
+            self.status in ("Running", "Pausing", "Paused")
+            and not self.finishing
+            and self.stats is not None
+            and self.runtime.control_dir is not None
+            and self.runtime.model_phase in ("loaded", "external")
+        )
+
+    def run_worker(self, data, log):
+        self.stats = RunStats(data, os.getenv("PARANOID_DEVICE", "amd"))
+        self.runtime.telemetry = self.stats.record
+        if data.get("mode") != "harness":
+            return self.runtime.run(data, log, self.cancel)
+
+        def record(event):
+            if event.get("kind") == "paused":
+                with self.lock:
+                    if self.status == "Pausing" and event.get("generation") == self.pause_generation:
+                        self.status = "Paused"
+                        self.workspace.update({})
+            else:
+                self.stats.record(event)
+
+        with tempfile.TemporaryDirectory(dir=self.root, prefix=".control-") as directory:
+            control = Path(directory)
+            control.chmod(0o755)
+            self.runtime.telemetry = record
+            with self.lock:
+                self.runtime.control_dir = control
+            try:
+                return self.runtime.run(data, log, self.cancel)
+            finally:
+                with self.lock:
+                    self.runtime.control_dir = None
+
     def execute(self, kind, data, ident, download=None):
         if kind == "download" and download is None:
             download = data
@@ -377,10 +422,8 @@ class Controller:
                             if limit != data["context"]:
                                 log(f"Using {limit} context tokens to leave room for the vision adapter.")
                                 data = dict(data, context=limit)
-                        self.stats = RunStats(data, os.getenv("PARANOID_DEVICE", "amd"))
-                        self.runtime.telemetry = self.stats.record
                         if not self.cancel.is_set():
-                            answer = self.runtime.run(data, log, self.cancel)
+                            answer = self.run_worker(data, log)
                     status = "Finished"
                 except PartialResult as exc:
                     status, answer = "Partial", str(exc)
@@ -470,6 +513,8 @@ class Controller:
         if not isinstance(data, dict):
             raise ValueError("Expected a JSON object")
         if kind == "host-request":
+            with self.lock:
+                self.require_idle()
             settings = data["settings"]
             if (
                 not isinstance(settings, dict)
@@ -511,6 +556,23 @@ class Controller:
             return {}
         if kind == "stop":
             self.stop(data.get("id"))
+        elif kind in ("pause-task", "resume-task"):
+            with self.lock:
+                if self.active != data.get("id") or not self.can_pause():
+                    raise ValueError("This task cannot be paused or resumed. Check its latest status.")
+                marker = self.runtime.control_dir / "pause"
+                if kind == "pause-task" and self.status == "Running":
+                    # Resume and pause may arrive faster than one worker poll.
+                    self.pause_generation += 1
+                    pending = marker.with_suffix(".tmp")
+                    pending.write_text(str(self.pause_generation))
+                    pending.chmod(0o644)
+                    pending.replace(marker)
+                    self.status = "Pausing"
+                elif kind == "resume-task":
+                    marker.unlink(missing_ok=True)
+                    self.status = "Running"
+                self.workspace.update({})
         elif kind in ("pause", "resume"):
             with self.lock:
                 if (
@@ -528,8 +590,7 @@ class Controller:
                 self.workspace.update({})
         elif kind == "remove":
             with self.lock:
-                if self.active or self.uploading:
-                    raise ValueError("Wait until the current task finishes")
+                self.require_idle()
                 for file in model_files(data["file"]):
                     path = self.catalog.models / file
                     path.unlink(missing_ok=True)
@@ -568,8 +629,7 @@ class Controller:
 
     def upload(self, params, stream, size):
         with self.lock:
-            if self.active or self.uploading:
-                raise ValueError("Wait until the current task or upload finishes")
+            self.require_idle()
             self.uploading = True
         try:
             return self.save_upload(params, stream, size)

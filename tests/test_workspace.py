@@ -84,6 +84,7 @@ def test_cron_reads_settings_and_reports_only_its_own_result(service, tmp_path, 
                 "project": "daily",
                 "internet": False,
                 "request_minutes": 2,
+                "retries": None,
             }
         )
     )
@@ -95,6 +96,7 @@ def test_cron_reads_settings_and_reports_only_its_own_result(service, tmp_path, 
             data["project"] == "daily" and data["mode"] == mode and not data["internet"]
         )
         assert data["temperature"] == 0.23 and data["prompt"] == "daily check"
+        assert data["retries"] is None
         return "result\nsecond line"
 
     app.runtime.run = run
@@ -175,6 +177,9 @@ def test_parallel_submission_stop_and_stale_interrupt(service):
         assert app.active == ident and app.cancel.is_set()
         progress = requests.get(url + "/info", headers=headers, timeout=1).json()
         assert progress["active"] == ident and progress["status"] == "Stopping"
+        for action in ("remove", "download", "host-request"):
+            with pytest.raises(ValueError, match="already running"):
+                app.action(action, dict(PRESETS["48"], prompt="test", settings=PRESETS["48"]))
         assert requests.post(url + "/run", json=task(), headers=headers, timeout=1).status_code == 400
     finally:
         cleanup.set()
@@ -458,6 +463,7 @@ def test_cleanup_failure_blocks_reuse_and_is_not_reported_as_stopped(service, ca
             finish.set()
     wait_idle(app)
     assert app.status == "Error" and "restart" in app.error
+    assert app.info()["recovery_required"]
     assert app.conversations.read(ident)["status"] == "Error"
     transcript = (app.history / (ident + ".log")).read_text()
     assert "engine still running" in transcript and "===== Stopped =====" not in transcript
@@ -468,6 +474,7 @@ def test_cleanup_failure_blocks_reuse_and_is_not_reported_as_stopped(service, ca
     app.recover()
     app.runtime.recover.assert_called_once_with(ident)
     assert not app.pending_task.exists()
+    assert not app.info()["recovery_required"]
     app.runtime.run = Mock(return_value="done")
     app.action("run", task())
     wait_idle(app)

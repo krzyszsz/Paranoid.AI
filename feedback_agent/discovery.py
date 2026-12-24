@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 from . import skills
+from .bounds import attempt_numbers
 from .component import WorkflowComponent
 from .prompts import (
     ANALYSIS_CONTRACT,
@@ -215,7 +216,7 @@ class Discovery(WorkflowComponent):
         iterations: list[dict[str, Any]] = []
         latest: dict[str, Any] = {}
         review: dict[str, Any] = {}
-        for index in range(1, self.agent.config.phases.analysis.max_iterations + 1):
+        for index in attempt_numbers(self.agent.config.phases.analysis.max_iterations):
             critical_reasoning = self.agent.model_turns.critical_reasoning_for_iteration(
                 index,
                 inherited_rework=approach_attempt > 1,
@@ -261,9 +262,11 @@ class Discovery(WorkflowComponent):
                     "iterations": iterations,
                     "resolution": resolution,
                 }
-            if review_status == "resolved":
-                self.agent.runbook.append_plan_note(f"[analysis] resolved after iteration {index}: {review.get('summary', '')}")
-                return {"status": "resolved", "iterations": iterations}
+            if review_status in {"resolved", "cannot_resolve"}:
+                self.agent.runbook.append_plan_note(
+                    f"[analysis] {review_status} after iteration {index}: {review.get('summary', '')}"
+                )
+                return {"status": review_status, "iterations": iterations}
             self.agent.conversation.append(
                 "user",
                 review_directive_text(

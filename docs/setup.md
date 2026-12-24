@@ -90,6 +90,17 @@ error or application restart, resend the prompt or retry the download separately
 One job is shared by all tabs and the CLI. Download progress goes to stderr
 when using `--answer-only` or `--settings`.
 
+**Installed** means the weights are on disk. A local task loads one model, waits
+for it to become ready and unloads it on exit. The activity indicator names
+that model. Changing a preset or setting during a task affects the **next**
+task, not a queued prompt. Stop a paused download to switch models after cleanup.
+
+During a Harness task, **Pause task** waits for a model-call boundary. It
+doesn't interrupt a running command, release the model or extend a deadline.
+**Resume task** continues the same run. For a different model, use **Stop**,
+select the model and choose **Follow up** to include prior turns. Direct has
+only one request, so it supports Stop and Follow up, not mid-request pause.
+
 `PARANOID_PRESET` selects a default without fetching it. To explicitly preinstall
 on startup, set `PARANOID_INSTALL` to a built-in preset ID. Or use a second terminal:
 
@@ -166,6 +177,12 @@ and no more than `pushbacks` plus `compromises` reviews. `repeat_limit` triggers
 reassessment when progress stalls. `final_reviews` and `compaction_retries`
 count **extra** corrections, while `request_attempts` bounds retries of a
 single model call, including the first try.
+
+Blank fields (`null` in JSON) remove individual limits. This can cause infinite
+loops and is not recommended. Other limits still apply: unlimited strict
+reviews never reach compromise, and an unlimited repeat threshold disables the
+stalled-progress check. Zero skips an optional stage, not its limit. Omit a JSON
+key to keep the preset value or use **Restore all retry defaults** in the UI.
 
 ## Storage and recovery
 

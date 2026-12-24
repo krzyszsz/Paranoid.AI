@@ -46,7 +46,10 @@ Controller  --------> model library, presets, history
 - The controller admits one operation at a time. A fixed Docker name prevents
   managed inference from overlapping with a second launch, including the
   benchmark runner and host CLI. Cleanup uses the container ID created by the
-  operation. One controller holds the data directory lock. After a crash
+  operation. The runtime lock spans health checks, generation and teardown.
+  Model state is reported independently of the editable selection. The server
+  is marked loaded only after health checks and stops gracefully before removal.
+  One controller holds the data directory lock. After a crash
   it uses the pending task ID and managed label to remove its orphaned
   containers and report the interruption without replaying the task.
   Failed cleanup keeps the task marker and blocks new runs until recovery.
@@ -54,6 +57,10 @@ Controller  --------> model library, presets, history
   If a fixed name is still taken after a reboot, creation retries
   once after removing only an exited, app-labelled container by ID without
   force. Unrelated servers outside this convention are not managed.
+- A Harness worker sees a task-specific, read-only directory for pause requests.
+  It acknowledges the current pause number before waiting at a model call
+  boundary. This keeps tool monitors independent and prevents an old acknowledgement
+  from pausing a newer run. The job retains the server and its original deadline.
 - An ordinary task can change the selected project and send its contents
   online. With project access off, a temporary filesystem replaces the mount.
   Offline workers join only the internal Docker network. An external inference
@@ -133,7 +140,9 @@ WebSocket acknowledgements protect pending edits from older echoes. The
 controller remains authoritative for accepted runs. Polling retrieves per-ID
 log pages and counters even during reconnection. Reconnecting never resubmits
 commands. Last-tab disconnect clears the shared draft; tab storage retains
-navigation and the session key. Neither host grants nor credentials are synced.
+navigation and the session key. During a job the controller also retains the
+next preset and settings together across reconnects. Neither host grants nor
+credentials are synced.
 
 The runtime adapter deals with process startup and connectivity; the worker
 speaks an OpenAI-compatible chat protocol. A managed GPU backend can change

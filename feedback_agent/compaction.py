@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 
-from .bounds import estimate_tokens
+from .bounds import attempt_numbers, estimate_tokens
 from .config import AgentConfig
 from .conversation import Conversation, Turn
 from .protocol import (
@@ -339,13 +339,12 @@ def _generate_compacted_memory(
             "raw_response": raw_memory,
             "quality_issues": quality_issues,
         })
-    if method == "model" and quality_issues and cfg.model_repair_attempts > 0:
-        repair_messages = build_compaction_repair_messages(
-            prompt=prompt,
-            rejected_response=raw_memory,
-            quality_issues=quality_issues,
-        )
-        for repair_index in range(cfg.model_repair_attempts):
+    if method == "model" and quality_issues:
+        for repair in attempt_numbers(cfg.model_repair_attempts):
+            # Only the most recent failed draft belongs in the next prompt.
+            repair_messages = build_compaction_repair_messages(
+                prompt=prompt, rejected_response=raw_memory, quality_issues=quality_issues,
+            )
             try:
                 repaired = _model_compaction_chat(
                     client,
@@ -355,7 +354,7 @@ def _generate_compacted_memory(
                 )
             except Exception as exc:
                 model_attempts.append({
-                    "attempt": repair_index + 2,
+                    "attempt": repair + 1,
                     "reasoning_budget_tokens": cfg.critical_reasoning_budget_tokens,
                     "error": f"{exc.__class__.__name__}: {exc}",
                 })
@@ -365,7 +364,7 @@ def _generate_compacted_memory(
             finish_reason = _model_finish_reason(client)
             quality_issues = compaction_response_quality_issues(cleaned, finish_reason=finish_reason)
             model_attempts.append({
-                "attempt": repair_index + 2,
+                "attempt": repair + 1,
                 "reasoning_budget_tokens": cfg.critical_reasoning_budget_tokens,
                 "finish_reason": finish_reason,
                 "usage": _model_response_usage(client),
@@ -376,17 +375,6 @@ def _generate_compacted_memory(
             if not quality_issues:
                 method = "model-repaired"
                 break
-            repair_messages.extend([
-                {"role": "assistant", "content": repaired},
-                {
-                    "role": "user",
-                    "content": (
-                        "The revised response is still unusable after normal cleanup "
-                        f"({', '.join(quality_issues)}). Give only the final durable memory requested "
-                        "in the first message."
-                    ),
-                },
-            ])
     if quality_issues:
         failed_method = method
         cleaned = deterministic_compact_turns(
