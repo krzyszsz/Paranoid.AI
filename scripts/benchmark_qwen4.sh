@@ -2,16 +2,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export MODEL_PROFILE="${MODEL_PROFILE:-qwen4-swift-quasar}"
-case "$MODEL_PROFILE" in
-  qwen4-heretic-v3|qwen4-original|qwen4-swift-quasar|qwen4-original-quasar) ;;
-  gemma4-26b-qat-xl|gemma4-31b-qat-mtp|qwen3.8-27b|huihui-qwen3.8-27b-abliterated) ;;
-  muse-glimmer-1.5-30b-qad|gemma4-e4b-qat-mtp|mistral5-nano) ;;
-  *) echo "Unsupported suite profile" >&2; exit 2 ;;
-esac
 export AGENT_IMAGE="${AGENT_IMAGE:-paranoid-ai-worker}"
 export BENCHMARK_PRIVATE_NETWORK=agentic-q4-egress
 export DOCKER_NETWORK="$BENCHMARK_PRIVATE_NETWORK"
-eval "$(python3 -m feedback_agent.model_profiles env "$MODEL_PROFILE")"
+profile_env=$(python3 -m feedback_agent.model_profiles env "$MODEL_PROFILE")
+eval "$profile_env"
 image="${SERVER_IMAGE:-paranoid-ai-engine}"
 cache_mib=$PROFILE_CACHE_MIB
 ubatch=$PROFILE_UBATCH

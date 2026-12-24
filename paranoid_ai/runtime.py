@@ -11,17 +11,16 @@ from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
 
+from feedback_agent.skills import skill_allowlist
+
 from .catalog import (
     DRAFT_FILES,
-    GLIMMER,
     HEAD_OWNERS,
-    HYBRID,
-    HYBRID_TIERS,
-    NANO,
     cache_type,
     drafts,
     generation_limit,
     min_p,
+    preset_for,
     Catalog,
     check,
     name,
@@ -65,6 +64,10 @@ def docker(*args, required=True):
 
 class CleanupError(RuntimeError):
     """A managed container may still be running."""
+
+
+class PartialResult(RuntimeError):
+    """A reviewed but incomplete result, distinct from a worker failure."""
 
 
 def stop(container):
@@ -131,6 +134,13 @@ TUNING_FIELDS = frozenset(
         "memory",
         "batch",
         "cache",
+        "skills",
+        "analysis_attempts",
+        "requirements_attempts",
+        "plan_attempts",
+        "request_attempts",
+        "compaction_retries",
+        "repeat_limit",
         "repairs",
         "retries",
         "pushbacks",
@@ -156,18 +166,17 @@ def model_settings(data):
         raise ValueError("Invalid model source")
     if settings["file"] in HEAD_OWNERS:
         raise ValueError("Choose the main model, not its draft model.")
+    profile = preset_for(settings["file"])
     if "vram" in settings:
-        vram = integer(settings, "vram", 8, 16)
-        if settings["file"] != HYBRID or vram not in HYBRID_TIERS:
-            raise ValueError("Choose an 8, 12 or 16 GiB Qwen4 hybrid preset.")
+        vram = settings["vram"]
+        if type(vram) is not int or not preset_for(settings["file"], vram).get("placement"):
+            raise ValueError("Choose a supported GPU memory tier for this model.")
     if type(settings.get("dflash", False)) is not bool:
         raise ValueError("Expected a boolean for DFlash.")
-    if settings.get("dflash") and settings["file"] != GLIMMER:
-        raise ValueError("DFlash requires the Muse Glimmer 1.5 preset.")
-    if settings["file"] == GLIMMER and settings.get("mtp"):
-        raise ValueError("Muse Glimmer 1.5 uses DFlash instead of native MTP.")
-    if settings["file"] == NANO and settings.get("mtp"):
-        raise ValueError("This Mistral preset does not include an MTP draft model.")
+    if settings.get("dflash") and not profile.get("dflash"):
+        raise ValueError("DFlash requires a preset with a compatible draft model.")
+    if settings.get("mtp") and profile.get("mtp") is False:
+        raise ValueError("This preset does not support native MTP.")
     if type(settings.get("lazy", False)) is not bool:
         raise ValueError("Expected a boolean for on-demand loading")
     integer(settings, "batch", 32, 2048)
@@ -192,6 +201,12 @@ def configure(data, endpoint):
     data = {
         "critical": 0,
         "top_k": 20,
+        "analysis_attempts": 2,
+        "requirements_attempts": 2,
+        "plan_attempts": 2,
+        "request_attempts": 2,
+        "compaction_retries": 1,
+        "repeat_limit": 2,
         "retries": 1,
         "layers": 999,
         "repairs": 7,
@@ -239,6 +254,7 @@ def configure(data, endpoint):
         mode=data["mode"],
         internet=data["internet"],
         config=dict(
+            skills=skill_allowlist(data.get("skills")),
             project_design=dict(title=name(data["project"]), prompt=prompt),
             implementation_model=dict(
                 name=data["file"],
@@ -250,7 +266,7 @@ def configure(data, endpoint):
                 top_k=integer(data, "top_k", 0, 500),
                 top_p=top_p,
                 min_p=min_p(data["file"]),
-                retry_attempts=2,
+                retry_attempts=integer(data, "request_attempts", 1, 1000000),
                 request_timeout_seconds=(data.get("request_minutes") or 0) * 60,
                 reasoning_budget_tokens=budget,
                 critical_reasoning_budget_tokens=critical,
@@ -265,8 +281,13 @@ def configure(data, endpoint):
             ),
             loop=dict(max_approach_reattempts=integer(data, "retries", 1, 1000000)),
             phases=dict(
-                implementation=dict(max_iterations=integer(data, "repairs", 1, 1000000))
+                analysis=dict(max_iterations=integer(data, "analysis_attempts", 1, 1000000)),
+                requirements_refinement=dict(max_iterations=integer(data, "requirements_attempts", 1, 1000000)),
+                plan_validation=dict(max_iterations=integer(data, "plan_attempts", 1, 1000000)),
+                implementation=dict(max_iterations=integer(data, "repairs", 1, 1000000)),
             ),
+            context_compaction=dict(model_repair_attempts=integer(data, "compaction_retries", 0, 1000000)),
+            resolution_policy=dict(max_same_error_repeats=integer(data, "repeat_limit", 1, 1000000)),
             review_policy=dict(
                 hard_pushback_iterations=integer(data, "pushbacks", 0, 1000000),
                 compromise_iterations=integer(data, "compromises", 0, 1000000),
@@ -344,7 +365,8 @@ class External:
 
 
 def placement_args(data, device):
-    tier = HYBRID_TIERS.get(data.get("vram"))
+    preset = preset_for(data["file"], data.get("vram"))
+    tier = preset.get("placement") if "vram" in data else None
     gpu = device != "cpu" and data.get("layers", 999) > 0
     cuda_cache = tier and gpu and device == "nvidia"
     precision = cache_type(data["file"])
@@ -362,7 +384,8 @@ def placement_args(data, device):
         ]
     if not tier:
         return args
-    args += ["--override-tensor", "per_layer_token_embd=CPU"]
+    if preset.get("tensor_override"):
+        args += ["--override-tensor", preset["tensor_override"]]
     if not gpu:
         return args
     args += ["--fit", "off"]
@@ -660,6 +683,7 @@ class Runtime:
                     + data["prompt"]
                 )
         answer = ""
+        partial = ""
         failure = ""
         tag = "[metrics:" + secrets.token_hex(16) + "]"
         job.update(telemetry=tag, watch_slot=engine is self.local)
@@ -723,6 +747,8 @@ class Runtime:
                                 and event.get("kind") == "answer"
                             ):
                                 answer = event.get("text", "")
+                            elif isinstance(event, dict) and event.get("kind") == "partial":
+                                partial = event.get("text", "")
                             elif isinstance(event, dict) and event.get("kind") == "error":
                                 failure = str(event.get("text", ""))[:500]
                             elif self.telemetry:
@@ -739,6 +765,8 @@ class Runtime:
                         raise
                 code = process.wait()
                 if code == 3 and job["mode"] == "harness":
+                    if partial:
+                        raise PartialResult(partial)
                     raise RuntimeError(
                         "Harness did not resolve every step. Review the final report and any partial changes."
                     )

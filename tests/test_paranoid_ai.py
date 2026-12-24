@@ -12,7 +12,8 @@ from web_support import Fake
 
 from paranoid_ai import __main__ as cli
 from paranoid_ai import hub_token
-from paranoid_ai.catalog import DRAFT_FILES, GEMMA, PRESETS, model_files, name, shards
+from paranoid_ai.catalog import DRAFT_FILES, PRESETS, model_files, name, shards
+from paranoid_ai.presets import GEMMA
 from paranoid_ai.runtime import configure
 from paranoid_ai.server import Controller
 
@@ -382,12 +383,29 @@ def test_review_bounds():
         project="demo",
         critical=12000,
         repairs=3,
+        analysis_attempts=3,
+        requirements_attempts=4,
+        plan_attempts=5,
+        request_attempts=6,
+        repeat_limit=3,
+        compaction_retries=0,
     )
     config = configure(data, "http://model/v1")["config"]
     assert config["implementation_model"]["critical_reasoning_budget_tokens"] == 12000
     assert config["phases"]["implementation"]["max_iterations"] == 3
+    assert config["loop"]["max_approach_reattempts"] == 1
+    assert config["phases"]["analysis"]["max_iterations"] == 3
+    assert config["phases"]["requirements_refinement"]["max_iterations"] == 4
+    assert config["phases"]["plan_validation"]["max_iterations"] == 5
+    assert config["implementation_model"]["retry_attempts"] == 6
+    assert config["resolution_policy"]["max_same_error_repeats"] == 3
+    assert config["context_compaction"]["model_repair_attempts"] == 0
     for invalid in (
         {"retries": 0},
+        {"plan_attempts": False},
+        {"analysis_attempts": 2.5},
+        {"request_attempts": 0},
+        {"compaction_retries": -1},
         {"critical": 10},
         {"pushbacks": 0, "compromises": 0},
     ):

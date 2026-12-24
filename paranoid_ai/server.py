@@ -12,10 +12,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from feedback_agent.skills import SKILLS
+
 from .catalog import HEAD_OWNERS, PRESETS, Catalog, check, image_context, model_files, name
 from .handoff import prepare
 from .hub_token import HubAccessError
-from .runtime import CleanupError, Runtime, model_settings, MODEL_FIELDS
+from .presets import DEFAULT_PRESET
+from .runtime import CleanupError, PartialResult, Runtime, model_settings, MODEL_FIELDS
 from .stats import RunStats
 from .transfers import Transfer
 from .sync import Workspace
@@ -61,7 +64,7 @@ class Controller:
         self.active = ""
         self.status = "Ready"
         self.error = ""
-        self.default = os.getenv("PARANOID_PRESET") or "48"
+        self.default = os.getenv("PARANOID_PRESET") or DEFAULT_PRESET
         self.initial_file = None
         self.pending_download = root / ".download.json"
         self.pending_task = root / ".active-task"
@@ -119,7 +122,7 @@ class Controller:
             and PRESETS[self.default]["file"] not in installed
         ):
             self.default = next(
-                (k for k, p in PRESETS.items() if p["file"] in installed), "48"
+                (k for k, p in PRESETS.items() if p["file"] in installed), DEFAULT_PRESET
             )
             # Don't prompt for a different download when the only installed
             # model is a local GGUF with no built-in profile.
@@ -144,9 +147,16 @@ class Controller:
             saved = json.loads(self.presets.read_text())
             if not isinstance(saved, dict):
                 raise ValueError
-            return {
-                name(k): model_settings(v) for k, v in saved.items() if k not in PRESETS
-            }
+            profiles = {}
+            for key, settings in saved.items():
+                if key in PRESETS:
+                    continue
+                # A catalogue edit must not break other saved profiles, or
+                # turn a removed allowlist into permission to use all notes.
+                if isinstance(settings, dict) and isinstance(settings.get("skills"), list):
+                    settings["skills"] = [s for s in settings["skills"] if s in SKILLS]
+                profiles[name(key)] = model_settings(settings)
+            return profiles
         except (KeyError, TypeError, ValueError, OSError):
             raise ValueError(
                 "Cannot read data/presets.json. Repair or rename it to save presets. Built-in presets still work."
@@ -372,6 +382,10 @@ class Controller:
                         if not self.cancel.is_set():
                             answer = self.runtime.run(data, log, self.cancel)
                     status = "Finished"
+                except PartialResult as exc:
+                    status, answer = "Partial", str(exc)
+                    log("===== Assistant =====")
+                    log(answer)
                 except Exception as exc:
                     if isinstance(exc, HubAccessError):
                         access_hint = exc.hint
@@ -663,6 +677,8 @@ class API(BaseHTTPRequestHandler):
         if self.command == "GET":
             if url.path == "/info":
                 return self.reply(app.info())
+            if url.path == "/skills":
+                return self.reply(SKILLS)
             if url.path == "/result":
                 return self.reply(app.conversations.read(params["id"][0]))
             if url.path == "/events":

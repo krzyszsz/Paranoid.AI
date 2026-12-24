@@ -13,7 +13,7 @@ from feedback_agent.agent import FeedbackLoopAgent
 from feedback_agent.config import config_from_dict
 from feedback_agent.model_server_guard import assert_no_model_server_running
 
-from .catalog import PRESETS
+from .presets import DEFAULT_PRESET, PRESETS
 from .handoff import review
 from .runtime import Llama, configure
 
@@ -88,9 +88,9 @@ def main():
     source = parser.add_mutually_exclusive_group()
     source.add_argument(
         "--preset",
-        default="48",
+        default=DEFAULT_PRESET,
         choices=PRESETS,
-        help="Installed local model preset (default: 48)",
+        help="Installed local model preset (default: %(default)s)",
     )
     source.add_argument("--request", help="Single-use task ID from Paranoid.AI")
     parser.add_argument(
@@ -162,6 +162,8 @@ def main():
             print(str(exc))
             return 1
         print("Result:", summary["final_status"])
+        if summary.get("partial_report"):
+            print(summary["partial_report"])
         return (
             0
             if summary["final_status"] in {"resolved", "resolved_with_compromise"}

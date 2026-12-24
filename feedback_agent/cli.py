@@ -23,6 +23,7 @@ def _compact_summary(summary: dict[str, Any]) -> dict[str, Any]:
         })
     return {
         "final_status": summary.get("final_status"),
+        **({"partial_report": summary["partial_report"]} if summary.get("partial_report") else {}),
         "workspace": summary.get("workspace"),
         "steps": steps,
         "final_review_status": (summary.get("final_review") or {}).get("status"),
@@ -37,6 +38,8 @@ def _compact_summary(summary: dict[str, Any]) -> dict[str, Any]:
 
 
 def _final_answer(summary: dict[str, Any]) -> str:
+    if summary.get("partial_report"):
+        return summary["partial_report"]
     final = summary.get("final_review") or {}
     iterations = final.get("iterations") or []
     last = iterations[-1].get("review") or {} if iterations else {}
@@ -102,7 +105,7 @@ def run(config, *, report_incomplete=False, api_headers=None):
     summary = FeedbackLoopAgent(config, **clients).run()
     if report_incomplete:
         from . import telemetry
-        telemetry.answer(_final_answer(summary))
+        telemetry.answer(_final_answer(summary), partial=bool(summary.get("partial_report")))
     mode = config.runtime.final_summary.lower()
     if mode == "full":
         print(json.dumps(summary, indent=2))

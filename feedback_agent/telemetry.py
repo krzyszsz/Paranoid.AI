@@ -10,10 +10,11 @@ from urllib.request import urlopen
 _tag = ""
 
 
-def answer(text):
+def answer(text, *, partial=False):
     """Return the final answer separately from diagnostic transcript output."""
     if _tag:
-        sys.stdout.write(_tag + json.dumps({"kind": "answer", "text": text}) + "\n")
+        kind = "partial" if partial else "answer"
+        sys.stdout.write(_tag + json.dumps({"kind": kind, "text": text}) + "\n")
         sys.stdout.flush()
 
 

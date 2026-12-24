@@ -2720,7 +2720,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assertEqual(payload["plan"][0]["id"], "S1")
             self.assertIn("Required JSON shape:", repair_prompt)
             self.assertIn('"validation_commands": [', repair_prompt)
-            self.assertIn('"program",', repair_prompt)
+            self.assertIn('"<executable>",', repair_prompt)
             self.assertNotIn("Command protocol:", repair_prompt)
             self.assertNotIn("Do not use def/class/for/while/try/with", repair_prompt)
             self.assertNotIn("Use multiline shell/heredoc commands", repair_prompt)
@@ -2744,6 +2744,9 @@ class FeedbackLoopAgentTests(unittest.TestCase):
 
     def test_validation_rules_render_literal_newline_escape(self) -> None:
         compact = " ".join(VALIDATION_COMMAND_RULES.split())
+        for contract in (REQUIREMENTS_CONTRACT, PLAN_REFINEMENT_CONTRACT, IMPLEMENTATION_CONTRACT):
+            self.assertNotIn('["program",', contract)
+            self.assertIn('["<executable>", "<argument>"]', contract)
         self.assertIn("Commands are argv data", compact)
         self.assertIn("one `bash -lc`", compact)
         self.assertIn("fail on a plausible wrong result", compact)
@@ -9818,6 +9821,40 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assertEqual(agent.plan_steps[0]["validation_commands"], [valid_command])
             self.assertIn("validation_notes", agent.plan_steps[0])
 
+    def test_losing_the_last_planned_check_requires_replacement_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            agent = load_test_agent(root, root / "work")
+            agent.initialize()
+            agent.requirements = base_requirements("Check an artifact")
+            step = {
+                "id": "S1", "title": "Check", "description": "Check the artifact",
+                "validation_method": "Inspect the artifact", "validation_commands": [],
+                "acceptance_criteria": ["Matches the request."],
+            }
+            agent.plan_steps = [step]
+            agent.requirements["plan"] = agent.plan_steps
+            findings = agent.evidence.evidence_findings
+            self.assertFalse(findings(step, {}))  # Intentionally non-command evidence.
+            step["validation_commands"] = [["python", "-c", "if"]]
+            agent.planning.apply_validation_command_compromise_to_plan(
+                agent.planning.plan_validation_review(2)
+            )
+            self.assertEqual(step["validation_commands"], [])
+            gaps = findings(step, {"commands": [{"command": ["pwd"], "returncode": 0}]})
+            review = agent.evidence.enforce_evidence_policy({"status": "resolved"}, gaps, "hard_pushback")
+            self.assertEqual(review["status"], "needs_rework")
+            self.assertIn("replacement", review["summary"])
+            rejected = {"declared_validation": True, "validation_reuse_approved": False, "returncode": 0}
+            self.assertTrue(findings(step, {"commands": [rejected]}))
+            for source in ("accepted", "reviewer"):
+                command = ["python", "-V"]
+                result = {"command": command, "returncode": 0}
+                evidence = {f"{source}_validation_commands": [command], f"{source}_validation_results": [result]}
+                self.assertFalse(findings(step, {}, evidence))
+                result["timed_out"] = True
+                self.assertTrue(findings(step, {}, evidence))
+
     def test_plan_validation_does_not_compromise_non_command_findings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -11958,6 +11995,10 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             prompt = agent.feedback_client.calls[-1]["messages"][-1]["content"]
             self.assertIn('"planning_confirmation"', prompt)
             self.assertIn("verification promise", prompt)
+            self.assertIn("actually exercise the submitted work", prompt)
+            self.assertIn("Setup is not validation", prompt)
+            shape = json.loads(prompt.rsplit("\n\n", 1)[1])
+            self.assertNotEqual(shape["status"], "resolved")
 
     def test_executable_deliverable_guidance_is_shared_across_prompts(self) -> None:
         self.assertIn("only when the request", EXECUTABLE_DELIVERABLE_GUIDANCE)
@@ -13097,8 +13138,13 @@ assert "ok" in stdout
             self.assertEqual(result, initial)
             self.assertEqual(len(agent.feedback_client.calls), 1)
             lifecycle_request = agent.feedback_client.calls[0]["messages"][-1]["content"]
-            self.assertIn('"decision": "valid"', lifecycle_request)
-            self.assertIn('"required_changes": []', lifecycle_request)
+            self.assertEqual(lifecycle_request.count('"decision":'), 1)
+            self.assertNotIn('"expected_json"', lifecycle_request)
+            self.assertIn("actually exercise the submitted work", lifecycle_request)
+            self.assertIn("final_state: false", lifecycle_request)
+            shape = json.loads(lifecycle_request.rsplit("\n\n", 1)[1])
+            self.assertEqual(shape["decision"], "<valid | needs_plan_change>")
+            self.assertIn("valid with required_changes: []", lifecycle_request)
 
     def test_plan_validation_lifecycle_protocol_failure_is_not_a_task_verdict(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -15480,6 +15526,29 @@ assert "ok" in stdout
             prompt = agent.feedback_client.calls[-1]["messages"][-1]["content"]
             self.assertIn("intentionally not replayed", prompt)
             self.assertIn('"disputed_plan_validation_replayed": false', prompt)
+
+    def test_control_request_examples_and_repairs_pass_the_real_review_contract(self) -> None:
+        for status in ("needs_plan_change", "needs_requirements_change", "cannot_resolve"):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                reply = {"status": status, "summary": "Current boundary blocked.", "required_changes": []}
+                corrected = dict(reply, required_changes=["Resolve the conflicting instructions."])
+                agent = load_test_agent(root, root / "work", feedback_responses=[
+                    json.dumps(reply), json.dumps(corrected),
+                ])
+                agent.initialize()
+                review = agent.step_review.step_control_request_review(
+                    {"id": "S1", "title": "Inspect evidence"}, 1,
+                    {"raw": {"resolution_request": status}}, "hard_pushback",
+                )
+                self.assertEqual(review["status"], status)
+                initial, repair = [call["messages"][-1]["content"] for call in agent.feedback_client.calls]
+                shape = json.loads(initial.rsplit("\n\n", 1)[1])
+                self.assertNotEqual(shape["status"], status)
+                self.assertIn(status, shape["status"])
+                self.assertEqual(ResponseContracts.phase_contract_issue(dict(shape, status=status), "STEP_REVIEW_PHASE"), "")
+                self.assertNotIn("required_changes: []", initial)
+                self.assertIn(json.dumps(shape, indent=2), repair)
 
     def test_step_control_request_repairs_ambiguous_completion_status(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -575,6 +575,69 @@ def test_incomplete_task_is_not_reported_as_success(controller, code, message):
         runner.run(options(mode="harness"), print, cancel)
 
 
+def test_last_approach_preserves_completed_work_and_the_gap(controller, monkeypatch, tmp_path, capsys):
+    from test_feedback_agent import ScriptedClient
+
+    runner, cancel, proc = controller
+    data = options(mode="harness", retries=1)
+    config = runtime.configure(data, "http://local/v1")["config"]
+    config["runtime"].update(workspace=str(tmp_path / "project"), print_transcript=False)
+    reviewer = ScriptedClient([json.dumps({
+        "decision": "retry_with_new_approach",
+        "summary": "The offline case is unverified.",
+        "recommended_next_approach": "Repeat with the network disconnected.",
+        "evidence_reviewed": ["final_review:summary"],
+    })])
+    agent = FeedbackLoopAgent(config_from_dict(config, tmp_path), feedback_client=reviewer)
+    agent.plan_steps = [{"id": "S1", "title": "Build the client", "status": "pending"}]
+    passed = Mock(return_value={"status": "resolved"})
+    agent.discovery.web_research_phase = agent.discovery.analysis_phase = passed
+    agent.planning.requirements_refinement_phase = agent.planning.plan_validation_phase = passed
+
+    def implement(step, **kwargs):
+        step["status"] = "resolved"
+        return {"step_id": step["id"], "status": "resolved", "attempts": []}
+
+    agent.implementation.implementation_loop_for_step = implement
+    agent.completion.final_review_phase = Mock(return_value={
+        "status": "resolved", "iterations": [{"review": {"summary": "Build passed."}}],
+    })
+    summary = agent.run()
+    assert len(reviewer.calls) == 1
+    prompt = reviewer.calls[0]["messages"][-1]["content"]
+    assert "No attempts remain" in prompt and "retry_with_new_approach" not in prompt
+    assert len(summary["approach_history"]) == 1
+    assert summary["final_status"] == "partial"
+    assert summary["approach_review"]["decision"] == "stop_unresolved"
+    report = cli._final_answer(summary)
+    assert "limit" in report and "Build the client" in report and "Build passed." in report
+    assert "offline case is unverified" in report and "network disconnected" in report
+    assert report in (agent.workspace / "PLAN.md").read_text()
+    assert "approach_limit" in agent.conversation.full_path.read_text()
+
+    # Replay the worker output through the controller and the answer-only CLI.
+    monkeypatch.setattr(cli, "FeedbackLoopAgent", Mock(return_value=Mock(run=lambda: summary)))
+    from feedback_agent import telemetry
+    monkeypatch.setattr(telemetry, "_tag", "[metrics:test]")
+    monkeypatch.setattr(runtime.secrets, "token_hex", lambda _: "test")
+    proc.wait.return_value = cli.run(agent.config, report_incomplete=True)
+    proc.stdout = capsys.readouterr().out.splitlines(keepends=True)
+    app = Controller(runner.root, runner)
+    app.execute("run", data, "last")
+    result = app.conversations.read("last")
+    assert app.status == result["status"] == "Partial"
+    assert report == result["answer"]
+    assert report in (app.history / "last.log").read_text()
+    assert app.conversations.prior_turns("last", data)[-1]["content"] == report
+    monkeypatch.setattr(client, "call", Mock(side_effect=[
+        dict(presets=PRESETS, custom={}, default="48"), {"id": "last"},
+        {"active": "", "status": "Partial"}, result,
+    ]))
+    monkeypatch.setattr(sys, "argv", ["paranoid_ai", "--harness", "--answer-only", "check"])
+    assert client.main() == 3
+    assert capsys.readouterr().out.strip() == report
+
+
 @pytest.mark.parametrize(
     "reply,hint",
     [
@@ -647,6 +710,40 @@ def test_service_cli_forwards_presets_and_permissions(monkeypatch, extra):
     )
     assert job["mode"] == ("harness" if extra else "direct")
     assert job["access"] == job["internet"] == (not extra)
+
+
+def test_trusted_capabilities_follow_new_weights_not_a_model_name(monkeypatch):
+    from paranoid_ai.catalog import drafts, image_context, min_p, projector
+
+    preset = dict(PRESETS["48"], file="unknown.gguf", repo="org/new", mtp=False,
+                  dflash=True, drafts=6, projector="camera.gguf", min_p=0.012,
+                  image_context=98304, isolated=True)
+    monkeypatch.setitem(PRESETS, "custom-label", preset)
+    saved = runtime.model_settings(preset)
+    assert image_context(saved["file"], 200000) == 98304
+    assert projector(saved["file"])[:2] == ("org/new", "camera.gguf")
+    assert min_p(saved["file"]) == 0.012 and drafts(saved) == 6
+    with pytest.raises(ValueError, match="MTP"):
+        runtime.model_settings(dict(saved, mtp=True))
+    with pytest.raises(ValueError, match="DFlash"):
+        runtime.model_settings(dict(saved, file="untrusted.gguf"))
+    with pytest.raises(ValueError, match="memory tier"):
+        runtime.model_settings(dict(saved, vram=12, placement={"cpu_moe": 3}))
+
+
+def test_cli_applies_builtin_isolation_to_saved_alias_and_sends_skill_ids(monkeypatch):
+    preset = dict(PRESETS["48"], file="restricted.gguf", isolated=True)
+    monkeypatch.setitem(PRESETS, "restricted", preset)
+    state = dict(presets=PRESETS, custom={"alias": runtime.model_settings(preset)}, default="alias")
+    service = Mock(side_effect=[state, {"id": "job"}, {"active": None, "status": "Finished"},
+                                {"answer": "ok", "status": "Finished"}])
+    monkeypatch.setattr(client, "call", service)
+    monkeypatch.setattr(sys, "argv", ["paranoid_ai", "test", "--harness", "--settings", "-"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{"skills": ["test-dotnet"]}'))
+    assert client.main() == 0
+    job = service.call_args_list[1].args[1]
+    assert not job["access"] and not job["internet"]
+    assert job["skills"] == ["test-dotnet"]
 
 
 def test_worker_cli_passes_offline_config_to_agent(tmp_path, monkeypatch):

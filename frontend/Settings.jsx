@@ -16,7 +16,7 @@ import {
   Network,
   TriangleAlert,
 } from "lucide-preact";
-import { modelName, chooseModel, profile } from "./session.js";
+import { modelCard, modelName, chooseModel, profile } from "./session.js";
 
 const fields = {
   context: [
@@ -79,9 +79,31 @@ const fields = {
     4,
     48,
   ],
+};
+const retryFields = {
+  retries: [
+    "Approach attempts",
+    "Total plans from scratch, including the first. One means no restart. If the limit is reached with work outstanding, Harness reports what was completed and what remains.",
+    1,
+  ],
+  analysis_attempts: [
+    "Analysis attempts",
+    "Tries to understand the request per approach, including the first. Consulting an optional skill does not use a retry.",
+    1,
+  ],
+  requirements_attempts: [
+    "Requirements attempts",
+    "Tries to clarify what the result must satisfy, including the first draft.",
+    1,
+  ],
+  plan_attempts: [
+    "Plan review attempts",
+    "Reviews of a plan, including the first. More attempts allow revisions without restarting the whole approach.",
+    1,
+  ],
   repairs: [
     "Implementation attempts",
-    "Maximum tries for each Harness step, including the first. More tries give the model time to repair errors.",
+    "Tries per step, including the first. The total of strict and compromise reviews is a second limit. The smaller limit applies.",
     1,
   ],
   pushbacks: [
@@ -99,12 +121,44 @@ const fields = {
     "Extra repair rounds after checking the whole result against the original request. Zero keeps the final check but skips corrections.",
     0,
   ],
-  retries: [
-    "Approach attempts",
-    "Total plans allowed, including the first. Above one, Harness can try a different approach after review. Each new plan can repeat several steps.",
+  repeat_limit: [
+    "Unchanged results",
+    "Repeated evidence or unchanged work before Harness asks for a different approach to the step. The step can stop early if that also makes no progress.",
     1,
   ],
+  request_attempts: [
+    "Model request attempts",
+    "Tries per model call, including the first, for temporary connection or server failures. This does not restart the task.",
+    1,
+  ],
+  compaction_retries: [
+    "Summary retries",
+    "Extra tries to repair a poor history summary. Zero skips these repairs, not history compaction.",
+    0,
+  ],
 };
+
+function NumberField({ name, spec, options, set }) {
+  const [label, hint, min, max = 1000000, step = 1] = spec;
+  return (
+    <div>
+      <label for={name}>{label}</label>
+      <Help text={hint} />
+      <input
+        id={name}
+        type="number"
+        min={min}
+        max={max}
+        step={step}
+        value={options[name]}
+        onInput={(e) =>
+          set(name, e.target.value === "" ? "" : Number(e.target.value))
+        }
+      />
+    </div>
+  );
+}
+
 export function Help({ text }) {
   return (
     <span class="help">
@@ -358,8 +412,87 @@ function ApiFields({ connection, change }) {
   );
 }
 
+function SkillPicker({ api, value, change }) {
+  const [notes, setNotes] = useState(null);
+  const [error, setError] = useState("");
+  const [query, filter] = useState("");
+  const ids = Object.keys(notes || {});
+  const available = value ?? ids;
+  const load = async () => {
+    setError("");
+    try {
+      setNotes(await api.request("skills"));
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+  return (
+    <details
+      id="skills"
+      onToggle={(e) => {
+        if (e.currentTarget.open && !notes) load();
+      }}
+    >
+      <summary>
+        Harness skills
+        <small>{value == null ? "Auto" : value.length || "Off"}</small>
+      </summary>
+      {error ? (
+        <p role="alert">
+          {error} <button onClick={load}>Retry</button>
+        </p>
+      ) : !notes ? (
+        <p role="status">Loading skills...</p>
+      ) : (
+        <>
+          <div class="skillBar">
+            {available.length} available
+            <Help text="Analyse can pick one relevant note and reassess your request. Your instructions take priority. Save a preset to reuse this selection." />
+            <button onClick={() => change(null)}>All</button>
+            <button onClick={() => change([])}>None</button>
+          </div>
+          <input
+            type="search"
+            aria-label="Filter skills"
+            placeholder="Filter skills"
+            value={query}
+            onInput={(e) => filter(e.target.value)}
+          />
+          <div class="skillList">
+            {ids
+              .filter((id) => {
+                const term = query.trim().toLowerCase();
+                return (
+                  id.includes(term.replaceAll(" ", "-")) ||
+                  notes[id].toLowerCase().includes(term)
+                );
+              })
+              .map((id) => (
+                <Toggle
+                  key={id}
+                  id={"skill-" + id}
+                  label={id.replaceAll("-", " ")}
+                  help={notes[id]}
+                  checked={available.includes(id)}
+                  onChange={(enabled) =>
+                    change(
+                      enabled
+                        ? [...available, id]
+                        : available.filter((key) => key !== id),
+                    )
+                  }
+                />
+              ))}
+          </div>
+        </>
+      )}
+    </details>
+  );
+}
+
 export function Sidebar({
   info,
+  mode,
   externalApi,
   setExternalApi,
   options,
@@ -378,14 +511,12 @@ export function Sidebar({
   openHost,
 }) {
   const profiles = { ...info.presets, ...info.custom };
-  const card = Object.entries(info.presets).find(
-    ([, p]) => p.file === options.file,
-  );
+  const card = modelCard(info, options.file);
   const set = (name, value) => setOptions((old) => ({ ...old, [name]: value }));
   const select = (id, p) => {
     setPreset(id);
     setOptions(p);
-    if (info.presets.Heretic?.file === p.file)
+    if (modelCard(info, p.file)?.isolated)
       setPermissions({ access: false, internet: false, external: false });
   };
   const location = info.host + "/projects/" + project;
@@ -409,7 +540,7 @@ export function Sidebar({
     if (externalApi) {
       setExternalApi(null);
       permission("external")(false);
-      if (file === options.file && file !== info.presets.Heretic?.file) return;
+      if (file === options.file && !card?.isolated) return;
     }
     select(...chooseModel(profiles, options, file));
   };
@@ -508,23 +639,9 @@ export function Sidebar({
       </div>
       {!externalApi && card && (
         <div id="modelCard">
-          {options.vram
-            ? "Hybrid Q4: allow 32 GiB system RAM and 33 GB on SSD. The GPU tiers share one download."
-            : {
-                48: "Swift Q4 for coding and review, with native token drafting.",
-                24: "Swift Q3 trades speed for lower memory use. An SSD is recommended.",
-                Glimmer:
-                  "Meta’s 4-bit Glimmer for coding and reasoning, with a DFlash2 drafter.",
-                Original: "Original Qwen4 for general work and coding.",
-                Gemma: "Google’s Gemma for writing, analysis and coding.",
-                Qwen38: "Dense Qwen3.8 with a larger thinking budget for complex tasks.",
-                Nano: "Mistral 5 Nano Preview. A 2-bit model for 48 GiB systems, with a quality trade-off.",
-                "ultra-small-simple":
-                  "Fast and the least demanding. Use Gemma 4 E4B for simple tasks only.",
-                Heretic: "Reduced safeguards. Avoid host access.",
-              }[card[0]]}{" "}
+          {card.description}{" "}
           <a
-            href={"https://huggingface.co/" + card[1].repo}
+            href={"https://huggingface.co/" + card.repo}
             target="_blank"
             rel="noopener noreferrer"
           >
@@ -566,7 +683,7 @@ export function Sidebar({
         <ShieldCheck />
         Permissions
       </h3>
-      {!externalApi && options.file === info.presets.Heretic?.file && (
+      {!externalApi && card?.isolated && (
         <p class="riskNote">
           Uncensored model. Keep files and Internet off for a disposable
           workspace.
@@ -647,7 +764,7 @@ export function Sidebar({
             label="On-demand weights"
             checked={options.lazy}
             onChange={(v) => set("lazy", v)}
-            help="Use memory mapping and read supported embedding rows from disk as needed. Qwen4 benefits most on a fast SSD. This does not stream every weight or cap GPU use."
+            help="Use memory mapping and read supported embedding rows from disk as needed. A fast SSD helps. This does not stream every weight or cap GPU use."
           />
         )}
         <div id="numbers">
@@ -665,40 +782,44 @@ export function Sidebar({
                   "memory",
                 ].includes(key),
             )
-            .map(([k, [label, hint, min, max, step]]) => (
-              <div key={k}>
-                <label for={k}>{label}</label>
-                <Help text={hint} />
-                <input
-                  id={k}
-                  type="number"
-                  min={min}
-                  max={max}
-                  step={step || 1}
-                  value={options[k]}
-                  onInput={(e) =>
-                    set(k, e.target.value === "" ? "" : Number(e.target.value))
-                  }
-                />
-              </div>
+            .map(([name, spec]) => (
+              <NumberField key={name} {...{ name, spec, options, set }} />
             ))}
+          {mode === "harness" && (
+            <details id="retryLimits">
+              <summary>
+                Harness retries
+                <small>{options.retries === 1 ? "No restart" : `${options.retries} plans`}</small>
+              </summary>
+              {Object.entries(retryFields).map(([name, spec]) => (
+                <NumberField key={name} {...{ name, spec, options, set }} />
+              ))}
+            </details>
+          )}
         </div>
-        {!externalApi && card?.[0] === "Glimmer" && (
+        {!externalApi && card?.dflash && (
           <Toggle
             id="dflash"
             checked={options.dflash}
             onChange={(v) => set("dflash", v)}
             label="DFlash2"
-            help="Glimmer uses a companion model to draft up to 15 tokens at a time. Turn it off to reduce memory use or compare speed."
+            help="A companion model drafts several tokens at a time. Turn it off to reduce memory use or compare speed."
           />
         )}
-        {!externalApi && !["Glimmer", "Nano"].includes(card?.[0]) && (
+        {!externalApi && card?.mtp !== false && (
           <Toggle
             id="mtp"
             checked={options.mtp}
             onChange={(v) => set("mtp", v)}
             label="Native MTP"
             help="Multi-token prediction can speed up replies by drafting several tokens at once. Turn it off unless both model and engine support it."
+          />
+        )}
+        {mode === "harness" && (
+          <SkillPicker
+            api={api}
+            value={options.skills}
+            change={(ids) => set("skills", ids)}
           />
         )}
         <button id="savePreset" onClick={save} hidden={!!externalApi}>

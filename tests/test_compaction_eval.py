@@ -139,6 +139,7 @@ class ContextCompactionEvaluationTests(unittest.TestCase):
             turns = [
                 {"role": "system", "content": "HARNESS_SHARED_CONTEXT:\nRules"},
                 {"role": "user", "content": "PROJECT DESIGN: Exact task\n\nPreserve alpha."},
+                {"role": "system", "content": "HARNESS_SKILLS_AUDIT: private index"},
                 {"role": "user", "content": "IMPLEMENTATION_AGENT_REQUEST:\nPROBLEM_ANALYSIS_PHASE"},
                 {
                     "role": "assistant",
@@ -169,6 +170,7 @@ class ContextCompactionEvaluationTests(unittest.TestCase):
             self.assertEqual(len(cases), 1)
             self.assertEqual(cases[0]["snapshot_kind"], "exact-first-compaction-active-state")
             self.assertEqual(cases[0]["task_id"], "task-one")
+            self.assertNotIn("private index", str(cases[0]["turns"]))
             active_response = cases[0]["turns"][-1]["content"]
             self.assertIn("alpha remains pivotal", active_response)
             self.assertNotIn("scratch only", active_response)

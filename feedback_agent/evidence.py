@@ -50,6 +50,15 @@ class Evidence(WorkflowComponent):
         accepted_commands = evidence.get("accepted_validation_commands") or []
         reviewer_commands = evidence.get("reviewer_validation_commands") or []
         reviewer_round_passed = self.reviewer_validation_round_passed(evidence)
+        # A rejected check is not a deliberate choice of non-command evidence.
+        # A solver's request for replay is not independent validation.
+        if step.get("_harness_needs_replacement_check") and not (
+            validation_commands or accepted_commands or reviewer_commands
+        ):
+            findings.append(
+                "All planned checks were rejected. No independent replacement check ran. "
+                "Request a safe observation of the current work or revise the plan if execution is inappropriate."
+            )
         if not reviewer_round_passed:
             if len(validation_results) != len(validation_commands):
                 findings.append(

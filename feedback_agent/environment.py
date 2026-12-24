@@ -49,7 +49,8 @@ class Environment(WorkflowComponent):
             f"Work runs in {location}. The command cwd and base for relative project paths is {self.agent.workspace}. "
             "Use relative paths for project files, persistent_paths, and ordinary validation commands; do not guess "
             "a container parent directory. Use only tools evidenced by the workspace or these configured capabilities. "
-            "Discover missing dependencies explicitly and keep setup separate from validation. "
+            "Check availability first. Install dependencies only if missing, necessary and permitted. "
+            "Keep setup separate from validation. "
             f"{terminal_fact} {research_fact} {browser_fact}"
         )
 

@@ -6,9 +6,9 @@ from typing import Any
 from .component import WorkflowComponent
 from .prompts import (
     EVIDENCE_REVIEW_PAYLOAD_DECISION_GATE,
+    JSON_OUTPUT_RULES,
     ORIGINAL_REQUEST_FIT_CHECK_GUIDANCE,
     REPAIR_REVIEW_CAUSAL_RECHECK_GUIDANCE,
-    REVIEW_PAYLOAD_DECISION_GATE,
     REVIEWER_VALIDATION_REQUEST_GUIDANCE,
     _review_payload_text,
     _review_prompt_guidance,
@@ -74,24 +74,26 @@ class StepReview(WorkflowComponent):
             "current_workspace_evidence": self.agent.context.compact_step_evidence_for_prompt(evidence),
             "disputed_plan_validation_replayed": False,
             "expected_json": {
-                "status": control_request,
+                "status": "<needs_rework | needs_plan_change | needs_requirements_change | cannot_resolve>",
                 "summary": "why the request is or is not justified",
-                "required_changes": [],
+                "required_changes": ["specific next action or unresolved blocker"],
                 "verification_evidence": [],
             },
         }
+        decision_gate = (
+            "Check the proposal against the request, current files and observed results. "
+            "A blocked command did not run; its review is not a result. Could the work itself "
+            "explain the failure? Use needs_rework for a correction within the plan, "
+            "needs_plan_change or needs_requirements_change for a real boundary conflict, "
+            "or cannot_resolve only for a confirmed blocker. Put the next action or blocker "
+            "in required_changes. No completion status or validation commands."
+        )
         instruction = (
             "STEP_REVIEW_PHASE\n"
-            "The implementation model returned a structured control request instead of claiming completion. "
-            "Treat it as a proposal, not accepted workflow state. Decide whether current context supports changing "
-            "the plan, changing requirements, declaring the step infeasible, or returning the implementation for "
-            "rework. The current plan's validation commands were intentionally not replayed because that plan "
-            "boundary is being challenged; their absence is not failed evidence. Use status needs_plan_change, "
-            "needs_requirements_change, or cannot_resolve only when justified; otherwise use needs_rework and name "
-            "the smallest remaining implementation action. Do not use an accepting completion status and leave "
-            "validation_commands empty.\n"
-            f"{_review_prompt_guidance(ORIGINAL_REQUEST_FIT_CHECK_GUIDANCE, evidence_challenge=False)}\n"
-            + _review_payload_text(prompt, REVIEW_PAYLOAD_DECISION_GATE)
+            "Judge the proposed control request, not step completion. The disputed plan's validation "
+            "commands were intentionally not replayed; their absence is not failed evidence.\n"
+            f"{JSON_OUTPUT_RULES}\n"
+            + _review_payload_text(prompt, decision_gate)
         )
         raw = self.agent.model_turns.feedback_chat_with_compact_context(
             instruction,
@@ -118,7 +120,7 @@ class StepReview(WorkflowComponent):
                 "request. Answer the same contextual question again. Use exactly one of needs_rework, "
                 "needs_plan_change, needs_requirements_change, or cannot_resolve; do not claim step completion "
                 "before its disputed boundary is settled.\n"
-                + _review_payload_text(prompt, REVIEW_PAYLOAD_DECISION_GATE),
+                + _review_payload_text(prompt, decision_gate),
                 context_note="The original request, current runbook, control request, and current evidence remain authoritative.",
                 critical_reasoning=critical_reasoning,
             )

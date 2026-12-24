@@ -6,7 +6,7 @@ from typing import Any
 from .component import WorkflowComponent
 from .prompts import (
     ANTI_TUNNEL_VISION_GUIDANCE,
-    COMPLETION_COUNTERCHECK_GUIDANCE,
+    APPROACH_REVIEW_CONTRACT,
     EVIDENCE_REVIEW_PAYLOAD_DECISION_GATE,
     EVIDENCE_TRUST_GUIDANCE,
     IMPLEMENTATION_CONTRACT,
@@ -196,37 +196,40 @@ class Completion(WorkflowComponent):
         available_evidence = self.approach_review_evidence_catalog(step_results, final_review)
         remaining_attempts = max(0, self.agent.config.loop.max_approach_reattempts - approach_attempt)
         retry_available = remaining_attempts > 0
+        final_status = self.agent._final_status(step_results, final_review)
+        choices = ["stop_unresolved"]
+        guidance = []
+        if final_status == "resolved":
+            choices.insert(0, "keep_result")
+            guidance.append("Keep the result if the evidence covers the request.")
+        if retry_available:
+            choices.append("retry_with_new_approach")
+            guidance.append("Retry only if another approach is likely to close a material gap. Otherwise stop for unresolved gaps.")
+        else:
+            guidance.append("No attempts remain. For any material gap choose stop_unresolved.")
         prompt = {
             "phase": "APPROACH_REVIEW_PHASE",
             "approach_attempt": approach_attempt,
             "max_approach_reattempts": self.agent.config.loop.max_approach_reattempts,
             "remaining_approach_attempts": remaining_attempts,
             "retry_available": retry_available,
-            "workflow_final_status": self.agent._final_status(step_results, final_review),
+            "workflow_final_status": final_status,
             "available_evidence": available_evidence,
             "expected_json": {
-                "decision": "keep_result",
-                "summary": "decision summary",
-                "recommended_next_approach": "",
+                "decision": choices[0] if len(choices) == 1 else "<" + " | ".join(choices) + ">",
+                "summary": "what the evidence confirms and what remains unresolved, if anything",
+                "recommended_next_approach": "specific alternative if retrying, otherwise empty" if retry_available else "",
                 "evidence_reviewed": ["available_evidence id"],
                 "runbook_updates": [],
             },
         }
         raw = self.agent.model_turns.feedback_chat_with_compact_context(
             "APPROACH_REVIEW_PHASE\n"
-            "Decide whether the completed approach was the right response to the original user request. "
-            "Use the original request and workflow context to interpret the result, and cite only IDs from "
-            "available_evidence. Keep the result when it fits and is supported; retry only for a "
-            "material unresolved gap, a stale approach, or a task that genuinely requires another check. "
-            "The final-correction phase has already finished, so this phase chooses only whether to keep, retry "
-            "from analysis/planning, or stop. When retry_available is false, choose stop_unresolved rather than "
-            "requesting an unavailable retry, and preserve any suggested future direction in runbook_updates. "
-            "Copy evidence IDs into evidence_reviewed and put interpretation in "
-            "summary or runbook_updates.\n"
-                f"{ORIGINAL_REQUEST_FIT_CHECK_GUIDANCE}\n"
-                f"{COMPLETION_COUNTERCHECK_GUIDANCE}\n"
-                f"{JSON_OUTPUT_RULES}\n"
-                + _review_payload_text(prompt),
+            f"{ORIGINAL_REQUEST_FIT_CHECK_GUIDANCE}\n"
+            f"{APPROACH_REVIEW_CONTRACT}\n"
+            f"{' '.join(guidance)}\n"
+            f"{JSON_OUTPUT_RULES}\n"
+            + _review_payload_text(prompt),
             context_note=(
                 "Use the active recent turns, compacted durable memory, and supplied evidence catalog. "
                 "This phase reviews approach adequacy, not implementation details already covered by final review."
@@ -255,12 +258,7 @@ class Completion(WorkflowComponent):
                 f"[approach review {approach_attempt}] protocol error: {review.get('summary', 'no summary')}"
             )
             return review
-        final_status = self.agent._final_status(step_results, final_review)
-        evidence_issue = self.approach_review_context_issue(
-            review,
-            available_evidence,
-            retry_available=retry_available,
-        )
+        evidence_issue = self.approach_review_context_issue(review, available_evidence)
         decision_conflict = final_status != "resolved" and review.get("decision") == "keep_result"
         if evidence_issue or decision_conflict:
             concerns = []
@@ -269,16 +267,14 @@ class Completion(WorkflowComponent):
             if decision_conflict:
                 concerns.append(
                     f"The workflow final status is {final_status!r}, but the response selected keep_result. "
-                    "Reconsider whether to retry or stop; keep_result is allowed only when cited evidence resolves "
-                    "the recorded failure."
+                    "Use a listed decision and describe the remaining gap."
                 )
             repair_raw = self.agent.model_turns.feedback_chat(
                 "APPROACH_REVIEW_CONTEXT_REPAIR\n"
                 "Your response followed the JSON shape but has a current-context issue:\n- "
                 + "\n- ".join(concerns)
                 + "\nAnswer the same approach-review question again. Use only IDs in available_evidence and make the "
-                "decision consistent with the evidence. The model, not the harness, chooses whether to keep, retry, "
-                "or stop.\n\n"
+                "decision consistent with the evidence. Choose only a listed decision.\n\n"
                 + json.dumps(prompt, ensure_ascii=False)
                 + "\n\n"
                 + "Return only one JSON object matching expected_json. Respect retry_available.",
@@ -300,11 +296,7 @@ class Completion(WorkflowComponent):
                 evidence_issue = "Approach-review protocol repair did not produce accepted control state."
                 decision_conflict = False
             else:
-                evidence_issue = self.approach_review_context_issue(
-                    review,
-                    available_evidence,
-                    retry_available=retry_available,
-                )
+                evidence_issue = self.approach_review_context_issue(review, available_evidence)
                 decision_conflict = final_status != "resolved" and review.get("decision") == "keep_result"
             if evidence_issue or decision_conflict:
                 unresolved_context = evidence_issue or (
@@ -329,6 +321,16 @@ class Completion(WorkflowComponent):
                 )
         if not review.get("_harness_effective_review"):
             self.agent.model_turns.record_validated_feedback_decision("APPROACH_REVIEW_PHASE", review)
+            # A valid assessment can still request an unavailable action. Keep
+            # its evidence and next step, but never spend a turn negotiating a limit.
+            if not retry_available and self.approach_review_requests_retry(review):
+                review = dict(
+                    review, decision="stop_unresolved", status="cannot_resolve",
+                    needs_rework=False, status_provenance="approach_limit",
+                )
+                self.agent.model_turns.record_effective_review_if_needed(
+                    "APPROACH_REVIEW_PHASE", review, reason="approach_limit",
+                )
         self.agent.conversation.append(
             "user",
             "APPROACH_REVIEW_RESULT:\n"
@@ -362,14 +364,7 @@ class Completion(WorkflowComponent):
     def approach_review_context_issue(
         review: dict[str, Any],
         available_evidence: list[dict[str, str]],
-        *,
-        retry_available: bool = True,
     ) -> str:
-        if review.get("decision") == "retry_with_new_approach" and not retry_available:
-            return (
-                "retry_with_new_approach is unavailable because no configured approach attempt remains; "
-                "use stop_unresolved and preserve the future direction in runbook_updates"
-            )
         allowed_ids = {str(item.get("id")) for item in available_evidence if item.get("id")}
         cited_ids = review.get("evidence_reviewed")
         if not isinstance(cited_ids, list) or not cited_ids:
@@ -442,6 +437,32 @@ class Completion(WorkflowComponent):
     def approach_review_requests_retry(self, review: dict[str, Any]) -> bool:
         return str(review.get("decision")) == "retry_with_new_approach"
 
+    def partial_report(self, step_results, final_review, approach_review, *, at_limit: bool) -> str:
+        """Describe the reviewed work without promoting plan text to proof of completion."""
+        titles = {str(step["id"]): step.get("title") for step in self.agent.plan_steps}
+        done, pending = [], []
+        for result in step_results:
+            if result.get("status") in {"superseded", "rescheduled"}:
+                continue
+            key = str(result.get("step_id"))
+            items = done if result.get("status") == "resolved" else pending
+            items.append(str(titles.get(key) or key))
+        lines = [
+            "Approach limit reached." if at_limit else "Stopped before completion.",
+            "Completed steps: " + ("; ".join(done) or "none confirmed"),
+        ]
+        if pending:
+            lines.append("Unfinished steps: " + "; ".join(pending))
+        final = self.compact_final_review_for_approach(final_review)
+        if final["summary"] and final["summary"] != approach_review["summary"]:
+            lines.append("Final review: " + final["summary"])
+        lines.append("Unresolved: " + approach_review["summary"])
+        for change in final["required_changes"]:
+            lines.append("- " + change)
+        if approach_review.get("status_provenance") == "approach_limit":
+            lines.append("Suggested next approach: " + str(approach_review["recommended_next_approach"]))
+        return "\n\n".join(lines)
+
     def compact_approach_review_for_retry(self, review: dict[str, Any]) -> dict[str, Any]:
         payload = {
             key: value
@@ -470,7 +491,7 @@ class Completion(WorkflowComponent):
             ),
             "last_review_status": review.get("status"),
             "last_review_summary": self.agent.context.prompt_excerpt(str(review.get("summary") or ""), 1200),
-            "summary": self.agent.context.prompt_excerpt(str(review.get("summary") or ""), 1200),
+            "summary": self.agent.context.prompt_excerpt(str(review.get("summary") or final_review.get("summary") or ""), 1200),
             "required_changes": self.agent.context.clip_list_for_transcript(review.get("required_changes", [])),
             "verification_evidence": self.agent.context.clip_list_for_transcript(review.get("verification_evidence", [])),
             "deterministic_evidence_findings": self.agent.context.clip_list_for_transcript(
@@ -719,6 +740,7 @@ class Completion(WorkflowComponent):
         )
         raw = self.agent.model_turns.implementation_chat(
             prompt,
+            use_skill=True,
             max_tokens=self.agent.model_turns.implementation_payload_tokens(critical_reasoning=True),
             critical_reasoning=True,
         )

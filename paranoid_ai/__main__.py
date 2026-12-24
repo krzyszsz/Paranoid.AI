@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from .catalog import HERETIC
+from .catalog import preset_for
 from .runtime import TUNING_FIELDS
 
 
@@ -151,6 +151,7 @@ def main():
             lazy=False,
             budget=0,
         )
+    isolated = preset_for(preset["file"]).get("isolated", False)
     options = dict(top_k=20, retries=1)
     options.update(preset)
     options.update(settings)
@@ -162,10 +163,10 @@ def main():
         prompt=args.prompt,
         mode="harness" if args.harness else settings.get("mode", "direct"),
         internet=not args.offline
-        and (preset["file"] != HERETIC or "external_api" in settings)
+        and (not isolated or "external_api" in settings)
         and settings.get("internet", True),
         access=not args.scratch
-        and (preset["file"] != HERETIC or bool(project))
+        and (not isolated or bool(project))
         and settings.get("access", True),
     )
     if args.download:
@@ -207,6 +208,9 @@ def main():
             if state["active"] != ident:
                 break
         result = call(f"result?id={ident}")
+        if result["status"] == "Partial" and result["answer"]:
+            print(result["answer"])
+            return 3
         if result["status"] != "Finished" or not result["answer"]:
             raise SystemExit(
                 result["error"]

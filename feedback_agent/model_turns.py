@@ -7,15 +7,14 @@ from .bounds import clamp_text, estimate_tokens
 from .compaction import maybe_compact
 from .component import WorkflowComponent
 from .llm import TEMPLATE_MARGIN, task_images
-from .prompts import (
-    FEEDBACK_SYSTEM_PROMPT,
-)
+from .prompts import FEEDBACK_SYSTEM_PROMPT
 from .protocol import (
     HARNESS_EFFECTIVE_REVIEW_MARKER,
     HARNESS_PROTOCOL_ERROR_STATUS,
     VALIDATED_FEEDBACK_DECISION_MARKER,
     WORKFLOW_REVIEW_PHASES,
 )
+from .skills import AUDIT_MARKER, reference
 from .transcript_text import (
     _strip_visible_reasoning_for_transcript,
 )
@@ -23,6 +22,61 @@ from .transcript_text import (
 
 class ModelTurns(WorkflowComponent):
     """Model requests, reasoning budgets and accepted decision receipts."""
+
+    selected_skill: str | None = None
+    offered_index = ""
+
+    def _messages(self, prompt, *, reviewing):
+        messages = self.agent.conversation.messages(
+            recipient="reviewer" if reviewing else "implementation", system_as_user=reviewing
+        )
+        if reviewing:
+            messages.insert(0, {"role": "system", "content": FEEDBACK_SYSTEM_PROMPT})
+        messages.append({"role": "user", "content": prompt})
+        return messages
+
+    @staticmethod
+    def _input_bound(messages):
+        return sum(len(m["content"].encode()) + 32 for m in messages)
+
+    def _fits(self, client, model, messages, reservation):
+        byte_bound = self._input_bound(messages)
+        if byte_bound + reservation < model.context_window and not task_images.get():
+            return True
+        if model.count_input_tokens:
+            try:
+                return client.input_count(messages) + reservation < model.context_window
+            except ValueError:
+                # This extra probe is only for advice. The mandatory request
+                # still goes through the normal tokenizer and context checks.
+                return False
+        # External endpoints have no tokenizer contract. Never spend uncertain
+        # headroom on advice at the expense of the request or its response.
+        return False
+
+    @staticmethod
+    def _advice_limit(model):
+        return min(960, model.context_window // 12)
+
+    def _with_note(self, client, model, messages, response_tokens, key):
+        text = reference(key)
+        if len(text.encode()) <= self._advice_limit(model):
+            candidate = [*messages[:-1], {"role": "user", "content": text}, messages[-1]]
+            if self._fits(client, model, candidate, response_tokens + TEMPLATE_MARGIN):
+                return candidate
+        self.agent.conversation.append_full_audit(AUDIT_MARKER + "insufficient room for " + key)
+        return None
+
+    def activate_skill(self, key, prompt, response_tokens):
+        # A draft can consume the space that was free when we offered the
+        # index. Do not evict evidence or repeat analysis for an absent note.
+        model = self.agent.config.implementation_model
+        messages = self._messages(prompt, reviewing=False)
+        if not self._with_note(self.agent.impl_client, model, messages, response_tokens, key):
+            return False
+        self.selected_skill = key
+        self.agent.conversation.append_full_audit(AUDIT_MARKER + reference(key))
+        return True
 
     def _make_room(self, client, model, prompt, response_tokens, *, reviewing=False):
         history = self.agent.conversation
@@ -32,14 +86,9 @@ class ModelTurns(WorkflowComponent):
             incoming += estimate_tokens(FEEDBACK_SYSTEM_PROMPT)
         force = False
         if model.count_input_tokens and history.turns:
-            messages = history.messages(
-                recipient="reviewer" if reviewing else "implementation", system_as_user=reviewing
-            )
-            if reviewing:
-                messages.insert(0, {"role": "system", "content": FEEDBACK_SYSTEM_PROMPT})
-            messages.append({"role": "user", "content": prompt})
+            messages = self._messages(prompt, reviewing=reviewing)
             # Count before appending so compaction cannot evict the pending request.
-            byte_bound = sum(len(m["content"].encode()) + 32 for m in messages)
+            byte_bound = self._input_bound(messages)
             if byte_bound + reservation >= model.context_window or task_images.get():
                 count = client.input_count(messages)
                 force = count + reservation >= model.context_window
@@ -51,6 +100,30 @@ class ModelTurns(WorkflowComponent):
             force=force,
         )
 
+    def _prepare(
+        self, client, model, prompt, response_tokens, *, reviewing=False, skill_offer=None, use_skill=False,
+    ):
+        # Compact only for required content. Rehydrate optional notes from
+        # task state, not model summaries, after each compaction.
+        self._make_room(client, model, prompt, response_tokens, reviewing=reviewing)
+        messages = self._messages(prompt, reviewing=reviewing)
+        if skill_offer:
+            skill_index, offer = skill_offer
+            candidate = [*messages[:-1], {"role": "user", "content": offer}]
+            extra = len(offer.encode()) - len(prompt.encode())
+            if extra <= self._advice_limit(model) and self._fits(
+                client, model, candidate, response_tokens + TEMPLATE_MARGIN
+            ):
+                self.offered_index = skill_index
+                self.agent.conversation.append_full_audit(AUDIT_MARKER + "offered " + skill_index)
+                return candidate
+            self.agent.conversation.append_full_audit(AUDIT_MARKER + "insufficient room for index")
+        elif use_skill and self.selected_skill:
+            # Only analysis and implementation consult techniques. Let planners
+            # and independent reviewers judge the request, not the technique.
+            return self._with_note(client, model, messages, response_tokens, self.selected_skill) or messages
+        return messages
+
     def implementation_chat(
         self,
         prompt: str,
@@ -58,6 +131,8 @@ class ModelTurns(WorkflowComponent):
         max_tokens: int | None = None,
         critical_reasoning: bool = False,
         reasoning_budget_cap_tokens: int | None = None,
+        skill_offer: tuple[str, str] | None = None,
+        use_skill: bool = False,
     ) -> str:
         """Append a request, call the implementation model, then persist its reply.
 
@@ -67,11 +142,14 @@ class ModelTurns(WorkflowComponent):
         """
         content = "IMPLEMENTATION_AGENT_REQUEST:\n" + prompt
         expected_response_tokens = max_tokens or self.agent.config.implementation_model.max_tokens
-        self._make_room(self.agent.impl_client, self.agent.config.implementation_model, prompt, expected_response_tokens)
+        messages = self._prepare(
+            self.agent.impl_client, self.agent.config.implementation_model, prompt,
+            expected_response_tokens, skill_offer=skill_offer, use_skill=use_skill,
+        )
         self.agent.conversation.append("user", content)
         raw = self.client_chat(
             self.agent.impl_client,
-            self.agent.conversation.messages(recipient="implementation"),
+            messages,
             request_label=self.reasoning_request_label(prompt, critical_reasoning),
             max_tokens=max_tokens,
             reasoning_budget_tokens=self.capped_reasoning_budget(
@@ -114,12 +192,10 @@ class ModelTurns(WorkflowComponent):
                 reasoning_budget_cap_tokens=reasoning_budget_cap_tokens,
             )
         content = "FEEDBACK_AGENT_REQUEST:\n" + prompt
-        self._make_room(self.agent.feedback_client, feedback_cfg, prompt, response_tokens, reviewing=True)
+        messages = self._prepare(
+            self.agent.feedback_client, feedback_cfg, prompt, response_tokens, reviewing=True,
+        )
         self.agent.conversation.append("user", content)
-        messages = [
-            {"role": "system", "content": FEEDBACK_SYSTEM_PROMPT},
-            *self.agent.conversation.messages(recipient="reviewer", system_as_user=True),
-        ]
         progress_chat = getattr(self.agent.feedback_client, "chat_for_progress_review", None)
         if progress_review_timeout_seconds is not None and callable(progress_chat):
             raw = progress_chat(

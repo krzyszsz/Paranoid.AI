@@ -155,11 +155,11 @@ class FeedbackLoopAgent:
                     "request. The files field remains workspace-relative. "
                     if self.host_session else "Keep all work inside the project workspace. "
                 )
-                + "The workspace is a git repository when git_policy is enabled; accepted plan steps are "
-                "committed only by the harness after feedback review agrees they are complete. "
-                "Implementation turns may inspect git status and diffs, but must not run git add, "
-                "git commit, git reset, git checkout, or other repository-mutating git commands. "
-                f"Harness-owned state files are {self.config.runtime.plan_file}, "
+                + "If a Git repository is present, only read-only Git commands are allowed. "
+                + ("The harness manages commits for accepted steps. "
+                   if self.config.git_policy.enabled and self.config.git_policy.commit_completed_steps
+                   else "Automatic step commits are off. ")
+                + f"Harness-owned state files are {self.config.runtime.plan_file}, "
                 f"{self.config.runtime.requirements_file}, and {self.config.runtime.research_file}; "
                 "they are control-plane files, not proof of user deliverables. Implementation payloads must "
                 "also leave .agent_state and .git untouched. "
@@ -183,6 +183,7 @@ class FeedbackLoopAgent:
         step_results: list[dict[str, Any]] = []
         final_review: dict[str, Any] = {}
         approach_review: dict[str, Any] = {}
+        partial_report = ""
         retry_context = ""
         baseline_attempted = False
         for approach_attempt in range(1, self.config.loop.max_approach_reattempts + 1):
@@ -309,6 +310,20 @@ class FeedbackLoopAgent:
                 )
             else:
                 approach_review = self.completion.approach_review_phase(approach_attempt, step_results, final_review)
+            final_status = self._final_status(step_results, final_review)
+            at_limit = approach_attempt >= self.config.loop.max_approach_reattempts
+            if approach_review.get("decision") == "stop_unresolved":
+                if approach_review.get("status") == HARNESS_PROTOCOL_ERROR_STATUS:
+                    # An invalid review cannot certify an otherwise successful run.
+                    if final_status == "resolved":
+                        final_status = HARNESS_PROTOCOL_ERROR_STATUS
+                else:
+                    if final_status == "resolved":
+                        final_status = "partial"
+                    partial_report = self.completion.partial_report(
+                        step_results, final_review, approach_review, at_limit=at_limit,
+                    )
+                    self.runbook.append_plan_note(partial_report)
             self.approach_history.append({
                 "approach_attempt": approach_attempt,
                 "analysis": analysis_result,
@@ -316,15 +331,10 @@ class FeedbackLoopAgent:
                 "plan_validation": plan_result,
                 "steps": self.context.compact_step_results_for_prompt(step_results),
                 "final_review_status": final_review.get("status"),
-                "final_status": self._final_status(step_results, final_review),
+                "final_status": final_status,
                 "approach_review": approach_review,
             })
-            if not self.completion.approach_review_requests_retry(approach_review):
-                break
-            if approach_attempt >= self.config.loop.max_approach_reattempts:
-                self.runbook.append_plan_note(
-                    "[approach] retry requested, but max_approach_reattempts was reached; keeping latest result."
-                )
+            if at_limit or not self.completion.approach_review_requests_retry(approach_review):
                 break
             retry_context = json.dumps(self.completion.compact_approach_review_for_retry(approach_review), ensure_ascii=False)
             self.runbook.append_plan_note(
@@ -356,8 +366,10 @@ class FeedbackLoopAgent:
             "final_review": final_review,
             "approach_review": approach_review,
             "approach_history": self.approach_history,
-            "final_status": self._final_status(step_results, final_review),
+            "final_status": final_status,
         }
+        if partial_report:
+            summary["partial_report"] = partial_report
         pending = self.state_dir / "summary.tmp"
         pending.write_text(json.dumps(summary, indent=2), encoding="utf-8")
         pending.replace(self.summary_path)

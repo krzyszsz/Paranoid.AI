@@ -558,8 +558,7 @@ class Implementation(WorkflowComponent):
             f"{SELF_CHECK_GUIDANCE}\n"
             f"{ANTI_TUNNEL_VISION_GUIDANCE}\n"
             f"{EVIDENCE_TRUST_GUIDANCE}\n"
-            "Do not stage or commit with git. The harness owns git add/commit after feedback accepts a step. "
-            "You may run read-only git commands such as git status or git diff for your own evidence.\n"
+            "If using Git, only read-only commands are allowed.\n"
             f"Harness-owned state files are read-only to this response: "
             f"{', '.join(sorted(self.agent.runbook.harness_doc_names()))}. Put progress in plan_note; if their workflow "
             "content must change, use the corresponding resolution_request so the harness can update it.\n"
@@ -582,6 +581,7 @@ class Implementation(WorkflowComponent):
             )
         raw = self.agent.model_turns.implementation_chat(
             prompt,
+            use_skill=True,
             max_tokens=self.agent.model_turns.implementation_payload_tokens(
                 critical_reasoning=critical_reasoning,
             ),

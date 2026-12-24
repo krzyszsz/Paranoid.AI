@@ -274,6 +274,7 @@ def test_all_model_controls_have_accessible_help(service, page, monkeypatch):
     app, _ = service
     app.runtime.external = True
     page.click("aside summary")
+    page.click("#retryLimits summary")
     hints = {
         "context": "prompt",
         "temperature": "predictable",
@@ -285,11 +286,17 @@ def test_all_model_controls_have_accessible_help(service, page, monkeypatch):
         "layers": "CPU",
         "cache": "Zero",
         "memory": "model server",
+        "analysis_attempts": "understand",
+        "requirements_attempts": "first draft",
+        "plan_attempts": "revisions",
         "repairs": "first",
         "pushbacks": "compromise",
         "compromises": "partial",
         "final_reviews": "original request",
         "retries": "plans",
+        "repeat_limit": "progress",
+        "request_attempts": "connection",
+        "compaction_retries": "summary",
     }
     assert set(
         page.locator("#numbers input").evaluate_all("els=>els.map(e=>e.id)")
@@ -333,6 +340,7 @@ def test_all_model_controls_have_accessible_help(service, page, monkeypatch):
     page.set_viewport_size({"width": 320, "height": 568})
     check_help(".tools .help button", "Direct")
     page.click("#settings")
+    check_help("label[for='retries'] + .help button", "what remains")
     check_help("label[for='critical'] + .help button", "four times")
     page.click("#manage")
     check_help("label:has(#repo) .help button", "owner")
@@ -846,7 +854,8 @@ def test_model_library_and_image_permissions(service, page, monkeypatch):
 
 @pytest.mark.parametrize("head_first", [True, False])
 def test_gemma_local_upload_selects_the_main_model(page, service, head_first):
-    from paranoid_ai.catalog import GEMMA, model_files
+    from paranoid_ai.catalog import model_files
+    from paranoid_ai.presets import GEMMA
 
     app, _ = service
     page.click("#manage")
@@ -893,6 +902,69 @@ def test_host_mode_requires_separate_explicit_consent_and_exact_command(page, se
     page.click("#hostReview")
     expect(page.locator("#reviewEach")).to_be_checked()
     expect(page.locator("#hostConsent")).not_to_be_checked()
+
+
+def test_skills_browser_retries_syncs_saves_and_sends_only_ids(page, service):
+    app, url = service
+    page.route("**/skills", lambda route: route.abort(), times=1)
+    page.click("aside > details > summary")
+    page.click("#skills summary")
+    expect(page.locator("#skills [role=alert]")).to_contain_text("Cannot reach")
+    page.click("#skills button:text('Retry')")
+    page.click("#skills button:text('None')")
+    page.fill("#skills input[type=search]", "Ubuntu")
+    expect(page.locator("#skill-linux-apt")).to_be_visible()
+    page.fill("#skills input[type=search]", "PYTHON")
+    expect(page.locator("#skill-test-python")).not_to_be_checked()
+    page.click("#skills .check:has(#skill-test-python) .help button")
+    expect(page.locator(".explanation:popover-open")).to_contain_text("test runner")
+    page.keyboard.press("Escape")
+    page.check("#skill-test-python")
+    page.click("#retryLimits summary")
+    expect(page.locator("#retries")).to_have_value("1")
+    page.fill("#retries", "3")
+    page.fill("#plan_attempts", "4")
+    page.fill("#compaction_retries", "0")
+    page.once("dialog", lambda dialog: dialog.accept("focused"))
+    page.click("#savePreset")
+    expect(page.locator("#preset")).to_have_value("focused")
+    assert app.saved()["focused"]["skills"] == ["test-python"]
+    assert app.saved()["focused"]["retries"] == 3
+    page.reload()
+    page.click("aside > details > summary")
+    page.click("#skills summary")
+    expect(page.locator("#skill-test-python")).to_be_checked()
+    expect(page.locator("#skill-debug-python")).not_to_be_checked()
+    expect(page.locator("#compaction_retries")).to_have_value("0")
+    other = page.context.new_page()
+    try:
+        other.goto(url + "/#" + app.key)
+        other.click("aside > details > summary")
+        other.click("#retryLimits summary")
+        expect(other.locator("#plan_attempts")).to_have_value("4")
+        other.fill("#retries", "2")
+        expect(page.locator("#retries")).to_have_value("2")
+        other.click("#skills summary")
+        expect(other.locator("#skills input:checked")).to_have_count(1)
+        other.check("#skill-git")
+        expect(page.locator("#skill-git")).to_be_checked()
+        other.set_viewport_size({"width": 320, "height": 550})
+        other.click("#settings")
+        other.fill("#skills input[type=search]", "design")
+        assert other.locator("aside").evaluate("el=>el.scrollWidth<=el.clientWidth")
+        expect(other.locator("#skill-design-functional")).to_be_visible()
+    finally:
+        other.close()
+    page.click("label:has([value=direct])")
+    expect(page.locator("#skills")).to_have_count(0)
+    expect(page.locator("#retryLimits")).to_have_count(0)
+    page.click("label:has([value=harness])")
+    page.fill("#prompt", "Exercise the skills setting")
+    page.click("#send")
+    expect(page.locator("#status")).to_have_text("Finished")
+    assert app.runtime.data["skills"] == ["test-python", "git"]
+    assert app.runtime.data["retries"] == 2
+    assert app.runtime.data["plan_attempts"] == 4
 
 
 def test_engine_selection_layer_offload_and_isolated_preset(page, service):

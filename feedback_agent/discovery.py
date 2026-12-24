@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from . import skills
 from .component import WorkflowComponent
 from .prompts import (
     ANALYSIS_CONTRACT,
@@ -10,11 +11,13 @@ from .prompts import (
     ANALYSIS_REVIEW_CONTRACT,
     ANTI_TUNNEL_VISION_GUIDANCE,
     EVIDENCE_TRUST_GUIDANCE,
+    REASSESSMENT_CONTRACT,
     RESEARCH_DECISION_CONTRACT,
     REVIEW_PAYLOAD_DECISION_GATE,
     SELF_CHECK_GUIDANCE,
     _review_payload_text,
     _review_prompt_guidance,
+    analysis_contract,
 )
 from .protocol import (
     HARNESS_PROTOCOL_ERROR_STATUS,
@@ -146,6 +149,62 @@ class Discovery(WorkflowComponent):
             )
         return result
 
+    def _analyse(self, prompt: str, critical_reasoning: bool, *, index: str = "") -> dict[str, Any]:
+        raw = self.agent.model_turns.implementation_chat(
+            prompt + ANALYSIS_CONTRACT,
+            skill_offer=(index, prompt + analysis_contract(index)) if index else None,
+            use_skill=True,
+            max_tokens=self.agent.model_turns.structured_control_tokens(
+                critical_reasoning=critical_reasoning,
+            ),
+            critical_reasoning=critical_reasoning,
+        )
+        try:
+            return self.agent.response_repair.extract_json_or_retry(
+                raw,
+                phase="PROBLEM_ANALYSIS_PHASE",
+                contract=ANALYSIS_CONTRACT,
+                critical_reasoning=critical_reasoning,
+            )
+        except Exception as exc:
+            return {
+                "problem_restatement": "Problem analysis failed to return parseable JSON.",
+                "domain_and_constraints": [f"Analysis parse failure recorded: {exc}"],
+                "initial_source_check": {"sources_checked": [], "source_gaps": ["analysis parse failure"], "freshness_risks": []},
+                "possible_solution_paths": [],
+                "recommended_path": {"path_id": "", "rationale": "", "fallback_trigger": ""},
+                "remaining_unknowns": ["No valid analysis yet."],
+                "parse_error": str(exc),
+            }
+
+    def _reassess(
+        self, draft: dict[str, Any], key: str, critical_reasoning: bool,
+    ) -> dict[str, Any]:
+        turns = self.agent.model_turns
+        prompt = (
+            "PROBLEM_ANALYSIS_REASSESSMENT\n"
+            "Reassess the original request against the evidence. Keep its scope and constraints.\n"
+            + REASSESSMENT_CONTRACT
+        )
+        tokens = turns.structured_control_tokens(critical_reasoning=critical_reasoning)
+        if not turns.activate_skill(key, prompt, tokens):
+            return draft
+        raw = turns.implementation_chat(
+            prompt, use_skill=True, max_tokens=tokens, critical_reasoning=critical_reasoning,
+        )
+        try:
+            paths = self.agent.response_repair.extract_json_or_retry(
+                raw, phase="PROBLEM_ANALYSIS_REASSESSMENT", contract=REASSESSMENT_CONTRACT,
+                critical_reasoning=critical_reasoning,
+            )
+        except ValueError:
+            self.agent.conversation.append(
+                "user", "HARNESS: Reassessment was malformed. The original analysis still needs review."
+            )
+            return draft
+        # A reference may inform the method, never rewrite the task or its sources.
+        return {**draft, **paths}
+
     def analysis_phase(self, *, extra_context: str | None = None, approach_attempt: int = 1) -> dict[str, Any]:
         """Analyze the problem before requirements and planning.
 
@@ -174,32 +233,18 @@ class Discovery(WorkflowComponent):
                 f"Web research evidence: {compact_research_for_prompt(self.agent.web_research_result)}\n"
                 f"Prior approach history: {self.agent.context.approach_history_summary_for_prompt()}\n"
                 f"Extra context from prior approach review: {extra_context or 'none'}\n\n"
-                f"{ANALYSIS_CONTRACT}"
             )
-            raw = self.agent.model_turns.implementation_chat(
-                prompt,
-                max_tokens=self.agent.model_turns.structured_control_tokens(
-                    critical_reasoning=critical_reasoning,
-                ),
-                critical_reasoning=critical_reasoning,
-            )
-            try:
-                latest = self.agent.response_repair.extract_json_or_retry(
-                    raw,
-                    phase="PROBLEM_ANALYSIS_PHASE",
-                    contract=ANALYSIS_CONTRACT,
-                    critical_reasoning=critical_reasoning,
-                )
-            except Exception as exc:
-                latest = {
-                    "problem_restatement": "Problem analysis failed to return parseable JSON.",
-                    "domain_and_constraints": [f"Analysis parse failure recorded: {exc}"],
-                    "initial_source_check": {"sources_checked": [], "source_gaps": ["analysis parse failure"], "freshness_risks": []},
-                    "possible_solution_paths": [],
-                    "recommended_path": {"path_id": "", "rationale": "", "fallback_trigger": ""},
-                    "remaining_unknowns": ["No valid analysis yet."],
-                    "parse_error": str(exc),
-                }
+            turns = self.agent.model_turns
+            allowed = self.agent.config.skills
+            offer = skills.index(allowed) if index == approach_attempt == 1 and not turns.offered_index else ""
+            latest = self._analyse(prompt, critical_reasoning, index=offer)
+            requested = latest.pop("skill", None)
+            if offer and turns.offered_index and requested is not None:
+                key = skills.select(requested, allowed)
+                if key:
+                    latest = self._reassess(latest, key, critical_reasoning)
+                else:
+                    self.agent.conversation.append_full_audit(skills.AUDIT_MARKER + "invalid selection ignored")
             self.agent.problem_analysis = latest
             review = self.analysis_review(
                 index,

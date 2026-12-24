@@ -95,12 +95,13 @@ Controller  --------> model library, presets, history
 | `paranoid_ai/conversations.py`, `attachments.py` | Per-run results, role-preserving follow-ups and bounded image input |
 | `frontend/Chat.jsx`, `Settings.jsx` | Transcript, prompt, attachments, modes, model library and settings |
 | `feedback_agent/telemetry.py`, `paranoid_ai/stats.py`, `frontend/RunStats.jsx` | Engine measurements, per-task totals and live display |
-| `paranoid_ai/server.py`, `catalog.py`, `transfers.py` | Local API, job lifecycle, data directory, resumable GGUF downloads and checksums |
+| `paranoid_ai/server.py`, `presets.py`, `catalog.py`, `transfers.py` | Local API, job lifecycle, data directory, resumable GGUF downloads and checksums |
 | `paranoid_ai/runtime.py` | Validate settings, select a managed or external engine and launch a disposable worker |
 | `paranoid_ai/handoff.py`, `host.py` | Prepare a one-task description and review it in a separate local terminal |
 | `docker/install.Dockerfile` | Export the application, including the optional host CLI, without benchmark cases or development credentials |
 | `feedback_agent/worker.py`, `cli.py` | Single user-message generation or full configured workflow |
 | `feedback_agent/agent.py` | Per-run state, phase ordering and final outcome |
+| `feedback_agent/skills.json`, `skills.py` | [Optional skills](skills.md), bounded selection and reference text |
 | `discovery.py`, `planning.py`, `implementation.py` | Research, alternatives, requirements, plan and execution |
 | `step_review.py`, `completion.py`, `decisions.py` | Step and final review, bounded retries, compromise and approach decisions |
 | `command_checks.py`, `tool_review.py`, `validation.py`, `evidence.py` | Preflight, model review, execution, progress and observed results |

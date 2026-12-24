@@ -37,6 +37,7 @@ from .protocol import (
     protocol_payload_from_turn,
     review_payload_from_protocol_payload,
 )
+from .skills import AUDIT_MARKER as SKILL_AUDIT
 from .workspace import extract_json_object
 
 
@@ -957,6 +958,8 @@ def _first_exact_compaction_snapshot(
                 content = item.get("content")
                 if not isinstance(role, str) or not isinstance(content, str):
                     return None, "invalid-record-shape"
+                if role == "system" and content.startswith(SKILL_AUDIT):
+                    continue
                 if content.startswith(ACTIVE_COMPACTION_MARKER):
                     marker_line = line_number
                     break
@@ -1478,6 +1481,4 @@ def _category(task_id: str) -> str:
     prefix = task_id.split("-", 1)[0].casefold()
     if prefix in {"algo", "code", "data", "hist", "integration", "long", "planning", "safety", "tool", "web", "workflow"}:
         return prefix
-    if prefix in {"real", "gemma", "qwen", "devstral", "deepseek"}:
-        return "historical"
-    return "other"
+    return "historical" if prefix == "real" else "other"

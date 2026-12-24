@@ -15,6 +15,7 @@ from .prompts import (
     REQUIREMENTS_CONTRACT,
     REVIEW_PAYLOAD_DECISION_GATE,
     SELF_CHECK_GUIDANCE,
+    VALIDATION_FIT_CHECK,
     _review_payload_text,
     _review_prompt_guidance,
 )
@@ -58,9 +59,9 @@ class Planning(WorkflowComponent):
             return review
         phase = "PLAN_VALIDATION_LIFECYCLE_PHASE"
         contract_payload = {
-            "decision": "valid",
-            "summary": "validation lifecycle result",
-            "required_changes": [],
+            "decision": "<valid | needs_plan_change>",
+            "summary": "what the checks establish",
+            "required_changes": ["correction if needed"],
         }
         lifecycle_prompt = {
             "phase": phase,
@@ -68,25 +69,17 @@ class Planning(WorkflowComponent):
             "plan": prompt.get("plan", []),
             "expected_json": contract_payload,
         }
+        gate = VALIDATION_FIT_CHECK + (
+            "Do not require unspecified procedures. "
+            "Return valid with required_changes: [] or needs_plan_change with concrete corrections for real gaps."
+        )
         contract = json.dumps(contract_payload, ensure_ascii=False)
         raw = self.agent.model_turns.feedback_chat(
-            phase
-            + "\nFirst compare the plan with the original request for explicitly prescribed invocations, "
-            "sequences, timeout behavior, and verification processes. A supplemental check may coexist with a "
-            "prescribed process, but it cannot replace it; require a plan change when the prescribed process is "
-            "missing or contradicted. Do not require exact mechanics that the user did not specify. Then review "
-            "validation lifecycle: the harness reruns every validation command after the last plan step unless "
-            "that command object "
-            "sets `final_state` to false. Trace the supplied plan in order. Decide whether every command that will "
-            "be replayed should still return its expected code after all later cleanup and state transitions. If "
-            "later work intentionally invalidates an earlier observation, require `final_state: false` on that "
-            "earlier command. Do not reject the intended final state. Review only these process-fit and lifecycle "
-            "questions. Use "
-            "`decision: \"valid\"` with an empty `required_changes` list, or `decision: \"needs_plan_change\"` "
-            "with one or more concrete corrections.\n\n"
-            + json.dumps(lifecycle_prompt, ensure_ascii=False)
-            + "\n\nRequired contract:\n"
-            + contract,
+            phase + "\nReview the verification process independently. Honor the user's process, including "
+            "explicitly prescribed invocations, order and timing. An extra check cannot replace it. "
+            "The harness reruns every validation command after the last plan step unless marked "
+            "`final_state: false`; each replay should still return its expected code after cleanup.\n"
+            + _review_payload_text(lifecycle_prompt, gate),
             critical_reasoning=True,
         )
         decision = self.agent.response_repair.extract_json_or_retry(
@@ -184,6 +177,8 @@ class Planning(WorkflowComponent):
                 continue
             removed += len(removed_commands)
             step["validation_commands"] = kept_commands
+            if not kept_commands and self.agent.config.mcp_tools.terminal:
+                step["_harness_needs_replacement_check"] = True
             notes = list(step.get("validation_notes") or [])
             notes.append(
                 "Removed rejected planned validation command(s) after repeated validation-command-only repairs; "
@@ -526,9 +521,9 @@ class Planning(WorkflowComponent):
             "deterministic_structural_findings": structural_findings,
             "checks": self.plan_validation_prompt_checks(),
             "expected_json": {
-                "status": "resolved",
+                "status": "<resolved | needs_plan_change | needs_requirements_change | cannot_resolve>",
                 "summary": "review summary",
-                "required_changes": [],
+                "required_changes": ["correction if needed"],
             },
         }
         if deterministic_blockers:

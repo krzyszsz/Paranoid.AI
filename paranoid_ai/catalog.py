@@ -3,178 +3,25 @@ import re
 from pathlib import Path
 
 from .hub_token import HubAccessError, HubToken
+from .presets import PRESETS
 from .transfers import InvalidRange, Transfer, receive
 
-SWIFT = "Swift-Qwen4-35B-A3B-QUASAR-Q4_K_XL-00001-of-00002.gguf"
-ORIGINAL = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
-HYBRID = "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
-HERETIC = "Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00001-of-00002.gguf"
-GEMMA = "gemma-4-31B-it-qat-UD-Q4_K_XL.gguf"
-E4B = "gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf"
-GLIMMER = "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
-QWEN38 = "Qwen3.8-27B-UD-Q4_K_XL.gguf"
-NANO = "NemoChonk-Nano-95B-A7B-Preview-UD-Q2_K_XL.gguf"
-DRAFT_FILES = {
-    GEMMA: "MTP/mtp-gemma-4-31B-it-Q4_0.gguf",
-    E4B: "MTP/mtp-gemma-4-E4B-it-Q4_0.gguf",
-    GLIMMER: "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
-}
+DRAFT_FILES = {p["file"]: p["draft_file"] for p in PRESETS.values() if "draft_file" in p}
 HEAD_OWNERS = {Path(path).name: model for model, path in DRAFT_FILES.items()}
 MISSING_ADAPTER = "Missing vision adapter. Use Internet for the first image task with this model, then return to offline mode."
 
-# GPU targets, not Docker RAM limits. All three use the same two files.
-# CUDA caches experts in VRAM; Vulkan keeps the first N layers' experts on CPU.
-HYBRID_TIERS = {
-    8: dict(cache_mib=3072, cpu_moe=36, drafts=1),
-    12: dict(cache_mib=5120, cpu_moe=28, drafts=1),
-    16: dict(cache_mib=8704, cpu_moe=20, drafts=2),
-}
 
-PRESETS = {
-    "48": dict(
-        label="Swift 35B",
-        file=SWIFT,
-        repo="QUASAR-QAT/Swift-Qwen4-35B-A3B-GGUF",
-        context=262144,
-        lazy=True,
-        budget=4096,
-        mtp=True,
-        temperature=1,
-        cache=1024,
-        batch=2048,
-    ),
-    "Original": dict(
-        label="Original 35B",
-        file=ORIGINAL,
-        repo="unsloth/Qwen4-35B-A3B-GGUF",
-        folder="UD-Q4_K_XL/",
-        context=262144,
-        lazy=True,
-        budget=4096,
-        mtp=True,
-        temperature=1,
-        cache=1024,
-        batch=512,
-    ),
-}
-PRESETS.update(
-    {
-        "Heretic": dict(
-            PRESETS["48"],
-            label="Heretic v3 35B",
-            file=HERETIC,
-            batch=512,
-            isolated=True,
-            repo="OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF",
-        ),
-        "Gemma": dict(
-            label="Gemma 4 31B QAT",
-            memory=40,
-            file=GEMMA,
-            repo="unsloth/gemma-4-31B-it-qat-GGUF",
-            context=262144,
-            budget=4096,
-            mtp=True,
-            temperature=1,
-            top_k=64,
-            cache=1024,
-            batch=512,
-        ),
-        "24": dict(
-            PRESETS["48"],
-            label="Swift 35B Q3 · SSD",
-            memory=24,
-            file=SWIFT.replace("Q4_K_XL", "Q3_K_XL"),
-            lazy=True,
-            context=98304,
-            budget=2048,
-            cache=256,
-            batch=256,
-        ),
-        "Glimmer": dict(
-            label="Muse Glimmer 1.5 30B",
-            memory=40,
-            file=GLIMMER,
-            repo="meta-models/Muse-Glimmer-1.5-30B-GGUF",
-            context=1048576,
-            budget=4096,
-            mtp=False,
-            dflash=True,
-            temperature=1,
-            top_p=0.95,
-            top_k=64,
-            cache=1024,
-            batch=256,
-        ),
-        "Qwen38": dict(
-            label="Qwen3.8 27B",
-            memory=40,
-            file=QWEN38,
-            repo="unsloth/Qwen3.8-27B-GGUF",
-            context=262144,
-            budget=8192,
-            mtp=True,
-            temperature=1,
-            cache=1024,
-            batch=512,
-        ),
-        "Nano": dict(
-            label="Mistral 5 Nano Preview 95B Q2",
-            memory=48,
-            file=NANO,
-            repo="unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF",
-            context=524288,
-            budget=8192,
-            mtp=False,
-            temperature=1,
-            top_p=1,
-            top_k=0,
-            cache=256,
-            batch=256,
-        ),
-    }
-)
-for vram in HYBRID_TIERS:
-    PRESETS[str(vram)] = dict(
-        PRESETS["Original"],
-        label="Qwen4 35B",
-        file=HYBRID,
-        folder="UD-IQ4_XS/",
-        vram=vram,
-        memory=28,
-        lazy=True,
-        context=114688 if vram == 8 else 131072,
-        budget=2048,
-        cache=512,
-        batch=256,
+def preset_for(file, vram=None):
+    """Look up trusted capabilities, including for a user's renamed preset."""
+    return next(
+        (p for p in PRESETS.values()
+         if p["file"] == file and (vram is None or p.get("vram") == vram)),
+        {},
     )
-
-PRESETS["ultra-small-simple"] = dict(
-    PRESETS["Gemma"],
-    label="Gemma 4 E4B · Simple tasks",
-    memory=8,
-    file=E4B,
-    repo="unsloth/gemma-4-E4B-it-qat-GGUF",
-    context=131072,
-    budget=1024,
-    top_p=0.95,
-    cache=256,
-    batch=256,
-)
 
 
 def image_context(file, context):
-    # Keep the full text window for text jobs. Projectors take additional
-    # memory on shared-memory devices; the hybrid tiers put them on CPU.
-    limits = {
-        E4B: 65536,
-        NANO: 65536,
-        SWIFT: 196608,
-        ORIGINAL: 196608,
-        HERETIC: 196608,
-        PRESETS["24"]["file"]: 49152,
-    }
-    return min(context, limits.get(file, context))
+    return min(context, preset_for(file).get("image_context", context))
 
 
 def generation_limit(context):
@@ -188,33 +35,26 @@ def generation_limit(context):
 def cache_type(file):
     # K and V use matching precision. Do not assume custom GGUF architectures
     # support quantized attention or apply it to external servers.
-    return "q8_0" if any(p["file"] == file for p in PRESETS.values()) else "f16"
+    return "q8_0" if preset_for(file) else "f16"
 
 
 def min_p(file):
-    return 0.005 if file == NANO else 0.0
+    return preset_for(file).get("min_p", 0.0)
 
 
 def drafts(data):
-    if data.get("dflash"):
-        return 15
-    if data["file"] == QWEN38:
-        return 2
-    return HYBRID_TIERS.get(data.get("vram"), {}).get("drafts", 3)
+    preset = preset_for(data["file"], data.get("vram"))
+    return preset.get("placement", preset).get("drafts", 3)
 
 
 def projector(file):
     """A repository-local filename can refer to incompatible weights."""
-    profile = next((p for p in PRESETS.values() if p["file"] == file), None)
+    profile = preset_for(file)
     if not profile:
         raise ValueError(
             "This local model has no configured vision adapter. Choose a vision preset or remove the image."
         )
-    remote = {
-        PRESETS["48"]["repo"]: "mmproj-Swift-Qwen4-35B-A3B-Q8_0.gguf",
-        PRESETS["Heretic"]["repo"]: "mmproj-Qwen4-35B-A3B-BF16.gguf",
-        PRESETS["Glimmer"]["repo"]: "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf",
-    }.get(profile["repo"], "mmproj-F16.gguf")
+    remote = profile.get("projector", "mmproj-F16.gguf")
     alias = (
         "mmproj-" + hashlib.sha256(profile["repo"].encode()).hexdigest()[:16] + ".gguf"
     )
@@ -364,7 +204,7 @@ class Catalog:
         if not vision and file in self.installed():
             return None
         # Never choose a remote repository from arbitrary task parameters.
-        preset = next((p for p in PRESETS.values() if p["file"] == file), None)
+        preset = preset_for(file)
         if not preset and saved:
             preset = next(
                 (

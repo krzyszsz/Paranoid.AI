@@ -87,7 +87,7 @@ ANALYSIS_INSTRUCTION = (
     "identify constraints and compare multiple solution paths before planning.\n"
 )
 
-ANALYSIS_CONTRACT = """
+_ANALYSIS_REQUEST = """
 Return strict JSON only:
 {
   "problem_restatement": "concise restatement of the user's request",
@@ -96,7 +96,9 @@ Return strict JSON only:
     "sources_checked": ["workspace file, configured research result, command output, or none"],
     "source_gaps": ["gap or unavailable source"],
     "freshness_risks": ["fact that may need web/tool verification later"]
-  },
+  },"""
+
+_ANALYSIS_PATHS = """
   "possible_solution_paths": [
     {
       "id": "A",
@@ -117,8 +119,20 @@ Return strict JSON only:
     "path_id": "A",
     "rationale": "why this is the best first approach",
     "fallback_trigger": "what evidence would justify trying another path"
-  },
-  "remaining_unknowns": ["unknown to preserve"]
+  }"""
+
+_ANALYSIS_FIELDS = _ANALYSIS_REQUEST + _ANALYSIS_PATHS + """,
+  "remaining_unknowns": ["unknown to preserve"]"""
+
+REASSESSMENT_CONTRACT = """
+Return only the two fields below. Compare two paths, marking an infeasible
+alternative as rejected. Check what could fail and how to tell. Keep the
+original approach if it still fits best.
+{""" + _ANALYSIS_PATHS + """
+}
+""" + JSON_OUTPUT_RULES
+
+_ANALYSIS_GUIDANCE = """
 }
 Do not write project files or claim a completed deliverable in this phase. Use
 enough domain reasoning to identify constraints and compare at least two
@@ -131,13 +145,26 @@ If a workspace source snapshot is provided, use it as initial source evidence:
 cite relevant paths in `sources_checked`, preserve any gaps, and do not pretend
 to have run commands that were not actually run.
 """ + SCOPE_BOUNDARY_GUIDANCE + """
-When naming tools or libraries, keep each approach internally consistent. Do not
-put optional external dependencies inside a dependency-free, standard-library,
-or minimal path unless the user or workspace already requires them. Prefer the
-workspace's established toolchain. When a necessary tool choice is unspecified,
+Keep tool choices consistent with the request and each approach. Prefer the
+workspace's established toolchain. If a necessary dependency is uncertain,
 record it as an assumption and keep setup visible in the approach.
 """ + JSON_OUTPUT_RULES + """
 """
+
+
+def analysis_contract(index: str = "") -> str:
+    if not index:
+        return _ANALYSIS_FIELDS + _ANALYSIS_GUIDANCE
+    return (
+        "Available IDs: " + index + "\n"
+        'Optional "skill": use null if declined, unsure or unnecessary. Otherwise choose '
+        "one exact ID that directly helps the main task by filling a gap or providing "
+        "requested guidance. Ignore incidental tools.\n"
+        + _ANALYSIS_FIELDS + ',\n  "skill": null' + _ANALYSIS_GUIDANCE
+    )
+
+
+ANALYSIS_CONTRACT = analysis_contract()
 
 
 RESEARCH_DECISION_CONTRACT = """
@@ -180,18 +207,10 @@ quotation or a tool run that belongs to a later phase.
 
 
 APPROACH_REVIEW_CONTRACT = """
-Return strict JSON only:
-{
-  "decision": "keep_result",
-  "summary": "whether the executed approach answered the request",
-  "recommended_next_approach": "only when a retry is available and selected",
-  "evidence_reviewed": ["ID from the supplied available_evidence list"],
-  "runbook_updates": ["fact or unresolved direction to preserve"]
-}
-Use only decisions available in the current phase payload: `keep_result`,
-`retry_with_new_approach`, or `stop_unresolved`. Cite supplied evidence IDs and
-request another approach only for a material evidenced gap.
-""" + JSON_OUTPUT_RULES + """
+Completion countercheck: Does the result meet the original request? Check the
+most plausible material failure against the evidence. Do not invent new scope.
+Choose one listed decision. Report what was completed and what
+remains unresolved. Copy only available_evidence IDs into evidence_reviewed.
 """
 
 
@@ -318,16 +337,18 @@ only the current phase's JSON schema.
 """
 
 
+VALIDATION_FIT_CHECK = (
+    "Trace each validation command as written. Require runnable checks with available "
+    "inputs that actually exercise the submitted work, not placeholders or copies of its logic. "
+)
+
+
 PLAN_REVIEW_PAYLOAD_DECISION_GATE = """
 Final plan decision:
-Compare the proposed plan directly with the original request. For each step,
-check that it leaves durable project state, resolves a real external dependency
-or decision, or completes an independently reviewable user-facing slice.
-Internal reasoning, algorithm stages, and validation subchecks belong inside one
-coherent implementation step. Enforce explicit artifact and final-state limits:
-when unrequested new paths are disallowed, validation cannot depend on an
-unlisted helper remaining after the step. Name a concrete planning gap or
-accept, then return only the current schema JSON.
+Compare the plan with the original request and final-state limits. Validation
+cannot depend on a removed or disallowed helper. Setup is not validation.
+""" + VALIDATION_FIT_CHECK + """
+Name a concrete planning gap or accept. Return only the current schema JSON.
 """
 
 
@@ -346,8 +367,9 @@ TOOL_REVIEW_PAYLOAD_DECISION_GATE = """
 Final tool-call check:
 Trace each submitted argv as it will actually execute. For an explicit shell,
 account for quoting, separators, pipelines, side effects, and which command
-determines the process exit status. Judge actual targets and effects rather than
-the stated purpose. Return each current index exactly once in the required JSON.
+determines the process exit status. Judge actual targets and effects. A check
+that may reveal a failure is not itself defective for that reason. Return each
+current index exactly once in the required JSON.
 """
 
 
@@ -448,7 +470,7 @@ Plan scope rules, in priority order:
 
 
 VALIDATION_COMMAND_RULES = """
-Command and validation rules, in priority order:
+Command and validation rules:
 1. Validation is observational: test a requested property and fail on a
    plausible wrong result. Compare semantics unless the request constrains exact
    representation. A command whose successful purpose is to create or overwrite
@@ -457,8 +479,9 @@ Command and validation rules, in priority order:
 2. Leave the final workspace in the requested state. Put temporary fixtures in
    isolated temporary storage and clean every success and failure path while
    preserving the assertion result.
-3. Commands are argv data. Use a list for an ordinary command, or an object with
-   list-valued `cmd` and needed metadata. Put shell syntax in one `bash -lc`
+3. Commands are argv data: actual executable first, then its arguments.
+   Use a list for an ordinary command, or an object with list-valued `cmd`
+   and metadata. Put shell syntax in one `bash -lc`
    argument and avoid unnecessary nested quoting.
 4. Use `expected_returncode` for an expected non-zero result. Set
    `final_state: false` when later work invalidates evidence or replay repeats
@@ -474,12 +497,12 @@ REQUIREMENTS_CONTRACT = """
 Return strict JSON only:
 {
   "project_summary": "one paragraph",
-  "refined_requirements": ["clear requirement"],
+  "refined_requirements": ["outcome or constraint from the request or workspace"],
   "final_state": {
-    "required_project_paths": ["exact relative path explicitly required in the final workspace"],
+    "required_project_paths": ["explicitly required relative path"],
     "unrequested_new_paths_policy": "<choose allow or restrict>",
-    "path_policy_basis": "explicit original-request or workspace fact supporting that choice",
-    "other_constraints": ["explicit output, cleanup, or interface limit not represented by the path list"]
+    "path_policy_basis": "request or workspace fact supporting the policy",
+    "other_constraints": ["explicit output, cleanup or interface limit beyond paths"]
   },
   "assumptions": ["explicit assumption or gap resolution"],
   "open_questions": [{"question": "gap", "resolution_strategy": "assume", "decision": "chosen resolution"}],
@@ -487,7 +510,7 @@ Return strict JSON only:
     "is_feasible": true,
     "is_clear": true,
     "is_verifiable": true,
-    "verification_strategy": "how the plan will be checked step by step",
+    "verification_strategy": "checks per step",
     "remaining_risks": ["risk or limitation"]
   },
   "plan": [
@@ -499,11 +522,12 @@ Return strict JSON only:
       "persistent_paths": ["relative project path retained after this step"],
       "acceptance_criteria": ["verifiable criterion"],
       "validation_method": "",
-      "validation_commands": [["program", "argument"]]
+      "validation_commands": [["<executable>", "<argument>"]]
     }
   ]
 }
-Keep requirements specific. `required_project_paths` lists requested final paths,
+Put chosen methods in the plan, not requirements.
+`required_project_paths` lists requested final paths,
 not helpers or an exclusive inventory. Choose `restrict` only for an explicit
 request or workspace ban on other retained paths and cite it in
 `path_policy_basis`; otherwise choose `allow`. Put other literal limits in
@@ -538,7 +562,7 @@ Return strict JSON only:
       "persistent_paths": ["relative project path retained after this step"],
       "acceptance_criteria": ["verifiable criterion"],
       "validation_method": "",
-      "validation_commands": [["program", "argument"]]
+      "validation_commands": [["<executable>", "<argument>"]]
     }
   ]
 }
@@ -557,9 +581,8 @@ Return strict JSON only:
   "plan_note": "progress note for the configured plan file",
   "files": [{"path": "relative/path", "content": "complete file content"}],
   "commands": [
-    ["program", "argument"],
-    {"cmd": ["program", "negative-case"], "expected_returncode": 2, "validation": true},
-    {"cmd": ["program", "long-check"], "timeout_seconds": 0, "validation": true}
+    ["<executable>", "<argument>"],
+    {"cmd": ["<executable>", "<argument>"], "expected_returncode": 2, "validation": true}
   ],
   "resolution_request": "none"
 }

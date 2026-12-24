@@ -472,8 +472,46 @@ aside summary:after {
   content: "+";
   margin-left: auto;
 }
-aside details[open] summary:after {
+aside details[open] > summary:after {
   content: "−";
+}
+#retryLimits summary,
+#skills summary {
+  font-size: 13px;
+  padding: 10px 0;
+}
+#retryLimits small,
+#skills small {
+  color: var(--accent);
+}
+.skillBar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--sub);
+}
+.skillBar > button:first-of-type {
+  margin-left: auto;
+}
+.skillList {
+  max-height: min(280px, 44dvh);
+  overflow: auto;
+  padding-right: 5px;
+}
+.skillList label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.skillList input {
+  flex-shrink: 0;
+}
+.skillList:empty::after {
+  display: block;
+  padding-block: 12px;
+  content: "No matching skills";
+  font-size: 13px;
+  color: var(--sub);
 }
 aside .api-header summary,
 .api-note {
@@ -516,7 +554,7 @@ aside select {
   margin: 0;
   cursor: pointer;
 }
-#numbers > div {
+#numbers div {
   margin-top: 14px;
 }
 #numbers label {
@@ -564,6 +602,9 @@ dialog::backdrop {
 }
 #status[data-status="Paused"]:before {
   background: var(--sub);
+}
+#status[data-status="Partial"]:before {
+  background: #d39734;
 }
 #drop input {
   min-width: 0;

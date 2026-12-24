@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from .skills import skill_allowlist
+
 
 @dataclass(frozen=True)
 class ModelConfig:
@@ -169,9 +171,11 @@ class AgentConfig:
     web_research: WebResearchConfig
     git_policy: GitPolicy
     project_design: ProjectDesign
+    skills: list[str] | None = None
 
 
 DEFAULT_CONFIG: dict[str, Any] = {
+    "skills": None,
     "implementation_model": {
         "name": "qwen4-swift-quasar",
         "base_url": "http://127.0.0.1:8192/v1",
@@ -771,6 +775,7 @@ def config_from_dict(raw_data: dict, repo_root: Path) -> AgentConfig:
         web_research=_web_research(data),
         git_policy=_git_policy(data),
         project_design=ProjectDesign(**data["project_design"]),
+        skills=skill_allowlist(data["skills"]),
     )
     validate_config(config)
     return config

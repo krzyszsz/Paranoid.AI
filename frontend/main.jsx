@@ -12,6 +12,7 @@ import {
   WorkspaceLink,
   Session,
   chooseModel,
+  modelCard,
   rememberWorkspace,
   restoreWorkspace,
   profile,
@@ -267,7 +268,7 @@ class Workspace extends Component {
       {
         preset,
         options: !preset && source ? { ...options, ...source } : options,
-        ...(options.isolated
+        ...(modelCard(info, file)?.isolated
           ? { permissions: { external: false, access: false, internet: false } }
           : {}),
       },

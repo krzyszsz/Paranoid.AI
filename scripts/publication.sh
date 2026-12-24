@@ -19,7 +19,7 @@ flock -n 7 || exit 2
 freeze="$out/freeze"
 fingerprint() {
   docker image inspect -f '{{.Id}}' "$AGENT_IMAGE" "$SERVER_IMAGE"
-  sha256sum feedback_agent/*.py paranoid_ai/*.py benchmarks/*.{py,json,md,png} scripts/*.sh scripts/*.py Dockerfile docker/llama-cpp* compose.yaml .dockerignore | LC_ALL=C sort
+  sha256sum feedback_agent/*.py feedback_agent/skills.json paranoid_ai/*.py benchmarks/*.{py,json,md,png} scripts/*.sh scripts/*.py Dockerfile docker/llama-cpp* compose.yaml .dockerignore | LC_ALL=C sort
 }
 npm ci --prefix benchmarks --ignore-scripts --no-audit --no-fund
 bash scripts/download_matrix.sh --verify

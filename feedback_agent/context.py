@@ -961,6 +961,14 @@ class Context(WorkflowComponent):
             return "No problem analysis available yet."
         paths = self.agent.problem_analysis.get("possible_solution_paths") or []
         recommended = self.agent.problem_analysis.get("recommended_path") or {}
+        # The original analysis may have been compacted before planning. Keep
+        # the proposed check for the selected route, not every alternative.
+        for path in paths:
+            if isinstance(path, dict) and path.get("id") == recommended.get("path_id"):
+                strategy = path.get("verification_strategy")
+                if isinstance(strategy, str) and strategy.strip():
+                    recommended = dict(recommended, verification_strategy=self.prompt_excerpt(strategy, 320))
+                break
         return json.dumps({
             "problem_restatement": self.agent.problem_analysis.get("problem_restatement"),
             "domain_and_constraints": self.agent.problem_analysis.get("domain_and_constraints", [])[:8],

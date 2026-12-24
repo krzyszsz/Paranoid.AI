@@ -23,6 +23,43 @@ test("shared weights preserve the chosen VRAM tier and never leak placement into
   assert.equal(custom.dflash, undefined);
   assert.equal(custom.mtp, false);
 });
+test("renamed presets use the original model safety and never broadcast engine internals", () => {
+  const builtIn = {
+    file: "replacement.gguf",
+    isolated: true,
+    description: "Sensitive",
+    placement: { cpu_moe: 2 },
+    tensor_override: "example=CPU",
+    drafts: 9,
+    draft_file: "draft.gguf",
+    image_context: 4096,
+    projector: "other.gguf",
+  };
+  const state = restoreWorkspace(
+    {
+      presets: { Example: builtIn },
+      custom: { mine: { file: builtIn.file } },
+      default: "Example",
+      models: [],
+      history: [],
+    },
+    { preset: "mine", access: true, internet: true },
+  );
+  assert.equal(state.permissions.access, false);
+  assert.equal(state.permissions.internet, false);
+  const settings = profile(builtIn);
+  for (const key of [
+    "placement",
+    "description",
+    "image_context",
+    "tensor_override",
+    "draft_file",
+    "drafts",
+    "projector",
+  ])
+    assert.equal(key in settings, false);
+});
+
 test("paging uses server byte counts and exports verbatim", async () => {
   const s = new Session("one");
   const calls = [];

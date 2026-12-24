@@ -11,6 +11,8 @@ from wsproto import ConnectionType, WSConnection
 from wsproto.events import AcceptConnection, CloseConnection, Ping, Request, TextMessage
 from wsproto.utilities import ProtocolError
 
+from feedback_agent.skills import skill_allowlist
+
 from .catalog import name
 from .runtime import MODEL_FIELDS
 
@@ -64,7 +66,8 @@ class Workspace:
                     or not isinstance(value.get("file"), str)
                 ):
                     raise ValueError
-                if any(isinstance(v, (list, dict)) for v in value.values()):
+                skill_allowlist(value.get("skills"))
+                if any(isinstance(v, (list, dict)) for k, v in value.items() if k != "skills"):
                     raise ValueError
             else:
                 raise ValueError

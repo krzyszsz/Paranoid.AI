@@ -149,6 +149,24 @@ running. Use `--settings - "Check the build" < daily.json` to read a file
 outside the mount. For default settings use
 `--answer-only`. Use `--scratch` for disposable storage.
 
+Use the [skills setting](skills.md) in the JSON file or **Advanced > Harness skills**
+to limit the notes available during analysis. Direct skips this step.
+
+### Harness retries
+
+**Advanced > Harness retries** sets the limits. Attempts include the first try:
+`"retries": 1` (the app default) allows one approach, `2` allows one restart.
+If the review identifies a gap and stops, the chat keeps a **Partial** report
+with completed steps and outstanding work. You can follow up from there.
+The answer-only CLI prints this report and exits with code 3, not success.
+
+The same settings work in JSON. Use `analysis_attempts`, `requirements_attempts`
+and `plan_attempts` for preparation. Each step gets at most `repairs` attempts
+and no more than `pushbacks` plus `compromises` reviews. `repeat_limit` triggers
+reassessment when progress stalls. `final_reviews` and `compaction_retries`
+count **extra** corrections, while `request_attempts` bounds retries of a
+single model call, including the first try.
+
 ## Storage and recovery
 
 The [Docker export](https://docs.docker.com/build/exporters/local-tar/) creates

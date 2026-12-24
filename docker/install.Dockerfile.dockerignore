@@ -13,6 +13,7 @@
 !paranoid_ai/web/*
 paranoid_ai/web/app.js
 !feedback_agent/*.py
+!feedback_agent/skills.json
 feedback_agent/compaction_eval.py
 feedback_agent/benchmark_lock.py
 !docs/demo.*

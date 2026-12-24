@@ -136,6 +136,9 @@ export class Session {
   }
 }
 
+export const modelCard = (info, file) =>
+  Object.values(info.presets).find((p) => p.file === file);
+
 // Keep only navigation and access choices in this tab. Named presets and
 // transcripts are authoritative on the server and may have been removed.
 export function restoreWorkspace(info, saved) {
@@ -145,12 +148,12 @@ export function restoreWorkspace(info, saved) {
       ? saved.preset
       : Object.hasOwn(profiles, info.default)
         ? info.default
-        : "48";
+        : Object.keys(info.presets)[0];
   let selected = profile(profiles[preset]);
   const choice = saved?.file ?? info.initial_file;
   if (!saved?.preset && info.models.includes(choice))
     [preset, selected] = chooseModel(profiles, selected, choice);
-  const isolated = info.presets.Heretic?.file === selected.file;
+  const isolated = modelCard(info, selected.file)?.isolated;
   return {
     preset,
     options: selected,
@@ -203,7 +206,7 @@ export function transcript(text) {
   for (let i = 1; i < parts.length; i += 2) {
     const title = parts[i].slice(6, -6),
       body = parts[i + 1].replace(/^\r?\n|\r?\n$/g, "");
-    if (title === "END TURN" || title === "Finished") {
+    if (title === "END TURN" || title === "Finished" || title === "Partial") {
       if (body.trim()) turns.push({ title: "Activity", body, fold: true });
       continue;
     }
@@ -244,11 +247,28 @@ export function transcript(text) {
   return turns;
 }
 
-export function profile(settings) {
+// Engine metadata comes from the built-in card, never the editable tab state.
+export function profile({
+  description,
+  draft_file,
+  projector,
+  image_context,
+  placement,
+  tensor_override,
+  drafts,
+  min_p,
+  ...settings
+}) {
   return {
     memory: 48,
     top_k: 20,
     top_p: 0.95,
+    analysis_attempts: 2,
+    requirements_attempts: 2,
+    plan_attempts: 2,
+    request_attempts: 2,
+    compaction_retries: 1,
+    repeat_limit: 2,
     retries: 1,
     critical: 0,
     layers: 999,

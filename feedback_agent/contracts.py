@@ -96,6 +96,25 @@ class ResponseContracts:
             if not all(isinstance(item, str) for item in payload["urls"]):
                 return "urls must contain only strings"
             return ""
+        if phase == "PROBLEM_ANALYSIS_REASSESSMENT":
+            fields = {"possible_solution_paths": list, "recommended_path": dict}
+            issue = ResponseContracts.missing_or_mistyped_contract_field(payload, fields)
+            if issue:
+                return issue
+            paths = payload["possible_solution_paths"]
+            ids = [path.get("id") for path in paths if isinstance(path, dict)]
+            if (
+                len(ids) != len(paths) or len(ids) < 2
+                or not all(isinstance(item, str) and item.strip() for item in ids)
+                or len(set(ids)) != len(ids) or payload["recommended_path"].get("path_id") not in ids
+            ):
+                return "compare at least two distinct paths and recommend one of their IDs by path_id"
+            for path in paths:
+                if not isinstance(path.get("description"), str) or not path["description"].strip():
+                    return "give each path a description"
+                if not isinstance(path.get("risks"), list):
+                    return "give each path a list of risks"
+            return ResponseContracts.unexpected_contract_fields(payload, fields)
         if phase == "PROBLEM_ANALYSIS_PHASE":
             required = {
                 "problem_restatement": str,
