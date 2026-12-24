@@ -1,6 +1,7 @@
 import { render, Component } from "preact";
 import {
   ScanEye,
+  TriangleAlert,
   Play,
   SunMoon,
   SlidersHorizontal,
@@ -53,6 +54,7 @@ class Workspace extends Component {
     this.timer = setInterval(this.poll, 1100);
   }
   componentWillUnmount() {
+    clearTimeout(this.noticeTimer);
     window.removeEventListener("keydown", this.escape);
     clearInterval(this.timer);
     window.removeEventListener("storage", this.syncDisplay);
@@ -94,11 +96,14 @@ class Workspace extends Component {
       attachments: this.state.attachments,
     };
   };
-  receive = ({ history, ...patch }) => {
+  receive = ({ history, ...patch }, conflict) => {
+    if (conflict)
+      this.notify(
+        "Settings changed in another tab. Your earlier edit was not applied.",
+      );
     if (this.state.prompt.length > 262144) delete patch.prompt;
     if (history !== undefined && history !== this.state.session.id)
       patch.session = new Session(history);
-    if (patch.options) patch.options = profile(patch.options);
     this.setState(patch, patch.session ? this.poll : undefined);
   };
   componentDidUpdate(_, previous) {
@@ -132,7 +137,7 @@ class Workspace extends Component {
     this.setState({ dark });
   };
   act = (fn) => async (e) => {
-    this.setState({ error: "" });
+    this.setState({ error: "", validationError: "" });
     try {
       await fn(e);
     } catch (err) {
@@ -243,8 +248,7 @@ class Workspace extends Component {
     );
   };
   selection = () => {
-    const { options, preset, permissions, externalApi } = this.state;
-    return JSON.stringify([preset, options, permissions, !!externalApi]);
+    return JSON.stringify([this.currentSelection(), !!this.state.externalApi]);
   };
   start = async (route, data) => {
     if (this.launching || this.blocked())
@@ -354,21 +358,67 @@ class Workspace extends Component {
     this.select(
       preset,
       !preset && source ? { ...options, ...source } : options,
+      this.currentSelection(),
     );
   };
-  select = (preset, options) => {
+  select = (preset, options, base = null) => {
     const isolated = modelCard(this.state.info, options.file)?.isolated;
     this.setState(
       ({ permissions }) => ({
         preset,
         options,
         externalApi: null,
+        apiOptions: null,
         permissions: isolated
           ? { external: false, access: false, internet: false }
           : { ...permissions, external: false },
       }),
-      () => this.share(["preset", "options", "permissions"]),
+      () => this.shareSelection(base),
     );
+  };
+  // A switch replaces the whole selection. Edits (including a late save)
+  // only apply if the server still has the preset they were made against.
+  currentSelection = () => {
+    const { preset, options, permissions } = this.state;
+    return { preset, options, permissions };
+  };
+  shareSelection = (base) =>
+    this.link?.send({ ...this.currentSelection(), base });
+  editSelection = (key) => (value) => {
+    const base = this.currentSelection();
+    this.setState(
+      (s) => ({ [key]: typeof value === "function" ? value(s[key]) : value }),
+      () => this.shareSelection(base),
+    );
+  };
+  setExternalApi = (externalApi) =>
+    this.setState(({ apiOptions, options }) => ({
+      externalApi,
+      // A tab-local API has no local thinking budget or model constraints.
+      apiOptions: apiOptions ?? { ...profile(options), budget: 0, critical: 0 },
+      error: "",
+    }));
+  notify = (notice, field) => {
+    clearTimeout(this.noticeTimer);
+    const below = field?.getBoundingClientRect().top < window.innerHeight / 2;
+    this.setState({ notice, below, validationError: "" });
+    if (notice)
+      this.noticeTimer = setTimeout(() => this.setState({ notice: "" }), 6000);
+  };
+  // Blur precedes click: never silently run or save the restored value
+  // when that same click was the user's attempt to submit an invalid edit.
+  checkDraft = (e) => {
+    this.rejected =
+      document.activeElement?.matches('aside input[aria-invalid="true"]') &&
+      e.target.closest("#send, #savePreset, #hostReview");
+  };
+  checkAction = (e) => {
+    if (this.rejected && this.rejected.contains(e.target)) {
+      e.stopPropagation();
+      if (this.rejected.id === "send")
+        this.setState({ validationError: this.state.notice, notice: "" });
+    }
+    this.rejected = null;
   };
   share = (keys) =>
     this.link?.send(
@@ -382,11 +432,18 @@ class Workspace extends Component {
       () => this.share([key]),
     );
   render({ api }, state) {
-    const { info, dark, options, visible, connection } = state;
+    const { info, dark, visible, connection } = state;
+    // A CLI task may omit default options. Keep the exact wire snapshot
+    // for conflict detection and only supply defaults to the editor.
+    const options = state.options && profile(state.options);
     const status = connection ? "Offline" : info?.status || "Connecting";
     const command = state.command?.id === info?.active && state.command?.action;
     const props = {
       ...state,
+      error: state.validationError || state.error,
+      options: state.apiOptions ?? options,
+      selection: this.selection,
+      notify: this.notify,
       choice:
         info &&
         modelChoice(info, options, state.externalApi, state.permissions),
@@ -450,18 +507,27 @@ class Workspace extends Component {
           </button>
         </header>
         {info ? (
-          <main>
+          <main
+            onPointerDownCapture={this.checkDraft}
+            onClickCapture={this.checkAction}
+          >
             <Sidebar
               {...props}
-              setExternalApi={(externalApi) =>
-                this.setState({ externalApi, error: "" })
-              }
+              localOptions={options}
+              setExternalApi={this.setExternalApi}
               refresh={this.refresh}
               setProject={this.set("project")}
-              setPermissions={this.set("permissions")}
-              setOptions={this.set("options")}
+              setPermissions={this.editSelection("permissions")}
+              setOptions={
+                state.externalApi
+                  ? (fn) =>
+                      this.setState(({ apiOptions }) => ({
+                        apiOptions: fn(apiOptions),
+                      }))
+                  : this.editSelection("options")
+              }
               select={this.select}
-              setPreset={this.set("preset")}
+              setPreset={this.editSelection("preset")}
               openHost={() =>
                 this.setState({ hostOpen: { options, prompt: state.prompt } })
               }
@@ -482,6 +548,15 @@ class Workspace extends Component {
               refresh={this.refresh}
               installed={info.models.includes(options.file)}
             />
+            {state.notice && (
+              <div
+                id="settingNotice"
+                class={state.below ? "below" : ""}
+                role="status"
+              >
+                <TriangleAlert /> <span>{state.notice}</span>
+              </div>
+            )}
             {state.hostOpen && (
               <Host
                 {...props}

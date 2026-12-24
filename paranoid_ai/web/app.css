@@ -915,6 +915,38 @@ textarea::placeholder {
 #timeWarning {
   font-size: 12px;
 }
+aside input[aria-invalid="true"] {
+  border-color: var(--think);
+  outline-color: var(--think);
+}
+#settingNotice {
+  pointer-events: none;
+  position: fixed;
+  z-index: 3;
+  top: calc(var(--header) + 12px);
+  right: 12px;
+  width: min(380px, 100% - 24px);
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 4px 20px #0003;
+  background: var(--base);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  display: flex;
+  gap: 10px;
+}
+#settingNotice svg {
+  width: 18px;
+  flex-shrink: 0;
+  color: var(--accent);
+}
+@media (max-width: 740px) {
+  #settingNotice.below {
+    top: auto;
+    bottom: 12px;
+  }
+}
 #modelConfig .danger {
   display: flex;
 }

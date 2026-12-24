@@ -13,8 +13,8 @@ from wsproto.utilities import ProtocolError
 
 from feedback_agent.skills import skill_allowlist
 
-from .catalog import name
-from .runtime import MODEL_FIELDS
+from .catalog import PRESETS, name
+from .runtime import MODEL_FIELDS, model_settings
 
 
 class Workspace:
@@ -25,19 +25,33 @@ class Workspace:
         self.running = {}
         self.revision = 0
 
-    def update(self, patch, *, running=None):
+    def update(self, patch, *, running=None, base=None):
         # Never copy HF credentials, host grants or modal state between tabs.
         with self.lock:
+            # A second tab can switch presets while an edit is in flight.
+            # Acknowledge the frame with the winning selection, even if the
+            # two presets share a GGUF. Unrelated chat edits still apply.
+            selection = ("preset", "options", "permissions")
+            stale = base is not None and "options" in self.state and any(
+                self.state[k] != base.get(k) for k in selection if k in self.state
+            )
+            if stale:
+                for field in selection:
+                    patch.pop(field, None)
             self.state.update(patch)
             if running is not None:
                 self.running = running
                 if not running and not self.clients:
                     self.state.clear()
             self.revision += 1
+            return stale and bool(base)
 
     def publish(self, message):
         data = json.loads(message)
         if not isinstance(data, dict):
+            raise ValueError
+        base = data.pop("base", None)
+        if base is not None and (not isinstance(base, dict) or "options" not in data):
             raise ValueError
         for field, value in data.items():
             if field in ("project", "prompt", "preset", "history", "mode", "parent"):
@@ -45,7 +59,7 @@ class Workspace:
                     raise ValueError
                 if field == "prompt" and len(value) > 262144:
                     raise ValueError
-                if field in ("history", "parent") and value:
+                if field == "project" or (field in ("history", "parent", "preset") and value):
                     name(value)
                 if field == "mode" and value not in ("direct", "harness"):
                     raise ValueError
@@ -71,9 +85,18 @@ class Workspace:
                 skill_allowlist(value.get("skills"))
                 if any(isinstance(v, (list, dict)) for k, v in value.items() if k != "skills"):
                     raise ValueError
+                try:
+                    model_settings(value)
+                except (KeyError, TypeError) as exc:
+                    raise ValueError("Incomplete model settings") from exc
             else:
                 raise ValueError
-        self.update(data)
+        if ("preset" in data) != ("options" in data):
+            raise ValueError("Select the preset and settings together")
+        preset = PRESETS.get(data.get("preset"))
+        if preset and any(preset.get(k) != data["options"].get(k) for k in ("file", "vram")):
+            raise ValueError("Preset and model do not match")
+        return self.update(data, base=base)
 
     def serve(self, api, key):
         headers = api.headers
@@ -120,14 +143,15 @@ class Workspace:
     def listen(self, ws, sock):
         sent, last_seen, ping = -1, time.monotonic(), time.monotonic()
         message, ack = "", 0
+        conflict = False
         while True:
             with self.lock:
                 revision = self.revision
                 patch = {**self.running, **self.state} if revision != sent else None
             if patch is not None:
-                sock.sendall(
-                    ws.send(TextMessage(data=json.dumps(dict(state=patch, ack=ack))))
-                )
+                frame = dict(state=patch, ack=ack, conflict=conflict)
+                sock.sendall(ws.send(TextMessage(data=json.dumps(frame))))
+                conflict = False
                 sent = revision
             now = time.monotonic()
             if now - last_seen > 35:
@@ -153,6 +177,6 @@ class Workspace:
                         sock.sendall(ws.send(CloseConnection(code=1009)))
                         return
                     if event.message_finished:
-                        self.publish(message)
+                        conflict = self.publish(message) or conflict
                         ack += 1
                         message = ""

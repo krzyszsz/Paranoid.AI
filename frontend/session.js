@@ -1,3 +1,5 @@
+import { projectName } from "./validation.js";
+
 export class LocalApi {
   constructor(key) {
     this.key = key;
@@ -68,6 +70,8 @@ export class WorkspaceLink {
       // budget. Never retry an oversized frame on every reconnect.
       if (patch.prompt?.length > 262144) patch = { ...patch, prompt: "" };
       if (first || socket.readyState !== WebSocket.OPEN) {
+        if (patch.base && "base" in this.pending)
+          patch.base = this.pending.base;
         Object.assign(this.pending, patch);
         return;
       }
@@ -78,7 +82,7 @@ export class WorkspaceLink {
     socket.onmessage = (event) => {
       if (socket !== this.socket) return;
       this.connected = true;
-      const { state, ack } = JSON.parse(event.data);
+      const { state, ack, conflict } = JSON.parse(event.data);
       this.delay = 300;
       if (first) {
         first = false;
@@ -87,6 +91,9 @@ export class WorkspaceLink {
           Object.entries(initial).filter(([key]) => !(key in state)),
         );
         const update = { ...missing, ...this.pending };
+        // An initial snapshot only seeds an empty workspace. A simultaneous
+        // connection may already have selected a preset by the time it lands.
+        if (update.options && !("base" in update)) update.base = {};
         this.pending = {};
         if (Object.keys(update).length) this.send(update);
       }
@@ -94,7 +101,7 @@ export class WorkspaceLink {
         if (n > ack) delete state[key];
         else waiting.delete(key);
       }
-      this.receive(state);
+      this.receive(state, conflict);
     };
     socket.onclose = () => {
       if (socket !== this.socket) return;
@@ -167,8 +174,7 @@ export function restoreWorkspace(info, saved) {
     options: selected,
     mode: saved?.mode === "direct" ? "direct" : "harness",
     project:
-      typeof saved?.project === "string" &&
-      /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(saved.project)
+      typeof saved?.project === "string" && !projectName(saved.project).error
         ? saved.project
         : "sandbox",
     permissions: {

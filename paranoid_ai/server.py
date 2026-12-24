@@ -277,6 +277,7 @@ class Controller:
             running = dict(history=ident)
             if kind == "run" and "file" in data and "external_api" not in data:
                 running.update(
+                    preset="",  # CLI tasks may have no corresponding saved preset.
                     project=data["project"],
                     mode=data["mode"],
                     options={k: data[k] for k in MODEL_FIELDS if k in data},

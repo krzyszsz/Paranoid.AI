@@ -17,8 +17,8 @@ import requests
 from feedback_agent import cli, llm, worker
 from feedback_agent.config import config_from_dict
 from paranoid_ai import attachments, host
-from paranoid_ai.catalog import PRESETS, projector
-from paranoid_ai.runtime import CleanupError, configure
+from paranoid_ai.catalog import PRESETS, model_files, projector
+from paranoid_ai.runtime import CleanupError, configure, model_settings
 from paranoid_ai.stats import machine_stats
 
 
@@ -416,6 +416,84 @@ def test_invalid_sync_does_not_clobber_workspace(service, payload):
     with pytest.raises(ValueError):
         workspace.publish(json.dumps(payload))
     assert workspace.state == {"project": "safe"}
+
+
+@pytest.mark.parametrize("invalid", [
+    dict(retries=0), dict(repeat_limit=-1), dict(analysis_attempts="2"),
+    dict(repairs=False), dict(deadline_minutes=0), dict(plan_attempts=1.5),
+    dict(request_minutes=10000001), dict(pushbacks=0, compromises=0),
+    dict(context=8192, budget=6144), dict(critical=4095), dict(memory=0),
+    dict(temperature=-0.1), dict(top_p=0), dict(skills=["unknown"]),
+])
+def test_rejected_edit_cannot_replace_shared_or_saved_settings(service, invalid):
+    app, _ = service
+    options = model_settings(PRESETS["48"])
+    original = dict(preset="48", options=options, project="sandbox")
+    app.workspace.publish(json.dumps(original))
+    app.action("preset", dict(name="good", settings=options))
+    before = app.presets.read_bytes()
+    bad = dict(options, **invalid)
+    with pytest.raises(ValueError):
+        app.workspace.publish(json.dumps(dict(original, options=bad, project="other")))
+    with pytest.raises(ValueError):
+        app.action("preset", dict(name="bad", settings=bad))
+    assert app.workspace.state == original
+    assert app.presets.read_bytes() == before
+
+
+def test_delayed_edit_cannot_mix_tiers_or_reopen_permissions(service):
+    workspace = service[0].workspace
+    first, second = (model_settings(PRESETS[tier]) for tier in ("12", "16"))
+    assert first["file"] == second["file"]
+    selected = dict(preset="16", options=second,
+                    permissions=dict(external=False, internet=False, access=False))
+    workspace.publish(json.dumps(selected))
+    revision = workspace.revision
+    workspace.publish(json.dumps(dict(
+        preset="12", base=dict(preset="12", options=first), options=dict(first, retries=50),
+        permissions=dict(external=False, internet=True, access=True), prompt="keep me",
+    )))
+    assert workspace.revision > revision
+    assert workspace.state == dict(selected, prompt="keep me")
+    for patch in (dict(preset="12"), dict(options=first), dict(preset="16", options=first)):
+        with pytest.raises(ValueError):
+            workspace.publish(json.dumps(patch))
+    assert workspace.state == dict(selected, prompt="keep me")
+
+
+def test_concurrent_runs_from_different_presets_share_one_task_slot(service):
+    app, _ = service
+    presets = ("8", "12", "16", "Gemma")
+    for key in presets:
+        for part in model_files(PRESETS[key]["file"]):
+            (app.catalog.models / part).touch()
+    barrier = threading.Barrier(len(presets), timeout=5)
+    release = threading.Event()
+    entered = threading.Event()
+
+    def run(data, log, cancel):
+        entered.set()
+        assert release.wait(10)
+
+    def submit(key):
+        data = task(**model_settings(PRESETS[key]))
+        barrier.wait()
+        try:
+            return app.action("run", data)["id"]
+        except ValueError as exc:
+            assert "already running" in str(exc)
+
+    app.runtime.run = Mock(side_effect=run)
+    try:
+        with ThreadPoolExecutor(max_workers=len(presets)) as pool:
+            accepted = [ident for ident in pool.map(submit, presets) if ident]
+        assert entered.wait(3)
+        assert accepted == [app.active]
+        app.runtime.run.assert_called_once()
+        assert app.transfer is None
+    finally:
+        release.set()
+        wait_idle(app)
 
 
 def test_restart_recovers_only_the_interrupted_operation(service):

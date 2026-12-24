@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { createContext } from "preact";
+import {
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "preact/hooks";
+import { budgetError, numericEdit, projectName } from "./validation.js";
 import {
   FolderOpen,
   Folder,
@@ -45,11 +53,13 @@ const fields = {
     "Thinking tokens",
     "How much reasoning to request before answering. Higher values can take longer and leave less room for the answer. Zero leaves this up to the model.",
     0,
+    1048576,
   ],
   critical: [
     "Critical thinking tokens",
     "Harness can spend more on difficult reviews and repairs. Zero automatically uses up to four times the normal budget. To set this manually, enable Thinking tokens and use at least that amount.",
     0,
+    1048576,
   ],
   top_k: [
     "Top K",
@@ -150,37 +160,75 @@ const retryFields = {
 const unlimitedWarning =
   "Leave blank for no limit. Not recommended: this can cause infinite loops.";
 
+const EditContext = createContext(null);
+
+// Only committed values belong to the shared workspace. A text input keeps
+// incomplete numbers ("-", "1e") distinct from an intentional empty limit.
+function DraftInput({ id, label, value, validate, commit, ...props }) {
+  const { scope, notify } = useContext(EditContext);
+  const [draft, edit] = useState(null);
+  const accepted = String(value ?? "");
+  const result = draft === null ? null : validate(draft);
+  useLayoutEffect(() => {
+    if (draft !== null) {
+      edit(null);
+      notify(label + " changed in the workspace. Draft discarded.");
+    }
+  }, [accepted, id === "project" ? null : scope]);
+  return (
+    <input
+      {...props}
+      id={id}
+      value={draft ?? accepted}
+      aria-invalid={result?.error ? "true" : undefined}
+      title={result?.error}
+      onFocus={(e) =>
+        e.currentTarget.parentElement.scrollIntoView({ block: "nearest" })
+      }
+      onInput={(e) => edit(e.currentTarget.value)}
+      onKeyDown={(e) => {
+        if (e.isComposing) return;
+        if (e.key === "Escape" && draft !== null) {
+          e.stopPropagation();
+          edit(null);
+        } else if (e.key === "Enter") e.currentTarget.blur();
+      }}
+      onBlur={(e) => {
+        if (draft === null) return;
+        edit(null);
+        if (result.error) {
+          notify(
+            `${label}: ${result.error} Restored ${accepted || "No limit"}.`,
+            e.currentTarget,
+          );
+        } else {
+          notify("");
+          if (result.value !== value) commit(result.value);
+        }
+      }}
+    />
+  );
+}
+
 function NumberField({ name, spec, options, set, optional = false }) {
-  const [label, hint, min, max = 1000000, step = 1] = spec;
+  const [label, hint] = spec;
+  const { external } = useContext(EditContext);
   return (
     <div class="field">
       <label for={name}>{label}</label>
       <Help
         text={name in retryDefaults ? hint + " " + unlimitedWarning : hint}
       />
-      <input
+      <DraftInput
         id={name}
-        type="number"
-        onFocus={(e) =>
-          e.currentTarget.parentElement.scrollIntoView({ block: "nearest" })
-        }
-        min={min}
-        max={max}
-        step={step}
+        label={label}
+        inputMode={spec[4] ? "decimal" : "numeric"}
         placeholder={optional ? "No limit" : undefined}
-        value={options[name] ?? ""}
-        onInput={({ target }) => {
-          // Browsers also report an empty value for incomplete numbers like "-".
-          const blank = !target.value && !target.validity.badInput;
-          set(
-            name,
-            optional && blank
-              ? null
-              : Number.isFinite(target.valueAsNumber)
-                ? target.valueAsNumber
-                : "",
-          );
-        }}
+        value={options[name]}
+        validate={(raw) =>
+          numericEdit(raw, name, spec, optional, options, external)
+        }
+        commit={(value) => set(name, value)}
       />
     </div>
   );
@@ -551,14 +599,36 @@ function SkillPicker({ api, value, change }) {
   );
 }
 
-export function Sidebar({
+export function Sidebar(props) {
+  const { options, permissions, preset, externalApi, notify } = props;
+  const scope = externalApi
+    ? "api"
+    : JSON.stringify([
+        preset,
+        options.file,
+        options.vram,
+        permissions.external,
+      ]);
+  return (
+    <EditContext.Provider
+      value={{ scope, notify, external: permissions.external }}
+    >
+      <Settings {...props} />
+    </EditContext.Provider>
+  );
+}
+
+function Settings({
   info,
   mode,
   externalApi,
   setExternalApi,
+  localOptions,
   options,
   setOptions,
   select,
+  selection,
+  notify,
   preset,
   setPreset,
   project,
@@ -581,7 +651,7 @@ export function Sidebar({
   const location = info.host + "/projects/" + project;
   const [copied, copy] = useState(false);
   const files = [
-    ...new Set([options.file, ...info.models, ...info.unfinished]),
+    ...new Set([localOptions.file, ...info.models, ...info.unfinished]),
   ];
   const permission = (key) => (value) =>
     setPermissions((old) => ({ ...old, [key]: value }));
@@ -596,18 +666,19 @@ export function Sidebar({
       });
       return;
     }
-    if (externalApi) {
-      if (file === options.file) return select(preset, options);
-    }
-    select(...chooseModel(profiles, options, file));
+    if (externalApi && file === localOptions.file)
+      return select(preset, localOptions);
+    select(...chooseModel(profiles, localOptions, file));
   };
   const save = act(async () => {
     const name = prompt("Preset name");
     if (!name) return;
     if (profiles[name]) throw Error("Choose a new name");
+    const previous = selection();
     await api.request("preset", { name, settings: options });
     await refresh();
-    setPreset(name);
+    if (selection() === previous) setPreset(name);
+    else notify("Preset saved. Your newer selection is still active.");
   });
   return (
     <aside class={visible ? "show" : ""}>
@@ -633,12 +704,13 @@ export function Sidebar({
       <div class="field">
         <label for="project">Project</label>
         <Help text="The folder inside data/projects that Harness may edit. Use a short name with letters, numbers, dots, dashes or underscores. New folders are created on first use." />
-        <input
+        <DraftInput
           id="project"
+          label="Project"
           list="projects"
           value={project}
-          maxlength="80"
-          onInput={(e) => setProject(e.target.value)}
+          validate={projectName}
+          commit={setProject}
         />
       </div>
       <datalist id="projects">
@@ -679,6 +751,9 @@ export function Sidebar({
           }
         >
           {!preset && <option value="">Custom</option>}
+          {preset && !Object.hasOwn(profiles, preset) && (
+            <option value={preset}>{preset}</option>
+          )}
           <optgroup label="Dedicated GPU + system RAM">
             {Object.entries(info.presets)
               .filter(([, p]) => p.vram)
@@ -822,9 +897,12 @@ export function Sidebar({
           <select
             id="engine"
             value={permissions.external ? "external" : "local"}
-            onChange={(e) =>
-              permission("external")(e.target.value === "external")
-            }
+            onChange={(e) => {
+              const external = e.target.value === "external";
+              const error = budgetError(options, external);
+              if (error) return notify("Engine unchanged. " + error);
+              permission("external")(external);
+            }}
           >
             <option value="local">
               llama.cpp ·{" "}
@@ -929,6 +1007,7 @@ export function Library({
   options,
   refresh,
   selectFile,
+  selection,
   start,
   installed,
   retry,
@@ -959,6 +1038,7 @@ export function Library({
       throw Error(
         "Wait for the current task to finish or stop it before uploading.",
       );
+    const previous = selection();
     let model;
     for (const f of files) {
       report("Uploading " + f.name);
@@ -974,7 +1054,7 @@ export function Library({
       throw Error(
         "Model incomplete. Add the remaining GGUF parts, or remove the incomplete model and start again.",
       );
-    selectFile(first, state);
+    if (previous === selection()) selectFile(first, state);
     report("Installed");
   });
   return (

@@ -199,6 +199,7 @@ def test_preset_project_and_tab_have_distinct_lifetimes(service, page):
     app.runtime.external = True
     page.click("#theme")
     page.fill("#project", "case-42")
+    page.press("#project", "Enter")
     page.locator("#image").set_input_files(
         dict(name="test.gif", mimeType="image/gif", buffer=b"GIF89a...")
     )
@@ -347,6 +348,118 @@ def test_all_model_controls_have_accessible_help(service, page, monkeypatch):
     check_help("label:has(#remote) .help button", "subfolder")
     expect(page.locator("#tokenHint")).to_contain_text("Public models")
     assert page.locator("#models").evaluate("d=>d.scrollWidth<=d.clientWidth")
+
+
+def test_invalid_edits_are_local_and_restore_on_blur_across_all_settings(service, page):
+    app, url = service
+    other = page.context.new_page()
+    other.goto(url + "/#" + app.key)
+    page.click("aside > details > summary")
+    page.click("#retryLimits summary")
+    invalid = {
+        "project": "../not-a-project", "context": "8191", "budget": "260096",
+        "critical": "300", "top_k": "501", "top_p": "0", "temperature": "2.1",
+        "batch": "31", "layers": "1000", "memory": "3", "cache": "8193",
+        "deadline_minutes": "0", "request_minutes": "10000001",
+        "retries": "0", "analysis_attempts": "0", "requirements_attempts": "0",
+        "plan_attempts": "0", "repairs": "0", "repeat_limit": "0",
+        "request_attempts": "0", "pushbacks": "-1", "compromises": "-1",
+        "compaction_retries": "-1", "final_reviews": "-1",
+    }
+    fields = page.locator("aside input[inputmode]").evaluate_all("els => els.map(e => e.id)")
+    assert set(fields) == invalid.keys() - {"project"}
+    snapshot = {key: page.input_value("#" + key) for key in invalid}
+    expect(other.locator("#preset")).to_have_value("48")
+    rng = random.Random(174)
+    for key in rng.sample(list(invalid), len(invalid)):
+        field = page.locator("#" + key)
+        label = page.locator(f"label[for='{key}']").inner_text()
+        samples = [invalid[key]]
+        if key != "project":
+            samples += ["abc", rng.choice(["-2", "1e3", " ", "12x", "0.001"])]
+        for raw in samples:
+            field.fill(raw)
+            expect(field).to_have_value(raw)
+            expect(field).to_have_attribute("aria-invalid", "true")
+            field.press(rng.choice(["Tab", "Enter"]))
+            expect(field).to_have_value(snapshot[key])
+            expect(page.locator("#settingNotice")).to_contain_text(label + ":")
+            expect(page.locator("#settingNotice")).to_contain_text("Restored")
+            expect(other.locator("#" + key)).to_have_value(snapshot[key])
+    assert not app.saved()
+    page.fill("#repeat_limit", "0")
+    page.click("#savePreset")
+    expect(page.locator("#repeat_limit")).to_have_value("2")
+    expect(page.locator("#settingNotice")).to_contain_text("whole number")
+    page.once("dialog", lambda d: d.accept("after-validation"))
+    page.click("#savePreset")
+    expect(other.locator("#preset")).to_have_value("after-validation")
+    saved = app.saved()["after-validation"]
+    assert {key: str(saved.get(key, "")) for key in fields} == {
+        key: snapshot[key] for key in fields
+    }
+    assert page.evaluate("JSON.parse(sessionStorage['paranoid.workspace']).project") == "sandbox"
+
+
+def test_validation_feedback_fits_and_leaves_restored_value_visible_on_mobile(page):
+    page.set_viewport_size({"width": 320, "height": 450})
+    page.click("#settings")
+    page.click("aside > details > summary")
+    page.click("#retryLimits summary")
+    for key, raw in (("project", "../bad"), ("repeat_limit", "0"), ("context", "")):
+        field = page.locator("#" + key)
+        previous = field.input_value()
+        field.fill(raw)
+        field.press("Enter")
+        expect(field).to_have_value(previous)
+        notice = page.locator("#settingNotice")
+        expect(notice).to_contain_text("Restored " + previous)
+        expect(notice).to_be_in_viewport(ratio=1)
+        expect(field).to_be_in_viewport(ratio=1)
+        box, toast = field.bounding_box(), notice.bounding_box()
+        assert box["y"] + box["height"] <= toast["y"] or toast["y"] + toast["height"] <= box["y"]
+
+
+def test_valid_drafts_stay_private_escape_cancels_and_related_limits_are_checked(service, page):
+    app, url = service
+    other = page.context.new_page()
+    other.goto(url + "/#" + app.key)
+    page.click("aside > details > summary")
+    page.click("#retryLimits summary")
+    page.fill("#repeat_limit", "45")
+    other.fill("#prompt", "sync without accepting settings")
+    expect(page.locator("#prompt")).to_have_value("sync without accepting settings")
+    expect(page.locator("#repeat_limit")).to_have_value("45")
+    expect(other.locator("#repeat_limit")).to_have_value("2")
+    assert app.workspace.state["options"]["repeat_limit"] == 2
+    page.press("#repeat_limit", "Escape")
+    expect(page.locator("#repeat_limit")).to_have_value("2")
+    page.fill("#repeat_limit", "")
+    page.press("#repeat_limit", "Enter")
+    expect(other.locator("#repeat_limit")).to_have_value("")
+    assert app.workspace.state["options"]["repeat_limit"] is None
+    page.fill("#repeat_limit", "bad")
+    page.press("#repeat_limit", "Tab")
+    expect(page.locator("#settingNotice")).to_contain_text("Restored No limit")
+    page.fill("#temperature", "0,25")
+    page.fill("#pushbacks", "0")
+    page.fill("#compromises", "0")
+    page.press("#compromises", "Enter")
+    expect(page.locator("#settingNotice")).to_contain_text("Keep at least one")
+    expect(other.locator("#compromises")).to_have_value("4")
+    page.fill("#critical", "24000")
+    page.fill("#context", "32768")
+    page.press("#context", "Enter")
+    expect(page.locator("#settingNotice")).to_contain_text("16383")
+    page.fill("#budget", "0")
+    page.press("#budget", "Tab")
+    expect(page.locator("#settingNotice")).to_contain_text("above zero")
+    page.click("#send")
+    expect(page.locator("#status")).to_have_text("Finished")
+    sent = app.runtime.data
+    assert sent["temperature"] == 0.25 and sent["repeat_limit"] is None
+    assert (sent["pushbacks"], sent["compromises"]) == (0, 4)
+    assert (sent["critical"], sent["budget"], sent["context"]) == (24000, 4096, 262144)
 
 
 def test_unlimited_retry_controls_fit_and_round_trip_without_losing_zero(service, page):
@@ -1119,6 +1232,7 @@ def test_skills_browser_retries_syncs_saves_and_sends_only_ids(page, service):
         other.click("#retryLimits summary")
         expect(other.locator("#plan_attempts")).to_have_value("4")
         other.fill("#retries", "2")
+        other.press("#retries", "Tab")
         expect(page.locator("#retries")).to_have_value("2")
         other.click("#skills summary")
         expect(other.locator("#skills input:checked")).to_have_count(1)
@@ -1270,6 +1384,26 @@ def test_external_api_is_tab_local_and_never_leaks_to_a_local_run(page, service)
     assert not app.runtime.data["external"] and "external_api" not in app.runtime.data
     page.select_option("#file", "external-api")
     expect(page.locator("#api-api_key")).to_have_value("")
+
+
+def test_api_context_is_independent_of_hidden_local_budgets(service, page):
+    app, url = service
+    page.select_option("#preset", "Qwen38")
+    model = page.input_value("#file")
+    page.select_option("#file", "external-api")
+    page.click("aside > details:not(.api-header) > summary")
+    page.fill("#context", "8192")
+    page.press("#context", "Enter")
+    page.fill("#context", "8191")
+    page.press("#context", "Enter")
+    expect(page.locator("#context")).to_have_value("8192")
+    other = page.context.new_page()
+    other.goto(url + "/#" + app.key)
+    expect(other.locator("#preset")).to_have_value("Qwen38")
+    expect(other.locator("#context")).to_have_value(str(PRESETS["Qwen38"]["context"]))
+    page.select_option("#file", model)
+    expect(page.locator("#context")).to_have_value(str(PRESETS["Qwen38"]["context"]))
+    expect(page.locator("#budget")).to_have_value(str(PRESETS["Qwen38"]["budget"]))
 
 
 def test_external_api_small_screen_no_local_models(page, service):
@@ -1551,6 +1685,124 @@ def test_pause_task_acknowledgement_reload_resume_and_stop_across_tabs(service, 
         app.stop()
 
 
+def test_first_edit_from_a_tab_joining_a_cli_task_is_not_a_conflict(service):
+    app, url = service
+    running, release = threading.Event(), threading.Event()
+
+    def run(data, log, cancel):
+        running.set()
+        assert release.wait(15)
+
+    app.runtime.run = run
+    try:
+        app.action("run", dict(PRESETS["48"], project="cli", prompt="request",
+                               mode="harness", internet=True, access=True))
+        assert running.wait(3)
+        with sync_playwright() as p:
+            browser = p.chromium.launch(args=["--no-sandbox"])
+            tab = browser.new_page()
+            tab.goto(url + "/#" + app.key)
+            expect(tab.locator("#project")).to_have_value("cli")
+            tab.click("aside > details > summary")
+            tab.fill("#temperature", "0.33")
+            tab.press("#temperature", "Enter")
+            tab.fill("#prompt", "queued")
+            other = browser.new_page()
+            other.goto(url + "/#" + app.key)
+            expect(other.locator("#prompt")).to_have_value("queued")
+            expect(other.locator("#temperature")).to_have_value("0.33")
+            assert app.workspace.running["options"]["temperature"] != 0.33
+            browser.close()
+    finally:
+        release.set()
+
+
+def test_preset_switch_cancels_same_file_draft_and_wins_over_late_save(service, page):
+    app, url = service
+    other = page.context.new_page()
+    other.goto(url + "/#" + app.key)
+    page.click("aside > details > summary")
+    page.select_option("#preset", "12")
+    expect(other.locator("#preset")).to_have_value("12")
+    page.fill("#temperature", "0.11")
+    other.select_option("#preset", "16")
+    expect(page.locator("#preset")).to_have_value("16")
+    expect(page.locator("#settingNotice")).to_contain_text("Draft discarded")
+    page.press("#temperature", "Tab")
+    expect(page.locator("#temperature")).to_have_value("1")
+    assert app.workspace.state["options"]["vram"] == 16
+    page.evaluate("""() => {
+      const original = window.fetch;
+      window.fetch = async (...args) => {
+        const reply = await original(...args);
+        if (args[0] === '/preset') await new Promise(resolve => {
+          window.releaseSave = resolve;
+          document.body.dataset.saving = 'true';
+        });
+        return reply;
+      };
+    }""")
+    page.fill("#temperature", "0.44")
+    page.once("dialog", lambda d: d.accept("shared-file"))
+    page.click("#savePreset")
+    expect(page.locator("body")).to_have_attribute("data-saving", "true")
+    other.select_option("#preset", "Heretic")
+    expect(page.locator("#preset")).to_have_value("Heretic")
+    page.evaluate("releaseSave()")
+    expect(page.locator("#settingNotice")).to_contain_text("Preset saved")
+    for tab in (page, other):
+        expect(tab.locator("#preset")).to_have_value("Heretic")
+        expect(tab.locator("#file")).to_have_value(PRESETS["Heretic"]["file"])
+        expect(tab.locator("#internet")).not_to_be_checked()
+        expect(tab.locator("#access")).not_to_be_checked()
+    saved = app.saved()["shared-file"]
+    assert saved["temperature"] == 0.44 and saved["vram"] == 16
+    page.select_option("#preset", "shared-file")
+    expect(other.locator("#preset")).to_have_value("shared-file")
+    expect(other.locator("#temperature")).to_have_value("0.44")
+    assert app.workspace.state["options"]["vram"] == 16
+    assert not app.active
+
+
+@pytest.mark.parametrize("switch", [True, False], ids=["same-file", "same-preset"])
+def test_preset_race_drops_a_delayed_edit_and_preserves_the_winning_selection(service, page, switch):
+    app, url = service
+    page.select_option("#preset", "12")
+    other = page.context.new_page()
+    other.goto(url + "/#" + app.key)
+    expect(other.locator("#preset")).to_have_value("12")
+    other.click("aside > details > summary")
+    other.evaluate("""() => {
+      const send = WebSocket.prototype.send;
+      WebSocket.prototype.send = function(message) {
+        if (JSON.parse(message).options?.retries === 17) {
+          window.releaseEdit = () => send.call(this, message);
+          document.body.dataset.edit = "held";
+        } else send.call(this, message);
+      };
+    }""")
+    other.click("#retryLimits summary")
+    other.fill("#retries", "17")
+    other.press("#retries", "Enter")
+    expect(other.locator("body")).to_have_attribute("data-edit", "held")
+    if switch:
+        page.select_option("#preset", "16")
+    else:
+        page.uncheck("#internet")
+    page.fill("#prompt", "switched")
+    expect(other.locator("#prompt")).to_have_value("switched")
+    other.evaluate("releaseEdit()")
+    tier = "16" if switch else "12"
+    expect(other.locator("#preset")).to_have_value(tier)
+    expect(other.locator("#settingNotice")).to_contain_text("not applied")
+    expect(page.locator("#settingNotice")).to_have_count(0)
+    expect(other.locator("#retries")).to_have_value("1")
+    assert app.workspace.state["options"]["vram"] == int(tier)
+    assert app.workspace.state["preset"] == tier
+    assert app.workspace.state["permissions"]["internet"] is switch
+    assert not app.active
+
+
 def test_switch_while_loading_keeps_one_live_model_and_stages_next_task(service, page):
     app, url = service
     for part in model_files(PRESETS["Gemma"]["file"]):
@@ -1579,9 +1831,25 @@ def test_switch_while_loading_keeps_one_live_model_and_stages_next_task(service,
         expect(page.locator("#pauseTask")).to_have_count(0)
         other.goto(url + "/#" + app.key)
         expect(other.locator("#staged")).to_contain_text("next task")
+        # Fire changes without waiting for socket acknowledgements. Include
+        # presets with identical files and different GPU placement policies.
+        rng = random.Random(195)
+        for tab in [other, page] * 3:
+            tab.evaluate("""async keys => {
+                const menu = document.querySelector('#preset');
+                for (const key of keys) {
+                    menu.value = key;
+                    menu.dispatchEvent(new Event('change', {bubbles: true}));
+                    await Promise.resolve();
+                }
+            }""", rng.sample(["12", "16", "8", "48", "24"], 5))
+        page.fill("#prompt", "last choice pending")
+        expect(other.locator("#prompt")).to_have_value("last choice pending")
         other.select_option("#preset", "Gemma")
         other.click("aside > details > summary")
         other.fill("#temperature", "0.31")
+        other.press("#temperature", "Enter")
+        expect(page.locator("#temperature")).to_have_value("0.31")
         expect(page.locator("#modelLabel")).to_contain_text("Next · Gemma")
         expect(page.locator("#working")).to_contain_text(PRESETS["48"]["label"])
         expect(page.locator("#manage")).to_be_disabled()
@@ -1592,6 +1860,8 @@ def test_switch_while_loading_keeps_one_live_model_and_stages_next_task(service,
         expect(other.locator("#working [role=status]")).to_have_attribute("title", PRESETS["48"]["file"])
         assert calls[0]["temperature"] != 0.31
         assert calls[0]["file"] == PRESETS["48"]["file"]
+        assert "vram" not in app.workspace.state["options"]
+        assert len(calls) == 1
         other.close()
         page.reload()
         expect(page.locator("#working")).to_contain_text("Loaded")
@@ -1828,6 +2098,7 @@ def test_browser(service, page, tmp_path):
     page.fill("#critical", "1000")
     page.click("#send")
     expect(page.locator("#error")).to_contain_text("Critical budget")
+    expect(page.locator("#settingNotice")).to_have_count(0)
     expect(page.locator("#prompt")).to_have_value("Keep this prompt")
     page.fill("#critical", "12000")
     page.fill("#temperature", "0.6")
