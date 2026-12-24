@@ -6,6 +6,7 @@ ORIGINAL = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
 HYBRID = "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
 HERETIC = "Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00001-of-00002.gguf"
 GEMMA = "gemma-4-31B-it-qat-UD-Q4_K_XL.gguf"
+GEMMA12 = "gemma-4-12B-it-qat-UD-Q4_K_XL.gguf"
 E4B = "gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf"
 GLIMMER = "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
 QWEN38 = "Qwen3.8-27B-UD-Q4_K_XL.gguf"
@@ -168,6 +169,21 @@ for vram in HYBRID_TIERS:
         cache=512,
         batch=256,
     )
+
+PRESETS["Gemma12"] = dict(
+    PRESETS["Gemma"],
+    label="Gemma 4 12B QAT",
+    memory=16,
+    file=GEMMA12,
+    description="Long context and a larger thinking budget for coding and analysis on 16 GiB systems.",
+    draft_file="MTP/mtp-gemma-4-12B-it-Q4_0.gguf",
+    drafts=4,
+    repo="unsloth/gemma-4-12B-it-qat-GGUF",
+    budget=8192,
+    top_p=0.95,
+    cache=512,
+    batch=256,
+)
 
 PRESETS["ultra-small-simple"] = dict(
     PRESETS["Gemma"],

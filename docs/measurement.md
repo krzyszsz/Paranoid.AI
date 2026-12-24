@@ -87,6 +87,7 @@ resident. The local tests do not establish throughput or capacity on CUDA.
 | Qwen4 IQ4_XS | 8 GiB GPU | 114,688 | 65,536 | 6,685 | 512 |
 | Qwen4 IQ4_XS | 12 GiB GPU | 131,072 | 65,536 | 10,263 | 512 |
 | Qwen4 IQ4_XS | 16 GiB GPU | 131,072 | 65,536 | 13,612 | 512 |
+| Gemma 4 12B QAT | 16 GiB | 262,144 | 131,072 | 10,054 | 512 |
 | Swift Q3 | 24 GiB | 98,304 | 65,536 | 20,015 | 256 |
 | Gemma 4 31B QAT | 40 GiB | 262,144 | 131,072 | 29,913 | 1,024 |
 | Muse Glimmer 1.5 | 40 GiB | 1,048,576 | 131,072 | 25,446 | 1,024 |
@@ -133,6 +134,15 @@ use top-k 64. Glimmer uses DFlash-2 instead of MTP. Sampling follows the
 model families; local reasoning allowances are engineering choices, not
 claims of an optimum.
 
+[Gemma 4 12B QAT](https://huggingface.co/unsloth/gemma-4-12B-it-qat-GGUF)
+uses the UD-Q4_K_XL weights and the [Q4_0 MTP drafter](https://huggingface.co/unsloth/gemma-4-12B-it-qat-GGUF/blob/main/MTP/README.md)
+with up to four draft tokens. The `Gemma12` preset allows 8,192 thinking
+tokens normally and up to 32,768 on critical Harness turns.
+Both text and screenshot checks used the full 262,144-token window under a
+16 GiB Docker limit. The largest observed GPU delta was 10,054 MiB for text
+and 10,556 MiB for vision. The server also counted a 200,016-token input;
+only the short prompts were used for generation.
+
 [Mistral 5 Nano](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview)
 uses high effort, temperature 1, top-p 1 and min-p 0.005, without top-k
 filtering. The [UD-Q2_K_XL weights](https://unsloth.ai/docs/models/mistral-5-nemochonk)
@@ -146,9 +156,9 @@ These probes check model loading, not sustained speed or reasoning quality.
 ## Next measurement
 
 No historical scores carry forward. The [manifest](../benchmarks/weights.json)
-has eight models: E4B, Gemma 31B, Glimmer, Swift, Original, Heretic,
+has nine models: E4B, Gemma 12B, Gemma 31B, Glimmer, Swift, Original, Heretic,
 Qwen3.8 and Mistral 5 Nano. Each gets both modes on [50 tasks](../benchmarks/suites.json).
-There are **800 submissions**, including 160 that may require independent
+There are **900 submissions**, including 180 that may require independent
 review. See the [scoring protocol](../benchmarks/REVIEW.md) before running.
 
 1. On the Linux Vulkan measurement host, build the images and run the tests

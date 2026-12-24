@@ -126,7 +126,9 @@ def test_thinking_defaults_survive_settings_and_use_native_model_spelling(contro
     runner.run(data, Mock(), cancel)
     args = next(c.args for c in runtime.docker.call_args_list if c.args[0] == "create")
     assert args[args.index("--reasoning") + 1] == "on"
-    native = {"Qwen38": "xhigh", "Gemma": None, "ultra-small-simple": None}.get(key, "high")
+    native = {
+        "Qwen38": "xhigh", "Gemma": None, "Gemma12": None, "ultra-small-simple": None,
+    }.get(key, "high")
     if native:
         assert args[args.index("--reasoning-effort") + 1] == native
     else:
@@ -135,6 +137,22 @@ def test_thinking_defaults_survive_settings_and_use_native_model_spelling(contro
         if preset == key:
             flags = MODEL_PROFILES[name].server_extra_args
             assert (f"--reasoning-effort {native}" in flags if native else "--reasoning-effort" not in flags)
+
+
+def test_gemma12_keeps_its_memory_target_and_drafter_after_settings_round_trip(controller):
+    runner, cancel, proc = controller
+    settings = runtime.model_settings(PRESETS["Gemma12"])
+    runner.run(dict(settings, mode="harness", project="demo", prompt="Review", access=True, internet=False),
+               Mock(), cancel)
+
+    args = next(c.args for c in runtime.docker.call_args_list if c.args[0] == "create")
+    assert "--memory=16g" in args and "--memory-swap=16g" in args
+    assert args[args.index("--model-draft") + 1] == "/models/mtp-gemma-4-12B-it-Q4_0.gguf"
+    assert args[args.index("--spec-draft-n-max") + 1] == "4"
+    model = json.loads(proc.stdin.write.call_args.args[0])["config"]["implementation_model"]
+    assert model["context_window"] == 262144
+    assert model["reasoning_budget_tokens"] == 8192
+    assert model["critical_reasoning_budget_tokens"] == 32768
 
 
 @pytest.mark.parametrize("key,level", [

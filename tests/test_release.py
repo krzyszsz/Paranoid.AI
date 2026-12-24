@@ -201,6 +201,7 @@ def test_container_limits_and_no_browser_publication(monkeypatch, tmp_path, key)
     "key,name,spec",
     [
         ("ultra-small-simple", "gemma4-e4b-qat-mtp", "draft-mtp"),
+        ("Gemma12", "gemma4-12b-qat-mtp", "draft-mtp"),
         ("Glimmer", "muse-glimmer-1.5-30b-qad", "draft-dflash"),
     ],
 )

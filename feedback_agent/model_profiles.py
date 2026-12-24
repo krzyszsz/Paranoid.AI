@@ -62,6 +62,7 @@ class ModelProfile:
 # the UI, including the quant, temperature, per-request budget and draft head.
 PUBLICATION = {
     "gemma4-e4b-qat-mtp": ("ultra-small-simple", 8196, "agentic-gemma4-e4b-server"),
+    "gemma4-12b-qat-mtp": ("Gemma12", 8198, "agentic-gemma4-12b-mtp-server"),
     "gemma4-31b-qat-mtp": ("Gemma", 8162, "agentic-gemma4-31b-mtp-server"),
     "muse-glimmer-1.5-30b-qad": ("Glimmer", 8195, "agentic-glimmer-15-server"),
     "qwen4-swift-quasar": ("48", 8192, "agentic-qwen4-swift-quasar-server"),

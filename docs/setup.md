@@ -113,7 +113,10 @@ get a header check only. For a split model, drop all parts together. For a
 manual Gemma or Glimmer import include the matching MTP or DFlash draft file.
 
 **Smaller systems:** choose `ultra-small-simple` for fast, simple tasks on
-Gemma 4 E4B. The Qwen4 `8`, `12` and `16` presets target dedicated GPU memory,
+Gemma 4 E4B. For 16 GiB of shared memory, `Gemma12` pairs Gemma 4 12B QAT
+with its MTP drafter and a larger thinking budget.
+
+The Qwen4 `8`, `12` and `16` presets target dedicated GPU memory,
 not total RAM. All three share one 4-bit download and need about 33 GB of
 SSD space and 32 GiB of system RAM. Placement and speed depend on the backend;
 these are targets, not hard VRAM caps. A larger context reserves more memory
