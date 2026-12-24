@@ -213,11 +213,25 @@ function DraftInput({ id, label, value, validate, commit, ...props }) {
 function NumberField({ name, spec, options, set, optional = false }) {
   const [label, hint] = spec;
   const { external } = useContext(EditContext);
+  const inactive =
+    !external &&
+    options.thinking === "off" &&
+    (name === "budget" || name === "critical");
   return (
     <div class="field">
-      <label for={name}>{label}</label>
+      <label for={name}>
+        {label}
+        {inactive && " (inactive)"}
+      </label>
       <Help
-        text={name in retryDefaults ? hint + " " + unlimitedWarning : hint}
+        text={
+          inactive
+            ? "Thinking is off. This limit is saved for when you turn it back on. " +
+              hint
+            : name in retryDefaults
+              ? hint + " " + unlimitedWarning
+              : hint
+        }
       />
       <DraftInput
         id={name}
@@ -268,31 +282,34 @@ function RetryLimits({ options, set, setOptions }) {
   );
 }
 
-export function Help({ text }) {
+export function Help({ text, title = text }) {
   return (
     <span class="help">
       <button
         type="button"
-        title={text}
-        aria-label={text}
+        title={title}
+        aria-label={title}
         onClick={(e) => {
           e.preventDefault();
-          e.currentTarget.nextElementSibling.showPopover();
+          const panel = e.currentTarget.nextElementSibling;
+          panel.showPopover();
+          panel.scrollTop = 0;
         }}
       >
         <Info />
       </button>
-      <span popover="auto" class="explanation">
+      <span popover="auto" class="explanation" tabIndex={0}>
+        {title !== text && <strong>{title}</strong>}
         {text}
       </span>
     </span>
   );
 }
-function Toggle({ id, checked, onChange, label, help }) {
+function Toggle({ id, checked, onChange, label, help, helpTitle }) {
   return (
     <div class="check">
       <label for={id}>{label}</label>
-      <Help text={help} />
+      <Help text={help} title={helpTitle} />
       <input
         type="checkbox"
         id={id}
@@ -556,7 +573,7 @@ function SkillPicker({ api, value, change }) {
         <>
           <div class="skillBar">
             {available.length} available
-            <Help text="Analyse can pick one relevant note and reassess your request. Your instructions take priority. Save a preset to reuse this selection." />
+            <Help text="Harness can consult up to two relevant notes or none. Your request takes priority. Save a preset to reuse this selection." />
             <button onClick={() => change(null)}>All</button>
             <button onClick={() => change([])}>None</button>
           </div>
@@ -581,6 +598,7 @@ function SkillPicker({ api, value, change }) {
                   key={id}
                   id={"skill-" + id}
                   label={id.replaceAll("-", " ")}
+                  helpTitle={"Skill: " + id.replaceAll("-", " ")}
                   help={notes[id]}
                   checked={available.includes(id)}
                   onChange={(enabled) =>
@@ -596,6 +614,41 @@ function SkillPicker({ api, value, change }) {
         </>
       )}
     </details>
+  );
+}
+
+function ThinkingDepth({ levels, value, change }) {
+  const labels = {
+    off: "Off",
+    low: "Low",
+    medium: "Medium",
+    high: "High",
+    xhigh: "Extra high",
+    max: "Maximum",
+  };
+  return (
+    <div class="field">
+      <label for="thinking">Thinking depth</label>
+      <Help
+        text={
+          levels.high === "on"
+            ? "This model supports thinking on or off. High turns it on. Token budgets limit how long it can think."
+            : "Higher depth asks for more reasoning and may take longer. Token budgets are separate limits. Only levels supported by this model are shown."
+        }
+      />
+      <select
+        id="thinking"
+        value={value ?? "high"}
+        onChange={(e) => change("thinking", e.target.value)}
+      >
+        {Object.entries(levels).map(([key, native]) => (
+          <option key={key} value={key}>
+            {labels[key]}
+            {native !== key ? " (" + native + ")" : ""}
+          </option>
+        ))}
+      </select>
+    </div>
   );
 }
 
@@ -914,6 +967,13 @@ function Settings({
             </option>
           </select>
         </div>
+        {!choice.external && card?.thinking_levels && (
+          <ThinkingDepth
+            levels={card.thinking_levels}
+            value={options.thinking}
+            change={set}
+          />
+        )}
         {!externalApi && (
           <Toggle
             id="lazy"

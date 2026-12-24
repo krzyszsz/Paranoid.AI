@@ -24,6 +24,20 @@ def image_context(file, context):
     return min(context, preset_for(file).get("image_context", context))
 
 
+def thinking_level(data):
+    levels = preset_for(data["file"]).get("thinking_levels")
+    if not levels and "thinking" not in data:
+        return None
+    level = data.get("thinking", "high")
+    if not levels or not isinstance(level, str) or level not in levels:
+        raise ValueError("Unsupported thinking depth for the selected model.")
+    return levels[level]
+
+
+def effort_args(level):
+    return [] if level in (None, "on", "off") else ["--reasoning-effort", level]
+
+
 def generation_limit(context):
     # Intermediate windows can still allow 64K for file delivery while
     # reserving at least one third for input. Count the real prompt at runtime.

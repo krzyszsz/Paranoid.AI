@@ -127,13 +127,20 @@ assistant turns, never a parsed display log or previous tool authorizations.
 Explicit image references use the original uploads, not paths supplied by
 models. The worker adds image bytes only when constructing the model request.
 
-Managed llama.cpp requests use the server's tokenizer to measure the rendered
-chat. When history competes with the next turn, the workflow can compact
-older evidence before adding the new instruction. The outgoing request is
-checked again, leaving space for the answer and template overhead. If even
-the protected prompt cannot fit, the worker reports the limit instead of
-silently shifting away the start. External endpoints use estimates; their
-templates, tokenizers and actual limits may differ.
+Before a Harness turn, the default compaction trigger is
+`floor(0.8 * (context - next output limit - 64))` input tokens. The output
+limit already includes thinking. A short review can therefore keep more
+history than a large file delivery. The 64 tokens cover template overhead.
+The count includes the pending instruction and the history visible to that
+role, not the full audit log. Optional notes never force a summary.
+
+Near the threshold, managed llama.cpp counts the rendered messages, including
+images. The harness defers compaction when little besides the pinned request
+can be reclaimed. A hard fit takes priority if there is history to compact.
+The outgoing request is checked again and its generation limit reduced if
+needed. If there is too little room to answer, the worker reports the limit
+instead of silently shifting away the start. External endpoints use estimates;
+their templates, tokenizers and actual limits may differ.
 
 Open tabs share the in-memory draft, mode, selection, settings and permissions.
 WebSocket acknowledgements protect pending edits from older echoes. The

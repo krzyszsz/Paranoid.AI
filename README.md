@@ -82,6 +82,17 @@ Use `-T` for a non-interactive run that prints only the final answer to stdout:
 docker compose exec -T app python -m paranoid_ai --settings /data/daily.json "Check the build"
 ```
 
+## Reality check
+
+Paranoid.AI doesn't connect to MCP servers or run custom hooks. Its
+[skills toolbox](docs/skills.md) offers optional advice, not installable
+skill packages. Harness also trades speed for checks: planning, review
+and repairs take extra model calls.
+
+The priorities are Docker isolation by default and ready-to-use presets
+for popular local models. The worker can still edit your selected project
+and use the Internet unless you turn those permissions off.
+
 ## Go further
 
 [Model downloads](docs/setup.md#model-downloads) · [Host execution](docs/setup.md#optional-host-execution) · [Troubleshooting](docs/setup.md#troubleshooting) · [Architecture](docs/design.md)

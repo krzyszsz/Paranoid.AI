@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from . import skills
 from .bounds import attempt_numbers
 from .component import WorkflowComponent
 from .prompts import (
@@ -18,7 +17,6 @@ from .prompts import (
     SELF_CHECK_GUIDANCE,
     _review_payload_text,
     _review_prompt_guidance,
-    analysis_contract,
 )
 from .protocol import (
     HARNESS_PROTOCOL_ERROR_STATUS,
@@ -150,10 +148,9 @@ class Discovery(WorkflowComponent):
             )
         return result
 
-    def _analyse(self, prompt: str, critical_reasoning: bool, *, index: str = "") -> dict[str, Any]:
+    def _analyse(self, prompt: str, critical_reasoning: bool) -> dict[str, Any]:
         raw = self.agent.model_turns.implementation_chat(
             prompt + ANALYSIS_CONTRACT,
-            skill_offer=(index, prompt + analysis_contract(index)) if index else None,
             use_skill=True,
             max_tokens=self.agent.model_turns.structured_control_tokens(
                 critical_reasoning=critical_reasoning,
@@ -179,7 +176,7 @@ class Discovery(WorkflowComponent):
             }
 
     def _reassess(
-        self, draft: dict[str, Any], key: str, critical_reasoning: bool,
+        self, draft: dict[str, Any], keys: tuple[str, ...], critical_reasoning: bool,
     ) -> dict[str, Any]:
         turns = self.agent.model_turns
         prompt = (
@@ -188,7 +185,7 @@ class Discovery(WorkflowComponent):
             + REASSESSMENT_CONTRACT
         )
         tokens = turns.structured_control_tokens(critical_reasoning=critical_reasoning)
-        if not turns.activate_skill(key, prompt, tokens):
+        if not turns.activate_skills(keys, prompt, tokens):
             return draft
         raw = turns.implementation_chat(
             prompt, use_skill=True, max_tokens=tokens, critical_reasoning=critical_reasoning,
@@ -236,16 +233,15 @@ class Discovery(WorkflowComponent):
                 f"Extra context from prior approach review: {extra_context or 'none'}\n\n"
             )
             turns = self.agent.model_turns
-            allowed = self.agent.config.skills
-            offer = skills.index(allowed) if index == approach_attempt == 1 and not turns.offered_index else ""
-            latest = self._analyse(prompt, critical_reasoning, index=offer)
-            requested = latest.pop("skill", None)
-            if offer and turns.offered_index and requested is not None:
-                key = skills.select(requested, allowed)
-                if key:
-                    latest = self._reassess(latest, key, critical_reasoning)
-                else:
-                    self.agent.conversation.append_full_audit(skills.AUDIT_MARKER + "invalid selection ignored")
+            latest = self._analyse(prompt, critical_reasoning)
+            # Only the isolated selector may choose notes. A stray field in
+            # analysis, history or a reviewer reply is never a selection.
+            latest.pop("skill", None)
+            latest.pop("skills", None)
+            if index == approach_attempt == 1 and "parse_error" not in latest:
+                keys = turns.select_skills()
+                if keys:
+                    latest = self._reassess(latest, keys, critical_reasoning)
             self.agent.problem_analysis = latest
             review = self.analysis_review(
                 index,

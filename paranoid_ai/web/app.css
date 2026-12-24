@@ -84,6 +84,7 @@ main {
 aside {
   background: var(--side);
   overflow: auto;
+  scroll-padding-block: 10px;
   padding: 12px 22px 24px;
   border-right: 1px solid var(--line);
 }
@@ -628,6 +629,19 @@ aside:has(#staged) {
   padding: 20px;
   line-height: 1.7;
   box-shadow: 0 12px 36px #0003;
+}
+.skillList .explanation {
+  width: min(700px, 92vw);
+  max-width: 92vw;
+  max-height: min(80dvh, 640px);
+  line-height: 1.6;
+  overscroll-behavior: contain;
+  white-space: pre-line;
+}
+.skillList .explanation strong {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--accent);
 }
 .explanation::backdrop,
 dialog::backdrop {

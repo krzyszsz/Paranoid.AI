@@ -277,6 +277,7 @@ export const retryDefaults = {
 
 // Engine metadata comes from the built-in card, never the editable tab state.
 export function profile({
+  thinking_levels,
   description,
   draft_file,
   projector,
@@ -289,6 +290,7 @@ export function profile({
 }) {
   return {
     memory: 48,
+    ...(thinking_levels && { thinking: "high" }),
     top_k: 20,
     top_p: 0.95,
     ...retryDefaults,
@@ -376,7 +378,7 @@ export function chooseModel(profiles, current, file) {
   const selected =
     matches.find(([, p]) => p.vram === current.vram) ?? matches[0];
   if (selected) return [selected[0], profile(selected[1])];
-  const { vram, dflash, ...shared } = current;
+  const { vram, dflash, thinking, ...shared } = current;
   return [
     "",
     {

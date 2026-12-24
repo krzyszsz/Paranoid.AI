@@ -311,6 +311,7 @@ def test_all_model_controls_have_accessible_help(service, page, monkeypatch):
         access="temporary",
         internet="model downloads",
         engine="engine",
+        thinking="depth",
         lazy="SSD",
         project="folder",
     )
@@ -1257,6 +1258,78 @@ def test_skills_browser_retries_syncs_saves_and_sends_only_ids(page, service):
     assert app.runtime.data["plan_attempts"] == 4
 
 
+def test_thinking_depth_follows_preset_and_syncs_only_the_portable_choice(page, service):
+    app, url = service
+    for part in shards(PRESETS["Qwen38"]["file"]):
+        (app.catalog.models / part).touch()
+    page.click("aside > details > summary")
+    depth = page.locator("#thinking")
+    for key, preset in PRESETS.items():
+        page.select_option("#preset", key)
+        expect(depth).to_have_value("high")
+        assert depth.locator("option").evaluate_all("opts=>opts.map(o=>o.value)") == list(preset["thinking_levels"])
+    page.select_option("#preset", "Gemma")
+    expect(depth.locator("option:checked")).to_have_text("High (on)")
+    depth.select_option("off")
+    expect(page.locator("label[for=budget]")).to_contain_text("inactive")
+    page.select_option("#preset", "Qwen38")
+    expect(depth.locator("option:checked")).to_have_text("High (xhigh)")
+    expect(page.locator("label[for=budget]")).not_to_contain_text("inactive")
+    depth.select_option("medium")
+    page.once("dialog", lambda dialog: dialog.accept("careful"))
+    page.click("#savePreset")
+    expect(page.locator("#preset")).to_have_value("careful")
+    saved = app.saved()["careful"]
+    assert saved["thinking"] == "medium" and "thinking_levels" not in saved
+    page.reload()
+    page.click("aside > details > summary")
+    expect(depth).to_have_value("medium")
+    other = page.context.new_page()
+    try:
+        other.goto(url + "/#" + app.key)
+        other.click("aside > details > summary")
+        expect(other.locator("#thinking")).to_have_value("medium")
+        other.select_option("#thinking", "low")
+        expect(depth).to_have_value("low")
+    finally:
+        other.close()
+    page.fill("#prompt", "Use the lower setting.")
+    page.click("#send")
+    expect(page.locator("#status")).to_have_text("Finished")
+    assert app.runtime.data["thinking"] == "low"
+    assert "thinking_levels" not in app.runtime.data
+
+
+@pytest.mark.parametrize("width,height", [(320, 450), (390, 680), (1280, 800)])
+def test_depth_and_full_skill_notes_fit_and_scroll(page, width, height):
+    page.set_viewport_size({"width": width, "height": height})
+    if width < 768:
+        page.click("#settings")
+    page.click("aside > details > summary")
+    page.select_option("#thinking", "xhigh")
+    depth = page.locator("#thinking")
+    expect(depth).to_have_value("xhigh")
+    depth.scroll_into_view_if_needed()
+    expect(depth).to_be_in_viewport(ratio=1)
+    assert page.locator("aside").evaluate("e=>e.scrollWidth <= e.clientWidth")
+    page.click("label[for=thinking] + .help button")
+    tip = page.locator(".explanation:popover-open")
+    expect(tip).to_be_in_viewport(ratio=1)
+    expect(tip).to_contain_text("Token budgets")
+    page.keyboard.press("Escape")
+    page.click("#skills summary")
+    page.click("#skills .check:has(#skill-test-python) .help button")
+    expect(tip).to_contain_text("test runner")
+    expect(tip).to_be_in_viewport(ratio=1)
+    expect(tip).to_have_css("white-space", "pre-line")
+    assert tip.evaluate("e=>e.scrollWidth <= e.clientWidth")
+    tip.evaluate("e=>e.scrollTop=e.scrollHeight")
+    assert tip.evaluate("e=>e.scrollHeight-e.scrollTop <= e.clientHeight+1")
+    page.keyboard.press("Escape")
+    page.click("#skills .check:has(#skill-test-python) .help button")
+    assert tip.evaluate("e=>e.scrollTop") == 0
+
+
 def test_engine_selection_layer_offload_and_isolated_preset(page, service):
     app, _ = service
     page.click("aside summary")
@@ -2022,6 +2095,7 @@ def test_small_screen_advanced_deadlines_and_model_card(service, page):
         for selector in (
             "#project",
             "#deadline_minutes",
+            "#thinking",
             "#layers",
             "#savePreset",
             "#hostReview",

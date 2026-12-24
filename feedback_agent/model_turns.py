@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+from http.client import HTTPException
 from typing import Any
 
+from . import skills
 from .bounds import clamp_text, estimate_tokens
-from .compaction import maybe_compact
+from .compaction import COMPACTED_MEMORY_TURN_PREFIXES, input_threshold, maybe_compact
 from .component import WorkflowComponent
 from .llm import TEMPLATE_MARGIN, task_images
 from .prompts import FEEDBACK_SYSTEM_PROMPT
@@ -14,17 +16,14 @@ from .protocol import (
     VALIDATED_FEEDBACK_DECISION_MARKER,
     WORKFLOW_REVIEW_PHASES,
 )
-from .skills import AUDIT_MARKER, reference
-from .transcript_text import (
-    _strip_visible_reasoning_for_transcript,
-)
+from .transcript_text import _strip_visible_reasoning_for_transcript
 
 
 class ModelTurns(WorkflowComponent):
     """Model requests, reasoning budgets and accepted decision receipts."""
 
-    selected_skill: str | None = None
-    offered_index = ""
+    selected_skills: tuple[str, ...] = ()
+    selection_attempted = False
 
     def _messages(self, prompt, *, reviewing):
         messages = self.agent.conversation.messages(
@@ -54,74 +53,129 @@ class ModelTurns(WorkflowComponent):
         # headroom on advice at the expense of the request or its response.
         return False
 
+    def _audit_skills(self, text):
+        self.agent.conversation.append_full_audit(skills.AUDIT_MARKER + text)
+
     @staticmethod
-    def _advice_limit(model):
-        return min(960, model.context_window // 12)
+    def _note_limit(model):
+        return min(5200, model.context_window // 6)
 
-    def _with_note(self, client, model, messages, response_tokens, key):
-        text = reference(key)
-        if len(text.encode()) <= self._advice_limit(model):
-            candidate = [*messages[:-1], {"role": "user", "content": text}, messages[-1]]
-            if self._fits(client, model, candidate, response_tokens + TEMPLATE_MARGIN):
-                return candidate
-        self.agent.conversation.append_full_audit(AUDIT_MARKER + "insufficient room for " + key)
-        return None
+    def select_skills(self):
+        """Ask once in isolation. No selector dialogue enters the active history."""
+        if self.selection_attempted:
+            return ()
+        self.selection_attempted = True
+        cfg, client = self.agent.config, self.agent.impl_client
+        model = cfg.implementation_model
+        choose = getattr(client, "chat_for_skills", None)
+        if not callable(choose):
+            return ()
+        available = skills.SKILLS if cfg.skills is None else cfg.skills
+        if not any(len(skills.reference((k,)).encode()) <= self._note_limit(model) for k in available):
+            return ()
+        messages = skills.selection_messages(cfg.project_design.prompt, cfg.skills)
+        tokens = min(model.max_tokens, 640)
+        budget = min(512, model.reasoning_budget_tokens or 0, tokens // 5 * 4)
+        if tokens < 128 or not self._fits(client, model, messages, tokens + TEMPLATE_MARGIN):
+            self._audit_skills("insufficient room for selector")
+            return ()
+        self._audit_skills("selector: " + messages[0]["content"])
+        try:
+            raw = choose(messages, max_tokens=tokens, reasoning_budget_tokens=budget)
+            self._audit_skills("reply: " + json.dumps(raw, ensure_ascii=False))
+            finish = str(getattr(client, "last_response_finish_reason", "")).casefold()
+            if not isinstance(raw, str) or finish in {"length", "max_tokens"}:
+                raise ValueError
+            keys = skills.select(_strip_visible_reasoning_for_transcript(raw), cfg.skills)
+        except (ValueError, TypeError, RecursionError, OSError, HTTPException, RuntimeError) as exc:
+            self._audit_skills(f"selection ignored ({type(exc).__name__})")
+            return ()
+        self._audit_skills("selected: " + json.dumps(keys))
+        return keys
 
-    def activate_skill(self, key, prompt, response_tokens):
-        # A draft can consume the space that was free when we offered the
-        # index. Do not evict evidence or repeat analysis for an absent note.
+    def _with_notes(self, client, model, messages, response_tokens, keys):
+        # Render a separate user block beside the original prompt (or the
+        # pinned memory after compaction). Never edit the authoritative turn.
+        anchor = next((
+            i for i, m in enumerate(messages[:-1])
+            if m["role"] == "user" or (
+                m["role"] == "system" and m["content"].startswith(COMPACTED_MEMORY_TURN_PREFIXES)
+            )
+        ), None)
+        # Try the pair once before paying for any individual token counts.
+        candidates = [keys]
+        if len(keys) == 2:
+            candidates.extend((key,) for key in keys)
+        for candidate in candidates:
+            text = skills.reference(candidate)
+            if anchor is None or len(text.encode()) > self._note_limit(model):
+                continue
+            attempt = messages.copy()
+            attempt.insert(anchor + 1, {"role": "user", "content": text})
+            if self._fits(client, model, attempt, response_tokens + TEMPLATE_MARGIN):
+                break
+        else:
+            candidate, attempt = (), messages
+        for key in keys:
+            if key not in candidate:
+                self._audit_skills("insufficient room for " + key)
+        return attempt, candidate
+
+    def activate_skills(self, keys, prompt, response_tokens):
         model = self.agent.config.implementation_model
-        messages = self._messages(prompt, reviewing=False)
-        if not self._with_note(self.agent.impl_client, model, messages, response_tokens, key):
-            return False
-        self.selected_skill = key
-        self.agent.conversation.append_full_audit(AUDIT_MARKER + reference(key))
-        return True
+        _, included = self._with_notes(
+            self.agent.impl_client, model, self._messages(prompt, reviewing=False), response_tokens, keys,
+        )
+        if included:
+            self.selected_skills = included
+            self._audit_skills(skills.reference(included))
+        return bool(included)
 
     def _make_room(self, client, model, prompt, response_tokens, *, reviewing=False):
         history = self.agent.conversation
-        reservation = response_tokens + TEMPLATE_MARGIN
-        incoming = estimate_tokens(prompt) + reservation
+        cfg = self.agent.config.context_compaction
+        if not cfg.enabled:
+            return
+        # A large first request (or image) can fill the window by itself.
+        # Summarizing only pinned input would add overhead without saving space.
+        if not cfg.initial_request_max_tokens and not any(
+            t.role != "system" and not (t.role == "user" and t.content.startswith("PROJECT DESIGN:"))
+            for t in history.turns
+        ):
+            return
+        reservation = min(response_tokens, model.max_tokens) + TEMPLATE_MARGIN
+        pending = estimate_tokens(prompt)
         if reviewing:
-            incoming += estimate_tokens(FEEDBACK_SYSTEM_PROMPT)
-        force = False
-        if model.count_input_tokens and history.turns:
-            messages = self._messages(prompt, reviewing=reviewing)
-            # Count before appending so compaction cannot evict the pending request.
-            byte_bound = self._input_bound(messages)
-            if byte_bound + reservation >= model.context_window or task_images.get():
-                count = client.input_count(messages)
-                force = count + reservation >= model.context_window
-                if force:
-                    incoming = max(incoming, count + reservation - history.estimated_tokens())
+            pending += estimate_tokens(FEEDBACK_SYSTEM_PROMPT)
+        messages = self._messages(prompt, reviewing=reviewing)
+        # Count before appending so compaction cannot evict the pending request.
+        threshold = input_threshold(model.context_window, reservation, cfg.threshold_ratio)
+        if model.count_input_tokens:
+            if not cfg.max_uncompacted_tokens and not task_images.get() and self._input_bound(messages) < threshold:
+                return
+            measured = client.input_count(messages)
+        else:
+            # A reviewer and solver see different subsets of the audit log.
+            measured = sum(estimate_tokens(m["content"]) + 4 for m in messages)
+        if measured < threshold and not cfg.max_uncompacted_tokens:
+            return
+        force = measured + reservation >= model.context_window
         maybe_compact(
             history, self.agent.config, client, context_window=model.context_window,
-            incoming_tokens=incoming, pinned_context=self.agent.runbook.workflow_memory_snapshot(),
+            incoming_tokens=pending + reservation, response_tokens=reservation,
+            measured_input_tokens=measured, pinned_context=self.agent.runbook.workflow_memory_snapshot(),
             force=force,
         )
 
     def _prepare(
-        self, client, model, prompt, response_tokens, *, reviewing=False, skill_offer=None, use_skill=False,
+        self, client, model, prompt, response_tokens, *, reviewing=False, use_skill=False,
     ):
         # Compact only for required content. Rehydrate optional notes from
         # task state, not model summaries, after each compaction.
         self._make_room(client, model, prompt, response_tokens, reviewing=reviewing)
         messages = self._messages(prompt, reviewing=reviewing)
-        if skill_offer:
-            skill_index, offer = skill_offer
-            candidate = [*messages[:-1], {"role": "user", "content": offer}]
-            extra = len(offer.encode()) - len(prompt.encode())
-            if extra <= self._advice_limit(model) and self._fits(
-                client, model, candidate, response_tokens + TEMPLATE_MARGIN
-            ):
-                self.offered_index = skill_index
-                self.agent.conversation.append_full_audit(AUDIT_MARKER + "offered " + skill_index)
-                return candidate
-            self.agent.conversation.append_full_audit(AUDIT_MARKER + "insufficient room for index")
-        elif use_skill and self.selected_skill:
-            # Only analysis and implementation consult techniques. Let planners
-            # and independent reviewers judge the request, not the technique.
-            return self._with_note(client, model, messages, response_tokens, self.selected_skill) or messages
+        if use_skill and self.selected_skills and not reviewing:
+            messages, _ = self._with_notes(client, model, messages, response_tokens, self.selected_skills)
         return messages
 
     def implementation_chat(
@@ -131,7 +185,6 @@ class ModelTurns(WorkflowComponent):
         max_tokens: int | None = None,
         critical_reasoning: bool = False,
         reasoning_budget_cap_tokens: int | None = None,
-        skill_offer: tuple[str, str] | None = None,
         use_skill: bool = False,
     ) -> str:
         """Append a request, call the implementation model, then persist its reply.
@@ -144,7 +197,7 @@ class ModelTurns(WorkflowComponent):
         expected_response_tokens = max_tokens or self.agent.config.implementation_model.max_tokens
         messages = self._prepare(
             self.agent.impl_client, self.agent.config.implementation_model, prompt,
-            expected_response_tokens, skill_offer=skill_offer, use_skill=use_skill,
+            expected_response_tokens, use_skill=use_skill,
         )
         self.agent.conversation.append("user", content)
         raw = self.client_chat(

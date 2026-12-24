@@ -7,7 +7,9 @@ import os
 from pathlib import Path
 import shlex
 
-from paranoid_ai.catalog import DRAFT_FILES, PRESETS, cache_type, drafts, image_context, min_p, projector
+from paranoid_ai.catalog import (
+    DRAFT_FILES, PRESETS, cache_type, drafts, effort_args, image_context, min_p, projector, thinking_level,
+)
 
 
 @dataclass(frozen=True)
@@ -75,7 +77,7 @@ def from_preset(name: str, key: str, port: int, container: str) -> ModelProfile:
     file = p["file"]
     spec = "draft-dflash" if p.get("dflash") else "draft-mtp" if p["mtp"] else ""
     precision = cache_type(file)
-    args = f"--cache-type-k {precision} --cache-type-v {precision} --reasoning-effort high"
+    args = shlex.join(["--cache-type-k", precision, "--cache-type-v", precision, *effort_args(thinking_level(p))])
     if p.get("lazy"):
         args += " --load-mode mmap --lazy-mode on --ctx-checkpoints 2"
     if p.get("dflash"):

@@ -50,11 +50,12 @@ test("shared weights preserve the chosen VRAM tier and never leak placement into
   assert.equal(chooseModel(presets, presets[16], "shared")[0], "16");
   const [, custom] = chooseModel(
     presets,
-    { ...presets[16], dflash: true },
+    { ...presets[16], dflash: true, thinking: "xhigh" },
     "custom",
   );
   assert.equal(custom.vram, undefined);
   assert.equal(custom.dflash, undefined);
+  assert.equal(custom.thinking, undefined);
   assert.equal(custom.mtp, false);
 });
 test("renamed presets use the original model safety and never broadcast engine internals", () => {
@@ -62,6 +63,7 @@ test("renamed presets use the original model safety and never broadcast engine i
     file: "replacement.gguf",
     isolated: true,
     description: "Sensitive",
+    thinking_levels: { high: "xhigh", low: "low" },
     placement: { cpu_moe: 2 },
     tensor_override: "example=CPU",
     drafts: 9,
@@ -82,7 +84,10 @@ test("renamed presets use the original model safety and never broadcast engine i
   assert.equal(state.permissions.access, false);
   assert.equal(state.permissions.internet, false);
   const settings = profile(builtIn);
+  assert.equal(settings.thinking, "high");
+  assert.equal(profile({ ...builtIn, thinking: "low" }).thinking, "low");
   for (const key of [
+    "thinking_levels",
     "placement",
     "description",
     "image_context",

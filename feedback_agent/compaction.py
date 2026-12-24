@@ -71,6 +71,11 @@ _COMPACTION_STAGES = (
 )
 
 
+def input_threshold(context_window: int, response_tokens: int, ratio: float) -> int:
+    """The response ceiling already includes thinking; reserve it only once."""
+    return int(max(0, context_window - response_tokens) * ratio)
+
+
 def maybe_compact(
     conversation: Conversation,
     config: AgentConfig,
@@ -78,6 +83,8 @@ def maybe_compact(
     *,
     context_window: int | None = None,
     incoming_tokens: int = 0,
+    response_tokens: int | None = None,
+    measured_input_tokens: int | None = None,
     pinned_context: str | None = None,
     force: bool = False,
 ) -> bool:
@@ -85,12 +92,20 @@ def maybe_compact(
     if not cfg.enabled:
         return False
     context_capacity = context_window or config.implementation_model.context_window
-    configured_history_limit = int(context_capacity * cfg.threshold_ratio)
-    if cfg.max_uncompacted_tokens > 0:
-        configured_history_limit = min(configured_history_limit, cfg.max_uncompacted_tokens)
+    # Legacy standalone callers reserve just the response. Live turns also
+    # reserve the pending instructions, which count towards the input limit.
+    incoming_tokens = max(0, incoming_tokens)
+    if response_tokens is None:
+        response_tokens = incoming_tokens
+    threshold = input_threshold(context_capacity, response_tokens, cfg.threshold_ratio)
+    pending_tokens = max(0, incoming_tokens - response_tokens)
     current_tokens = conversation.estimated_tokens()
     turn_count_before = len(conversation.turns)
-    incoming_tokens = max(0, incoming_tokens)
+    used = measured_input_tokens if measured_input_tokens is not None else current_tokens + pending_tokens
+    context_pressure = used + response_tokens >= context_capacity
+    capped = cfg.max_uncompacted_tokens > 0 and current_tokens >= cfg.max_uncompacted_tokens
+    if not (force or context_pressure or capped or used >= threshold):
+        return False
 
     initial_context = _configured_initial_request_context(config)
     control_state = latest_control_state(conversation.turns)
@@ -104,20 +119,15 @@ def maybe_compact(
         ),
         keep_recent_turns=0,
     )
-    available_headroom = max(0, context_capacity - protected_floor_tokens)
-    protected_headroom = min(cfg.recompaction_headroom_tokens, available_headroom)
-    history_limit = min(
-        context_capacity,
-        max(configured_history_limit, protected_floor_tokens + protected_headroom),
-    )
-    context_pressure = current_tokens + incoming_tokens >= context_capacity
-    if (
-        not force
-        and current_tokens < history_limit
-        and not context_pressure
-    ):
+    # A large pinned request may already occupy the soft limit. Avoid
+    # re-summarizing it for minimal gain, but never defer a mandatory fit.
+    headroom = min(cfg.recompaction_headroom_tokens, max(0, threshold - pending_tokens) // 8)
+    if not force and not context_pressure and current_tokens <= protected_floor_tokens + headroom:
         return False
-
+    configured_history_limit = max(0, threshold - pending_tokens)
+    if cfg.max_uncompacted_tokens > 0:
+        configured_history_limit = min(configured_history_limit, cfg.max_uncompacted_tokens)
+    history_limit = max(configured_history_limit, protected_floor_tokens)
     fit_limit = max(0, context_capacity - incoming_tokens)
     working_limit = min(history_limit, fit_limit) if fit_limit > 0 else history_limit
     unavoidable_protected_overflow = protected_floor_tokens + incoming_tokens > context_capacity
@@ -126,12 +136,22 @@ def maybe_compact(
     stages = (_COMPACTION_STAGES[-1],) if unavoidable_protected_overflow else _COMPACTION_STAGES
     for stage in stages:
         target_tokens = max(protected_floor_tokens, int(working_limit * stage.target_ratio))
+        tail_limit = None
+        if measured_input_tokens is not None:
+            # The tail picker uses character estimates. Scale its allowance
+            # down when the tokenizer sees denser content, leaving room for
+            # both the pinned request and the new memory.
+            history_cost = max(1, used - pending_tokens)
+            memory_limit = _scaled_summary_tokens(cfg.summary_max_tokens, stage.summary_token_ratio)
+            tail_room = max(0, target_tokens - protected_floor_tokens - memory_limit)
+            tail_limit = min(tail_room, tail_room * current_tokens // history_cost)
         candidate = _build_compaction_candidate(
             conversation.turns,
             cfg,
             client,
             stage=stage,
             target_tokens=target_tokens,
+            tail_limit=tail_limit,
             context_capacity=context_capacity,
             initial_context=initial_context,
             control_state=control_state,
@@ -163,6 +183,9 @@ def maybe_compact(
                 "estimated_tokens_before": current_tokens,
                 "estimated_tokens_after": actual_tokens_after,
                 "incoming_tokens_reserved": incoming_tokens,
+                "response_tokens_reserved": response_tokens,
+                "input_tokens_before": used,
+                "input_threshold": threshold,
                 "context_capacity": context_capacity,
                 "configured_history_limit": configured_history_limit,
                 "effective_history_limit": history_limit,
@@ -205,6 +228,7 @@ def _build_compaction_candidate(
     *,
     stage: _CompactionStage,
     target_tokens: int,
+    tail_limit: int | None,
     context_capacity: int,
     initial_context: str,
     control_state: str,
@@ -212,6 +236,8 @@ def _build_compaction_candidate(
 ) -> _CompactionCandidate:
     summary_max_tokens = _scaled_summary_tokens(cfg.summary_max_tokens, stage.summary_token_ratio)
     recent_token_budget = max(0, int(cfg.recent_turns_max_tokens * stage.recent_token_ratio))
+    if tail_limit is not None:
+        recent_token_budget = min(recent_token_budget, tail_limit)
     max_recent_turns = _scaled_recent_turns(cfg.keep_recent_turns, stage.recent_turn_ratio)
     keep_recent_turns = (
         _bounded_recent_turn_count(turns, max_recent_turns, recent_token_budget)
@@ -722,6 +748,8 @@ def _bounded_recent_turn_count(turns: list[Turn], max_turns: int, max_tokens: in
     kept_non_system = 0
     raw_span = 0
     for turn in reversed(turns):
+        if turn.role == "user" and turn.content.startswith("PROJECT DESIGN:"):
+            break  # The configured request is already pinned verbatim.
         raw_span += 1
         if turn.role == "system":
             continue

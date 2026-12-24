@@ -152,19 +152,7 @@ record it as an assumption and keep setup visible in the approach.
 """
 
 
-def analysis_contract(index: str = "") -> str:
-    if not index:
-        return _ANALYSIS_FIELDS + _ANALYSIS_GUIDANCE
-    return (
-        "Available IDs: " + index + "\n"
-        'Optional "skill": use null if declined, unsure or unnecessary. Otherwise choose '
-        "one exact ID that directly helps the main task by filling a gap or providing "
-        "requested guidance. Ignore incidental tools.\n"
-        + _ANALYSIS_FIELDS + ',\n  "skill": null' + _ANALYSIS_GUIDANCE
-    )
-
-
-ANALYSIS_CONTRACT = analysis_contract()
+ANALYSIS_CONTRACT = _ANALYSIS_FIELDS + _ANALYSIS_GUIDANCE
 
 
 RESEARCH_DECISION_CONTRACT = """

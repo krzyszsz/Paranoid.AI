@@ -114,6 +114,60 @@ def test_external_api_only_starts_worker_with_auth_on_stdin(controller):
     assert not job["watch_slot"]
 
 
+@pytest.mark.parametrize("key", PRESETS)
+def test_thinking_defaults_survive_settings_and_use_native_model_spelling(controller, key):
+    from feedback_agent.model_profiles import MODEL_PROFILES, PUBLICATION
+
+    runner, cancel, _ = controller
+    data = options(**PRESETS[key])
+    settings = runtime.model_settings(data)
+    assert settings["thinking"] == "high"
+    assert "thinking_levels" not in settings
+    runner.run(data, Mock(), cancel)
+    args = next(c.args for c in runtime.docker.call_args_list if c.args[0] == "create")
+    assert args[args.index("--reasoning") + 1] == "on"
+    native = {"Qwen38": "xhigh", "Gemma": None, "ultra-small-simple": None}.get(key, "high")
+    if native:
+        assert args[args.index("--reasoning-effort") + 1] == native
+    else:
+        assert "--reasoning-effort" not in args
+    for name, (preset, *_) in PUBLICATION.items():
+        if preset == key:
+            flags = MODEL_PROFILES[name].server_extra_args
+            assert (f"--reasoning-effort {native}" in flags if native else "--reasoning-effort" not in flags)
+
+
+@pytest.mark.parametrize("key,level", [
+    ("48", "xhigh"), ("Gemma", "off"), ("Qwen38", "medium"), ("Glimmer", "low"), ("Nano", "max"),
+])
+def test_custom_depth_applies_to_server_without_changing_saved_budgets(controller, key, level):
+    runner, cancel, proc = controller
+    data = options(**PRESETS[key], thinking=level, mode="harness")
+    assert runtime.model_settings(data)["budget"] == data["budget"]
+    runner.run(data, Mock(), cancel)
+    args = next(c.args for c in runtime.docker.call_args_list if c.args[0] == "create")
+    config = json.loads(proc.stdin.write.call_args.args[0])["config"]
+    model = config["implementation_model"]
+    if level == "off":
+        assert args[args.index("--reasoning") + 1] == "off"
+        assert "--reasoning-effort" not in args and not model["send_reasoning_budget"]
+        assert model["reasoning_budget_tokens"] == model["critical_reasoning_budget_tokens"] == 0
+    else:
+        assert args[args.index("--reasoning-effort") + 1] == level
+        assert model["reasoning_budget_tokens"] == data["budget"]
+    config_from_dict(config, runner.root)
+
+
+@pytest.mark.parametrize("key,invalid", [
+    ("Gemma", "low"), ("48", "medium"), ("Nano", "off"), ("Glimmer", "max"),
+    ("Qwen38", "xhigh"), ("48", []), ("Gemma", None),
+])
+def test_invalid_or_spoofed_depth_is_rejected(key, invalid):
+    with pytest.raises(ValueError, match="thinking depth"):
+        runtime.model_settings({**PRESETS[key], "thinking": invalid, "thinking_levels": {"low": "low"}})
+    assert "thinking" not in runtime.model_settings(options(file="custom.gguf", mtp=False))
+
+
 def test_harness_pause_channel_is_read_only_and_scoped_to_its_task(controller):
     from test_workspace import wait_idle
 
@@ -881,11 +935,12 @@ def test_cli_applies_builtin_isolation_to_saved_alias_and_sends_skill_ids(monkey
                                 {"answer": "ok", "status": "Finished"}])
     monkeypatch.setattr(client, "call", service)
     monkeypatch.setattr(sys, "argv", ["paranoid_ai", "test", "--harness", "--settings", "-"])
-    monkeypatch.setattr(sys, "stdin", io.StringIO('{"skills": ["test-dotnet"]}'))
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{"skills": ["test-dotnet"], "thinking": "low"}'))
     assert client.main() == 0
     job = service.call_args_list[1].args[1]
     assert not job["access"] and not job["internet"]
     assert job["skills"] == ["test-dotnet"]
+    assert job["thinking"] == "low"
 
 
 def test_worker_cli_passes_offline_config_to_agent(tmp_path, monkeypatch):

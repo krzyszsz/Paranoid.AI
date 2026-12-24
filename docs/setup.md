@@ -163,6 +163,22 @@ outside the mount. For default settings use
 Use the [skills setting](skills.md) in the JSON file or **Advanced > Harness skills**
 to limit the notes available during analysis. Direct skips this step.
 
+### Thinking depth
+
+**Advanced > Thinking depth** defaults to **High** on every built-in preset.
+Use `"thinking": "high"` in CLI settings. Depth asks for a reasoning style;
+`budget` and `critical` control the token allowances separately. Choosing
+**Off** where supported keeps the saved budgets for when you turn it back on.
+
+The menu shows only supported levels. High uses `high` on
+[Qwen4](https://huggingface.co/Qwen/Qwen4-35B-A3B),
+[Glimmer](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-INT4) and
+[Nano](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview),
+`xhigh` on [Qwen3.8](https://huggingface.co/Qwen/Qwen3.8-27B/blob/main/chat_template.jinja)
+and enables thinking on [Gemma](https://huggingface.co/google/gemma-4-31B-it),
+which has an on/off switch. The app doesn't guess the vocabulary of an unknown
+GGUF or an external endpoint.
+
 ### Harness retries
 
 **Advanced > Harness retries** sets the limits. Attempts include the first try:

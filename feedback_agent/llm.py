@@ -238,6 +238,19 @@ class OpenAICompatClient:
             request_json_object=self.cfg.request_json_object,
         )
 
+    def chat_for_skills(self, messages, *, max_tokens: int, reasoning_budget_tokens: int) -> str:
+        """Optional lookup: do not spend the task's retry budget on advice."""
+        return self._chat(
+            messages,
+            max_tokens=max_tokens,
+            temperature=0,
+            request_label=f"{self.cfg.name}/skill-selection",
+            reasoning_budget_tokens=reasoning_budget_tokens,
+            request_timeout_seconds=min(90, self.cfg.request_timeout_seconds or 90),
+            retry_attempts=1,
+            request_json_object=self.cfg.request_json_object,
+        )
+
     def chat_for_compaction(
         self,
         messages: list[dict[str, str]],
@@ -474,7 +487,8 @@ def format_assistant_message(msg: dict, *, preserve_reasoning: bool) -> str:
     content = str(msg.get("content") or "")
     reasoning = _message_reasoning_content(msg)
     if not preserve_reasoning:
-        return content or reasoning
+        # A missing final answer must not promote scratch text to a decision.
+        return content
     if not reasoning:
         return content
     if content.lstrip().lower().startswith("<think"):

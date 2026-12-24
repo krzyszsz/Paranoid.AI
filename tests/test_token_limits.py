@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pytest
 
 from feedback_agent import llm, worker
+from feedback_agent.compaction import COMPACTION_AUDIT_RECEIPT_MARKER
 from feedback_agent.config import config_from_dict
 from feedback_agent.conversation import Conversation
 from feedback_agent.model_turns import ModelTurns
@@ -96,6 +97,89 @@ def test_attachment_is_counted_but_does_not_mutate_audit_messages(tmp_path):
             llm.attach_png(tmp_path, "..")
     finally:
         llm.task_images.reset(token)
+
+
+@pytest.mark.parametrize("reviewing", [True, False])
+@pytest.mark.parametrize("critical", [True, False])
+def test_compaction_reserves_next_answer_and_thinking_once(tmp_path, reviewing, critical):
+    config = configuration(tmp_path, reasoning_budget_tokens=1024, critical_reasoning_budget_tokens=4096)
+    conversation = Conversation(tmp_path / "active", full_path=tmp_path / "audit")
+    conversation.append("user", config.project_design.prompt)
+    for i in range(24):
+        conversation.append("assistant", f"Record {i}: " + "earlier evidence " * 105)
+    client = Mock(last_response_finish_reason="stop", cfg=config.implementation_model)
+    client.chat_for_compaction.return_value = (
+        "Earlier observations agreed. The final evidence still needs independent verification."
+    )
+    agent = Mock(config=config, conversation=conversation)
+    agent.runbook.workflow_memory_snapshot.return_value = "Verification still pending."
+    model = config.implementation_model
+    turns = ModelTurns(agent)
+    response = (
+        turns.feedback_response_tokens(model, critical_reasoning=critical)
+        if reviewing else turns.structured_control_tokens(2048, critical_reasoning=critical)
+    )
+    assert response == 2048 + (4096 if critical else 1024)
+    threshold = int(.8 * (16384 - response - llm.TEMPLATE_MARGIN))
+
+    def check(measured):
+        client.input_count.return_value = measured
+        turns._make_room(client, model, "Next instruction", response, reviewing=reviewing)
+
+    # The unfiltered transcript estimate is deliberately much larger.
+    check(threshold - 1)
+    client.chat_for_compaction.assert_not_called()
+    agent.runbook.workflow_memory_snapshot.assert_not_called()
+    check(threshold)
+    client.chat_for_compaction.assert_called_once()
+    receipts = [
+        json.loads(turn.partition("\n")[2])
+        for line in conversation.full_path.read_text().splitlines()
+        if (turn := json.loads(line)["content"]).startswith(COMPACTION_AUDIT_RECEIPT_MARKER)
+    ]
+    receipt, = receipts
+    assert receipt["input_threshold"] == receipt["input_tokens_before"] == threshold
+    assert receipt["response_tokens_reserved"] == response + llm.TEMPLATE_MARGIN
+    assert not receipt["context_pressure"]
+    assert config.project_design.prompt in conversation.path.read_text()
+    conversation.append("user", "Small follow-up.")
+    check(1200)
+    client.chat_for_compaction.assert_called_once()
+
+
+def test_pinned_prompt_alone_is_not_resummarized_even_under_pressure(tmp_path):
+    config = configuration(tmp_path)
+    history = Conversation(tmp_path / "active")
+    history.append("system", "HARNESS_SHARED_CONTEXT: shared rules")
+    history.append("user", "PROJECT DESIGN: inspect\n\n" + "long request " * 5000)
+    client = Mock()
+    client.input_count.return_value = 15500
+    agent = Mock(config=config, conversation=history)
+    turns = ModelTurns(agent)
+    for _ in range(2):
+        turns._make_room(client, config.implementation_model, "Check the request", 5000)
+        history.replace_with_memory("Pinned request", keep_recent_turns=0)
+    client.chat_for_compaction.assert_not_called()
+    agent.runbook.workflow_memory_snapshot.assert_not_called()
+
+
+def test_underestimated_recent_turns_cannot_defeat_compaction(tmp_path):
+    config = configuration(tmp_path)
+    history = Conversation(tmp_path / "active", full_path=tmp_path / "audit")
+    history.append("user", "PROJECT DESIGN: dense\n\n" + config.project_design.prompt)
+    for i in range(6):
+        history.append("assistant", f"Evidence {i}: " + "界" * 1500)
+    agent = Mock(config=config, conversation=history)
+    agent.runbook.workflow_memory_snapshot.return_value = "Review pending."
+    client = Mock(cfg=config.implementation_model, last_response_finish_reason="stop")
+    client.input_count.side_effect = lambda messages: sum(len(m["content"]) for m in messages)
+    client.chat_for_compaction.return_value = "The older records need independent verification before sign-off."
+    messages = ModelTurns(agent)._prepare(client, config.implementation_model, "Review.", 8192)
+    rendered = "\n".join(m["content"] for m in messages)
+    assert client.input_count(messages) < .8 * (16384 - 8192 - llm.TEMPLATE_MARGIN)
+    assert rendered.count(config.project_design.prompt) == 1
+    assert "Evidence 5" in rendered
+    client.chat_for_compaction.assert_called_once()
 
 
 def test_smaller_inherited_limits_and_explicit_rejection(tmp_path):

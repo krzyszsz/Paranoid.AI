@@ -18,7 +18,9 @@ from .catalog import (
     HEAD_OWNERS,
     cache_type,
     drafts,
+    effort_args,
     generation_limit,
+    thinking_level,
     min_p,
     preset_for,
     Catalog,
@@ -130,6 +132,7 @@ def retry_limit(data, key, minimum=1):
 TUNING_FIELDS = frozenset(
     {
         "context",
+        "thinking",
         "temperature",
         "budget",
         "critical",
@@ -188,6 +191,8 @@ def model_settings(data):
         raise ValueError("This preset does not support native MTP.")
     if type(settings.get("lazy", False)) is not bool:
         raise ValueError("Expected a boolean for on-demand loading")
+    if thinking_level(settings) is not None:
+        settings.setdefault("thinking", "high")
     integer(settings, "batch", 32, 2048)
     integer(settings, "cache", 0, 8192)
     integer({"layers": 999, **settings}, "layers", 0, 999)
@@ -243,6 +248,9 @@ def configure(data, endpoint):
         raise ValueError(
             "Set normal thinking tokens above zero before setting a critical budget"
         )
+    if not data.get("external") and thinking_level(data) == "off":
+        budget = critical = 0
+        maximum = limit
     if data["pushbacks"] == data["compromises"] == 0:
         raise ValueError("Keep at least one step review")
     prompt = data["prompt"]
@@ -500,15 +508,11 @@ class Llama:
                 return
             args += ["--mmproj", "/models/" + adapter]
         args += placement_args(data, device)
-        if data["budget"]:
-            args += [
-                "--reasoning",
-                "on",
-                "--reasoning-format",
-                "deepseek",
-                "--reasoning-effort",
-                "high",
-            ]
+        level = thinking_level(data)
+        if level == "off":
+            args += ["--reasoning", "off"]
+        elif level or data["budget"]:
+            args += ["--reasoning", "on", "--reasoning-format", "deepseek", *effort_args(level)]
         if data["mtp"] or data.get("dflash"):
             if data.get("dflash"):
                 args += [

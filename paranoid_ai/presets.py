@@ -18,9 +18,13 @@ HYBRID_TIERS = {
     16: dict(cache_mib=8704, cpu_moe=20, drafts=2),
 }
 
+# Keys are portable settings. Values are the exact levels understood by
+# the GGUF chat template; "on" and "off" use llama.cpp's boolean switch.
+QWEN4_LEVELS = {"off": "off", "low": "low", "high": "high", "xhigh": "xhigh"}
 PRESETS = {
     "48": dict(
         label="Swift 35B",
+        thinking_levels=QWEN4_LEVELS,
         file=SWIFT,
         description="Swift Q4 for coding and review, with native token drafting.",
         projector="mmproj-Swift-Qwen4-35B-A3B-Q8_0.gguf",
@@ -36,6 +40,7 @@ PRESETS = {
     ),
     "Original": dict(
         label="Original 35B",
+        thinking_levels=QWEN4_LEVELS,
         file=ORIGINAL,
         description="Original Qwen4 for general work and coding.",
         image_context=196608,
@@ -64,6 +69,7 @@ PRESETS.update(
         ),
         "Gemma": dict(
             label="Gemma 4 31B QAT",
+            thinking_levels={"off": "off", "high": "on"},
             memory=40,
             file=GEMMA,
             description="Google’s Gemma for writing, analysis and coding.",
@@ -92,6 +98,7 @@ PRESETS.update(
         ),
         "Glimmer": dict(
             label="Muse Glimmer 1.5 30B",
+            thinking_levels={"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh"},
             memory=40,
             file=GLIMMER,
             description="Meta’s 4-bit Glimmer for coding and reasoning, with a DFlash2 drafter.",
@@ -111,6 +118,7 @@ PRESETS.update(
         ),
         "Qwen38": dict(
             label="Qwen3.8 27B",
+            thinking_levels={"off": "off", "low": "low", "medium": "medium", "high": "xhigh"},
             memory=40,
             file=QWEN38,
             description="Dense Qwen3.8 with a larger thinking budget for complex tasks.",
@@ -125,6 +133,7 @@ PRESETS.update(
         ),
         "Nano": dict(
             label="Mistral 5 Nano Preview 95B Q2",
+            thinking_levels={"low": "low", "high": "high", "max": "max"},
             memory=48,
             file=NANO,
             description="Mistral 5 Nano Preview. A 2-bit model for 48 GiB systems, with a quality trade-off.",
