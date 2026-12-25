@@ -84,8 +84,11 @@ docker compose exec -T app python -m paranoid_ai --settings /data/daily.json "Ch
 
 ## Reality check
 
-Paranoid.AI doesn't connect to MCP servers or run custom hooks. Its
-[skills toolbox](docs/skills.md) offers optional advice, not installable
+Paranoid.AI doesn't connect to MCP servers or run custom hooks. You can
+still [call the CLI](#run-without-a-browser) from a script when a build
+fails or from cron to run checks overnight.
+
+The [skills toolbox](docs/skills.md) offers optional advice, not installable
 skill packages. Harness also trades speed for checks: planning, review
 and repairs take extra model calls.
 
