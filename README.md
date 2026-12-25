@@ -84,9 +84,9 @@ docker compose exec -T app python -m paranoid_ai --settings /data/daily.json "Ch
 
 ## Reality check
 
-Paranoid.AI doesn't connect to MCP servers or run custom hooks. You can
-still [call the CLI](#run-without-a-browser) from a script when a build
-fails or from cron to run checks overnight.
+Paranoid.AI doesn't connect to MCP servers or run custom hooks.
+Calling harness via [CLI](#run-without-a-browser) can somewhat emulate
+hooks, for example via cron calls.
 
 The [skills toolbox](docs/skills.md) offers optional advice, not installable
 skill packages. Harness also trades speed for checks: planning, review
