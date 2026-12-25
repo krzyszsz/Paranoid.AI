@@ -98,8 +98,7 @@ installable skill packages. Harness also trades speed for extra checks:
 planning, reviewing evidence and making repairs all take additional model calls.
 
 Paranoid.AI prioritizes ready-to-use presets for popular local models and
-Docker isolation by default. Even inside Docker, the worker can edit your
-selected project and use the Internet unless you turn those permissions off.
+Docker isolation by default.
 
 ## Go further
 
