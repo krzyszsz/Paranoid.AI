@@ -719,7 +719,7 @@ class API(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         params = parse_qs(url.query)
         if self.command == "GET" and url.path == "/sync":
-            return app.workspace.serve(self, app.key)
+            return app.workspace.serve(self, app.key, app.catalog)
         if self.command == "GET" and url.path.startswith("/watch/"):
             return self.player(url.path[7:] or "index.html")
         assets = {

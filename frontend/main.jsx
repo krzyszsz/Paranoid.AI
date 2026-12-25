@@ -1,4 +1,5 @@
 import { render, Component } from "preact";
+import { flushSync } from "preact/compat";
 import {
   ScanEye,
   TriangleAlert,
@@ -63,7 +64,13 @@ class Workspace extends Component {
     window.removeEventListener("pagehide", this.disconnect);
     window.removeEventListener("pageshow", this.resume);
   }
-  disconnect = () => this.link?.close();
+  disconnect = () => {
+    // Closing a tab does not reliably blur the focused settings field.
+    // Flush its regular validation and commit before closing the socket.
+    const field = document.activeElement;
+    if (field?.matches("aside input")) flushSync(() => field.blur());
+    this.link?.close();
+  };
   escape = (e) => {
     if (
       e.key === "Escape" &&
@@ -102,7 +109,6 @@ class Workspace extends Component {
       this.notify(
         "Settings changed in another tab. Your earlier edit was not applied.",
       );
-    if (this.state.prompt.length > 262144) delete patch.prompt;
     if (history !== undefined && history !== this.state.session.id)
       patch.session = new Session(history);
     this.setState(patch, patch.session ? this.poll : undefined);
@@ -433,6 +439,8 @@ class Workspace extends Component {
     this.link?.send(
       Object.fromEntries(keys.map((key) => [key, this.state[key]])),
     );
+  writeDraft = (edit) =>
+    this.setState(edit, () => this.link?.writeDraft(this.state));
   set = (key) => (value) =>
     this.setState(
       (s) => ({
@@ -543,10 +551,10 @@ class Workspace extends Component {
               {...props}
               toggleMarkdown={this.toggleMarkdown}
               open={this.open}
-              write={this.set("prompt")}
+              writeDraft={this.writeDraft}
+              resolveDraft={this.link?.resolveDraft}
               setMode={this.set("mode")}
               setParent={this.set("parent")}
-              setAttachments={this.set("attachments")}
             />
             <Library
               key={state.retry?.id || options.file}

@@ -148,15 +148,15 @@ export function Chat({
   error,
   connection,
   prompt,
-  write,
+  writeDraft,
+  otherDraft,
+  resolveDraft,
   manage,
   retryDownload,
   mode,
   setMode,
   parent,
   setParent,
-  attachments,
-  setAttachments,
 }) {
   const [uploading, setUploading] = useState(false);
   const text = session.text;
@@ -167,7 +167,7 @@ export function Chat({
   const stats =
     info.active && info.active === session.id ? info.stats : session.stats;
   const submit = act(async () => {
-    if (blocked || uploading) return;
+    if (blocked || uploading || otherDraft) return;
     if (!prompt.trim()) return document.querySelector("#prompt").focus();
     if (prompt.length > 262144) return;
     if (task.error) return;
@@ -183,10 +183,11 @@ export function Chat({
       prompt,
       parent,
     });
-    setAttachments((current) =>
-      current.filter((name) => !attachments.includes(name)),
+    writeDraft((current) =>
+      current.prompt === prompt && !current.otherDraft
+        ? { prompt: "", attachments: [] }
+        : null,
     );
-    write((p) => (p === prompt ? "" : p));
   });
   const attach = act(async (e) => {
     const files =
@@ -207,8 +208,10 @@ export function Chat({
     try {
       for (const file of files) {
         const name = await api.upload(file, project);
-        setAttachments((old) => [...old, name]);
-        write((p) => p + " /project/" + name + " ");
+        writeDraft(({ prompt, attachments }) => ({
+          prompt: prompt + " /project/" + name + " ",
+          attachments: [...attachments, name],
+        }));
       }
     } finally {
       setUploading(false);
@@ -253,10 +256,10 @@ export function Chat({
         <button
           id="new"
           title="New task"
+          disabled={!!otherDraft}
           onClick={() => {
             open("");
-            write("");
-            setAttachments([]);
+            writeDraft({ prompt: "", attachments: [] });
             document.querySelector("#prompt").focus();
           }}
         >
@@ -394,6 +397,19 @@ export function Chat({
               info.error || info.warning
             ))}
         </div>
+        {otherDraft && (
+          <div id="draftConflict">
+            <span role="alert">
+              <TriangleAlert /> Another tab edited this draft.
+            </span>
+            <button onClick={() => resolveDraft(true)}>Keep mine</button>
+            <button onClick={() => resolveDraft(false)}>Use shared</button>
+            <div class="sharedDraft" tabindex="0" aria-label="Shared draft">
+              <strong>Shared draft: </strong>
+              {otherDraft.prompt || <em>Empty</em>}
+            </div>
+          </div>
+        )}
         <div class="composer">
           <textarea
             id="prompt"
@@ -405,7 +421,7 @@ export function Chat({
             }
             rows="4"
             value={prompt}
-            onInput={(e) => write(e.target.value)}
+            onInput={(e) => writeDraft({ prompt: e.target.value })}
             onDragOver={(e) => e.preventDefault()}
             onDrop={attach}
             onPaste={attach}
@@ -482,7 +498,11 @@ export function Chat({
                 id="send"
                 title={needsInstall ? "Install model first" : "Run task"}
                 disabled={
-                  uploading || blocked || !!task.error || prompt.length > 262144
+                  uploading ||
+                  blocked ||
+                  !!otherDraft ||
+                  !!task.error ||
+                  prompt.length > 262144
                 }
                 onClick={submit}
               >

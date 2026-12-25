@@ -979,6 +979,42 @@ aside input[aria-invalid="true"] {
   max-height: 16dvh;
   overflow: auto;
 }
+#draftConflict {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 13px;
+  margin-bottom: 10px;
+}
+#draftConflict span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 650;
+  color: var(--accent);
+  margin-right: auto;
+}
+#draftConflict button {
+  border: 1px solid var(--line);
+}
+.sharedDraft {
+  width: 100%;
+  max-height: 12dvh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 6px 10px;
+  border-left: 2px solid var(--accent);
+  background: var(--side);
+}
+section:has(#draftConflict) #empty {
+  display: none;
+}
+section:has(#draftConflict) footer {
+  min-height: 0;
+  overflow-y: auto;
+}
 aside {
   overscroll-behavior: contain;
   scrollbar-width: thin;

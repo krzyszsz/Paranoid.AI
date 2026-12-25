@@ -13,7 +13,7 @@ from wsproto.utilities import ProtocolError
 
 from feedback_agent.skills import skill_allowlist
 
-from .catalog import PRESETS, name
+from .catalog import PRESETS, name, preset_for
 from .runtime import MODEL_FIELDS, MODES, model_settings
 
 
@@ -24,8 +24,9 @@ class Workspace:
         self.clients = 0
         self.running = {}
         self.revision = 0
+        self.draft_id = ""
 
-    def update(self, patch, *, running=None, base=None):
+    def update(self, patch, *, running=None, base=None, draft_base=None, draft_id=None):
         # Never copy HF credentials, host grants or modal state between tabs.
         with self.lock:
             # A second tab can switch presets while an edit is in flight.
@@ -38,13 +39,19 @@ class Workspace:
             if stale:
                 for field in selection:
                     patch.pop(field, None)
+            # Prompt and uploaded image references are one edit. IDs are
+            # chained by the writer, so it can type ahead of the socket ACK.
+            conflict = draft_id is not None and draft_base != self.draft_id
+            if conflict:
+                patch.pop("prompt")
+                patch.pop("attachments")
+            elif draft_id is not None:
+                self.draft_id = draft_id
             self.state.update(patch)
             if running is not None:
                 self.running = running
-                if not running and not self.clients:
-                    self.state.clear()
             self.revision += 1
-            return stale and bool(base)
+            return stale and bool(base), conflict
 
     def publish(self, message):
         data = json.loads(message)
@@ -53,6 +60,18 @@ class Workspace:
         base = data.pop("base", None)
         if base is not None and (not isinstance(base, dict) or "options" not in data):
             raise ValueError
+        if {"prompt", "attachments", "draftBase", "draftId"}.intersection(data):
+            if (
+                "prompt" not in data or "attachments" not in data
+                or not isinstance(data.get("draftBase"), str)
+                or not isinstance(data.get("draftId"), str)
+                or len(data["draftBase"]) > 80
+                or not 0 < len(data["draftId"]) <= 80
+                or data["draftId"] == data["draftBase"]
+            ):
+                raise ValueError("Send a complete, versioned draft")
+        draft_base = data.pop("draftBase", None)
+        draft_id = data.pop("draftId", None)
         for field, value in data.items():
             if field in ("project", "prompt", "preset", "history", "mode", "parent"):
                 if not isinstance(value, str):
@@ -96,9 +115,19 @@ class Workspace:
         preset = PRESETS.get(data.get("preset"))
         if preset and any(preset.get(k) != data["options"].get(k) for k in ("file", "vram")):
             raise ValueError("Preset and model do not match")
-        return self.update(data, base=base)
+        return self.update(data, base=base, draft_base=draft_base, draft_id=draft_id)
 
-    def serve(self, api, key):
+    def reopen(self, catalog):
+        if self.running:
+            self.state = {**self.running, **self.state}
+        elif self.state.get("preset") == "":
+            # An uploaded model with no preset cannot be reinstalled on send.
+            # Let the browser seed its default if the file has been removed.
+            file = self.state["options"]["file"]
+            if not preset_for(file) and file not in catalog.installed():
+                del self.state["preset"], self.state["options"]
+
+    def serve(self, api, key, catalog):
         headers = api.headers
         protocols = [
             s.strip() for s in headers.get("Sec-WebSocket-Protocol", "").split(",")
@@ -123,35 +152,44 @@ class Workspace:
                 return
             sock.sendall(ws.send(AcceptConnection(subprotocol="paranoid")))
             with self.lock:
+                if not self.clients:
+                    self.reopen(catalog)
                 self.clients += 1
-                if self.clients == 1 and self.running:
-                    self.state = {**self.running, **self.state}
             try:
                 self.listen(ws, sock)
             finally:
                 with self.lock:
                     self.clients -= 1
                     if not self.clients:
-                        # A reload mid-task must not pair the active model's
-                        # options with the next model's preset. Never retain
-                        # the draft, attachments or external credentials.
-                        keep = ("preset", "options", "mode", "project") if self.running else ()
-                        self.state = {k: self.state[k] for k in keep if k in self.state}
+                        # The workspace belongs to this controller, not to a
+                        # socket. Never carry external or isolated-model grants
+                        # into a new browser session.
+                        permissions = self.state.get("permissions")
+                        if permissions:
+                            permissions["external"] = False
+                            file = self.state.get("options", {}).get("file")
+                            if preset_for(file).get("isolated"):
+                                permissions.update(access=False, internet=False)
         except (OSError, ProtocolError, ValueError, StopIteration):
             return
 
     def listen(self, ws, sock):
         sent, last_seen, ping = -1, time.monotonic(), time.monotonic()
         message, ack = "", 0
-        conflict = False
+        conflict = draft_conflict = False
         while True:
             with self.lock:
                 revision = self.revision
-                patch = {**self.running, **self.state} if revision != sent else None
-            if patch is not None:
-                frame = dict(state=patch, ack=ack, conflict=conflict)
+                frame = None
+                if revision != sent:
+                    frame = dict(
+                        state={"prompt": "", "attachments": [], **self.running, **self.state},
+                        ack=ack, conflict=conflict,
+                        draftId=self.draft_id, draftConflict=draft_conflict,
+                    )
+            if frame is not None:
                 sock.sendall(ws.send(TextMessage(data=json.dumps(frame))))
-                conflict = False
+                conflict = draft_conflict = False
                 sent = revision
             now = time.monotonic()
             if now - last_seen > 35:
@@ -177,6 +215,8 @@ class Workspace:
                         sock.sendall(ws.send(CloseConnection(code=1009)))
                         return
                     if event.message_finished:
-                        conflict = self.publish(message) or conflict
+                        stale, rejected = self.publish(message)
+                        conflict |= stale
+                        draft_conflict |= rejected
                         ack += 1
                         message = ""

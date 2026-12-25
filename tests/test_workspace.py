@@ -412,7 +412,12 @@ def test_sync_rejects_missing_key_and_wrong_origin(service):
 @pytest.mark.parametrize(
     "payload",
     [
-        {"prompt": "x" * 262145},
+        {"prompt": "x" * 262145, "attachments": [], "draftBase": "", "draftId": "a"},
+        {"prompt": "unversioned"},
+        {"attachments": ["photo.png"]},
+        {"prompt": "x", "draftBase": "", "draftId": "a"},
+        {"prompt": "x", "attachments": [], "draftBase": "a", "draftId": "a"},
+        {"prompt": "x", "attachments": [], "draftBase": None, "draftId": "a"},
         {"permissions": {"external": True}},
         {"options": {"file": "ok.gguf", "token": "hf_key"}},
         {"options": {"file": "ok.gguf", "arbitrary": "unexpected"}},
@@ -460,16 +465,49 @@ def test_delayed_edit_cannot_mix_tiers_or_reopen_permissions(service):
                     permissions=dict(external=False, internet=False, access=False))
     workspace.publish(json.dumps(selected))
     revision = workspace.revision
-    workspace.publish(json.dumps(dict(
+    draft = dict(prompt="keep me", attachments=[])
+    assert workspace.publish(json.dumps(dict(
         preset="12", base=dict(preset="12", options=first), options=dict(first, retries=50),
-        permissions=dict(external=False, internet=True, access=True), prompt="keep me",
-    )))
+        permissions=dict(external=False, internet=True, access=True),
+        draftBase="", draftId="a", **draft,
+    ))) == (True, False)
     assert workspace.revision > revision
-    assert workspace.state == dict(selected, prompt="keep me")
+    assert workspace.state == dict(selected, **draft)
     for patch in (dict(preset="12"), dict(options=first), dict(preset="16", options=first)):
         with pytest.raises(ValueError):
             workspace.publish(json.dumps(patch))
-    assert workspace.state == dict(selected, prompt="keep me")
+    assert workspace.state == dict(selected, **draft)
+
+
+def test_concurrent_drafts_cannot_mix_text_and_attachments_or_clear_a_newer_edit(service):
+    workspace = service[0].workspace
+    drafts = [
+        dict(prompt="See /project/a.gif", attachments=["a.gif"]),
+        dict(prompt="See /project/b.png", attachments=["b.png"]),
+    ]
+    barrier = threading.Barrier(2, timeout=5)
+
+    def edit(index):
+        barrier.wait()
+        return workspace.publish(json.dumps(dict(
+            draftBase="", draftId=str(index), **drafts[index],
+        )))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(edit, range(2)))
+    winner = results.index((False, False))
+    assert results[1 - winner] == (False, True)
+    assert workspace.state == drafts[winner]
+    assert workspace.draft_id == str(winner)
+    assert workspace.publish(json.dumps(dict(
+        prompt="", attachments=[], draftBase=str(1 - winner), draftId="clear",
+    ))) == (False, True)
+    workspace.update({}, running={})
+    assert workspace.state == drafts[winner]
+    assert workspace.publish(json.dumps(dict(
+        prompt="", attachments=[], draftBase=str(winner), draftId="clear",
+    ))) == (False, False)
+    assert workspace.state == dict(prompt="", attachments=[])
 
 
 def test_concurrent_runs_from_different_presets_share_one_task_slot(service):

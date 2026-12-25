@@ -4,6 +4,7 @@ import json
 import random
 import re
 import threading
+import time
 from hashlib import sha256
 from unittest.mock import MagicMock, Mock
 
@@ -205,6 +206,7 @@ def test_preset_project_and_tab_have_distinct_lifetimes(service, page):
         dict(name="test.gif", mimeType="image/gif", buffer=b"GIF89a...")
     )
     expect(page.locator("#prompt")).to_have_value(re.compile("/project/attachment-"))
+    unsent = page.input_value("#prompt")
     page.uncheck("#access")
     page.uncheck("#internet")
     page.select_option("#preset", "12")
@@ -238,14 +240,15 @@ def test_preset_project_and_tab_have_distinct_lifetimes(service, page):
     page.reload()
     expect(page.locator("#project")).to_have_value("case-42")
     expect(page.locator("#preset")).to_have_value("my-settings")
-    expect(page.locator("#prompt")).to_have_value("")
+    expect(page.locator("#prompt")).to_have_value(unsent)
     expect(page.locator("html")).not_to_have_class("dark")
     expect(page.locator("#engine")).to_have_value("local")
     for field in ("access", "internet"):
         expect(page.locator("#" + field)).not_to_be_checked()
-    for field, value in values.items():
+    for field, value in {**values, "temperature": "1.6"}.items():
         expect(page.locator("#" + field)).to_have_value(value)
     restarted = Controller(app.root, Fake())
+    assert not restarted.workspace.state
     assert restarted.info()["projects"] == ["case-42"]
     assert (
         next((restarted.projects / "case-42").glob("*.gif")).read_bytes()
@@ -261,6 +264,7 @@ def test_preset_project_and_tab_have_distinct_lifetimes(service, page):
     expect(fresh.locator("#project")).to_have_value("case-42")
     expect(fresh.locator("#preset")).to_have_value("my-settings")
     expect(fresh.locator("#access")).not_to_be_checked()
+    expect(fresh.locator("#temperature")).to_have_value("1.6")
     expect(fresh.locator("html")).not_to_have_class("dark")
     fresh.select_option("#preset", "my-settings")
     expect(fresh.locator("#temperature")).to_have_value("0.45")
@@ -271,9 +275,13 @@ def test_preset_project_and_tab_have_distinct_lifetimes(service, page):
     fresh.close()
     app.presets.write_text("{")
     page.reload()
-    expect(page.locator("#preset")).to_have_value("48")
-    expect(page.locator("#error")).to_contain_text("presets.json")
+    expect(page.locator("#prompt")).to_have_value(unsent)
+    expect(page.locator("#preset")).to_have_value("")
+    expect(page.locator("#temperature")).to_have_value("0.45")
     expect(page.locator("#access")).not_to_be_checked()
+    expect(page.locator("#error")).to_contain_text("Enable project access")
+    page.fill("#prompt", "Without the attachment")
+    expect(page.locator("#error")).to_contain_text("presets.json")
 
 
 def test_all_model_controls_have_accessible_help(service, page, monkeypatch):
@@ -970,12 +978,14 @@ def test_bad_upload_can_be_corrected_and_split_model_completed(service, page):
     expect(page.locator("#preset")).to_have_value("")
     expect(page.locator("#mtp")).not_to_be_checked()
     assert not app.info()["token_present"]
+    page.fill("#prompt", "Keep the request even if the uploaded model is removed")
     page.click("#manage")
     page.once("dialog", lambda d: d.accept())
     page.click("#remove")
     expect(page.locator("#notice")).to_have_text("Removed")
     assert not list(app.catalog.models.glob("local-*"))
     page.reload()
+    expect(page.locator("#prompt")).to_have_value("Keep the request even if the uploaded model is removed")
     expect(page.locator("#preset")).to_have_value("48")
 
 
@@ -1846,6 +1856,190 @@ def test_direct_tools_mode_settings_and_layout(page, service):
     assert app.runtime.data["mode"] == "direct-tools" and app.runtime.data["tool_limit"] == 4
     page.click("#stats")
     expect(page.locator("#runDetails")).to_contain_text("Direct + tools")
+
+
+def close_last_tab(tab, app):
+    tab.close()
+    deadline = time.monotonic() + 3
+    while app.workspace.clients and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert app.workspace.clients == 0
+
+
+def test_last_tab_keeps_unsent_text_images_and_valid_settings_without_replay(service, page):
+    from paranoid_ai.catalog import projector
+
+    app, url = service
+    (app.catalog.models / projector(PRESETS["48"]["file"])[2]).touch()
+    browser = page.context.browser
+    page.fill("#project", "restore-me")
+    page.press("#project", "Enter")
+    page.click("label:has([value=direct])")
+    page.fill("#prompt", "unsent " + "long text " * 2000)
+    page.locator("#image").set_input_files(
+        dict(name="test.gif", mimeType="image/gif", buffer=b"GIF89a...")
+    )
+    expect(page.locator("#prompt")).to_have_value(re.compile("/project/attachment-"))
+    draft = page.input_value("#prompt")
+    page.click("aside > details > summary")
+    page.fill("#top_k", "42")
+    page.fill("#temperature", "0.34")
+    # Closing a focused field need not fire a native blur.
+    close_last_tab(page, app)
+    assert not app.saved() and not app.info()["history"]
+    for bad_edit in [True, False]:
+        fresh = browser.new_page()  # no storage, opener or shared browsing context
+        fresh.goto(url + "/#" + app.key)
+        expect(fresh.locator("#prompt")).to_have_value(draft)
+        expect(fresh.locator("#project")).to_have_value("restore-me")
+        expect(fresh.locator("[value=direct]")).to_be_checked()
+        expect(fresh.locator("#temperature")).to_have_value("0.34")
+        expect(fresh.locator("#top_k")).to_have_value("42")
+        assert "unsent" not in fresh.evaluate("JSON.stringify([localStorage,sessionStorage])")
+        assert not app.info()["history"]
+        if bad_edit:
+            fresh.click("aside > details > summary")
+            fresh.fill("#temperature", "-1")
+            close_last_tab(fresh, app)
+    fresh.click("#send")
+    expect(fresh.locator("#status")).to_have_text("Finished")
+    assert app.runtime.data["attachments"] == [draft.strip().split("/project/")[-1]]
+    assert len(app.runtime.data["images"]) == 1
+    assert app.runtime.data["prompt"] == draft
+    expect(fresh.locator("#prompt")).to_have_value("")
+    close_last_tab(fresh, app)
+    assert app.workspace.state["prompt"] == "" and app.workspace.state["attachments"] == []
+    assert len(app.info()["history"]) == 1
+
+
+def test_rapid_edits_are_visible_without_any_websocket_acknowledgements(service, page):
+    app, url = service
+    page.fill("#prompt", "Ready")
+    other = page.context.new_page()
+    other.add_init_script("""window.WebSocket = class extends WebSocket {
+      constructor(...args) {
+        super(...args);
+        const messages = [];
+        const hold = event => {
+          event.stopImmediatePropagation();
+          messages.push(event.data);
+        };
+        window.delayReplies = () => this.addEventListener("message", hold, true);
+        window.resumeReplies = () => {
+          this.removeEventListener("message", hold, true);
+          messages.forEach(data => this.dispatchEvent(new MessageEvent("message", {data})));
+          return messages.length;
+        };
+      }
+    }""")
+    other.goto(url + "/#" + app.key)
+    expect(other.locator("#prompt")).to_have_value("Ready")
+    other.evaluate("delayReplies()")
+    text = "Typing a complete sentence without a single server reply."
+    other.fill("#prompt", "")
+    other.locator("#prompt").press_sequentially(text)
+    expect(other.locator("#prompt")).to_have_value(text)
+    expect(page.locator("#prompt")).to_have_value(text)
+    assert other.evaluate("resumeReplies()") > 0
+    expect(other.locator("#prompt")).to_have_value(text)
+    expect(other.locator("#draftConflict")).to_have_count(0)
+    page.fill("#prompt", "Editing in the other tab now")
+    expect(other.locator("#prompt")).to_have_value("Editing in the other tab now")
+
+
+@pytest.mark.parametrize("competing", [False, True])
+def test_interrupted_draft_reconnects_without_replaying_over_another_tab(service, page, competing):
+    app, url = service
+    page.fill("#prompt", "Start here")
+    other = page.context.new_page()
+    other.goto(url + "/#" + app.key)
+    expect(other.locator("#prompt")).to_have_value("Start here")
+    other.evaluate("""() => {
+      const send = WebSocket.prototype.send;
+      WebSocket.prototype.send = function(message) {
+        if (!("draftId" in JSON.parse(message))) return send.call(this, message);
+        window.breakLink = () => {
+          WebSocket.prototype.send = send;
+          this.close();
+        };
+      };
+    }""")
+    other.fill("#prompt", "Lost in flight")
+    if competing:
+        page.fill("#prompt", "Another writer")
+        page.click("label:has([value=direct])")
+        expect(other.locator("[value=direct]")).to_be_checked()
+    with other.expect_websocket():
+        other.evaluate("breakLink()")
+    if competing:
+        expect(other.locator("#draftConflict")).to_contain_text("Another writer")
+        expect(page.locator("#prompt")).to_have_value("Another writer")
+    else:
+        expect(page.locator("#prompt")).to_have_value("Lost in flight")
+        expect(other.locator("#draftConflict")).to_have_count(0)
+    expect(other.locator("#prompt")).to_have_value("Lost in flight")
+    assert not app.info()["history"]
+
+
+@pytest.mark.parametrize("keep_mine", [False, True])
+def test_simultaneous_edits_require_a_choice_and_never_silently_overwrite(service, page, keep_mine):
+    app, url = service
+    page.fill("#prompt", "Same starting point")
+    other = page.context.new_page()
+    other.goto(url + "/#" + app.key)
+    expect(other.locator("#prompt")).to_have_value("Same starting point")
+    other.evaluate("""() => {
+      const send = WebSocket.prototype.send, held = [];
+      WebSocket.prototype.send = function(message) {
+        if ("prompt" in JSON.parse(message)) held.push([this,message]);
+        else send.call(this,message);
+      };
+      window.releaseFirst = () => {
+        const [socket, message] = held.shift();
+        socket.addEventListener("message", event => {
+          if (JSON.parse(event.data).draftConflict) document.body.dataset.rejected = "yes";
+        });
+        send.call(socket, message);
+      };
+      window.releaseDraft = () => {
+        WebSocket.prototype.send = send;
+        held.forEach(([s,msg]) => send.call(s,msg));
+      };
+    }""")
+    other.fill("#prompt", "My draft")
+    other.locator("#prompt").press_sequentially(" in progress")
+    page.fill("#prompt", "The shared draft")
+    page.click("label:has([value=direct])")
+    expect(other.locator("[value=direct]")).to_be_checked()
+    expect(other.locator("#prompt")).to_have_value("My draft in progress")
+    other.evaluate("releaseFirst()")
+    expect(other.locator("body")).to_have_attribute("data-rejected", "yes")
+    expect(other.locator("#draftConflict")).to_have_count(0)
+    expect(other.locator("#prompt")).to_have_value("My draft in progress")
+    other.evaluate("releaseDraft()")
+    warning = other.locator("#draftConflict")
+    expect(warning).to_contain_text("The shared draft")
+    expect(other.locator("#prompt")).to_have_value("My draft in progress")
+    expect(page.locator("#prompt")).to_have_value("The shared draft")
+    expect(page.locator("#draftConflict")).to_have_count(0)
+    expect(other.locator("#send")).to_be_disabled()
+    other.press("#prompt", "Control+Enter")
+    other.fill("#prompt", "Revised mine")
+    page.fill("#prompt", "Shared " + "z" * 1000)
+    expect(warning).to_contain_text("Shared " + "z" * 1000)
+    expect(other.locator("#prompt")).to_have_value("Revised mine")
+    for width, height in [(320, 568), (844, 390), (1250, 820)]:
+        other.set_viewport_size(dict(width=width, height=height))
+        assert other.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        for action in ("Keep mine", "Use shared"):
+            expect(warning.get_by_role("button", name=action)).to_be_in_viewport(ratio=1)
+    warning.get_by_role("button", name="Keep mine" if keep_mine else "Use shared").click()
+    for tab in page, other:
+        expect(tab.locator("#draftConflict")).to_have_count(0)
+        expect(tab.locator("#prompt")).to_have_value("Revised mine" if keep_mine else "Shared " + "z" * 1000)
+    other.fill("#prompt", "Editing normally again")
+    expect(page.locator("#prompt")).to_have_value("Editing normally again")
+    assert not app.info()["history"]
 
 
 @pytest.mark.parametrize("mode", ["direct", "direct-tools"])

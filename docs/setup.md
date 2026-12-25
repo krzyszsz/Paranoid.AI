@@ -238,8 +238,11 @@ settings under `data/`. Set `PARANOID_DATA` to change that location.
 
 The controller has [Docker administration access](https://docs.docker.com/engine/security/);
 the model and task worker do not. Only install trusted code on a machine
-you control. Tabs using the private link share a workspace. The controller
-accepts one task at a time, including CLI jobs.
+you control. Tabs using the private link share one workspace. Closing all
+tabs keeps the synced draft and unsaved local model settings in memory until
+the controller restarts. If two drafts conflict, compare them and choose
+**Keep mine** or **Use shared** before sending. The controller accepts one
+task at a time, including CLI jobs.
 
 - **Direct** makes one model call without mounting the project. The worker
   only needs network access for external inference. Attached images are
@@ -251,7 +254,7 @@ accepts one task at a time, including CLI jobs.
   and Internet access independently. Uploads are saved before execution,
   even if you later switch off file access.
 - **Heretic v3** starts in disposable storage without Internet. Selecting it
-  or reloading the page resets both permissions to off. The CLI keeps it
+  or closing the last tab resets both permissions to off. The CLI keeps it
   offline and uses scratch storage unless you explicitly pass `--project`.
   Isolation limits access; it cannot guarantee a model is harmless.
 

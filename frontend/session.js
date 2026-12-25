@@ -54,6 +54,66 @@ export class WorkspaceLink {
     this.receive = receive;
     this.pending = {};
     this.delay = 300;
+    this.writer = crypto.getRandomValues(new Uint32Array(4)).join("-") + ":";
+    this.sequence = 0;
+    this.draftId = "";
+  }
+  // Chain edits locally, without waiting for a round trip per keystroke.
+  // Only the latest snapshot needs to survive a broken connection.
+  writeDraft({ prompt, attachments }) {
+    if (this.otherDraft) return;
+    const draftBase = this.unsynced?.draftId ?? this.draftId;
+    if (prompt.length > 262144) {
+      this.unsynced = { prompt, attachments, draftId: draftBase };
+      return;
+    }
+    const draftId = this.writer + ++this.sequence;
+    this.unsynced = { prompt, attachments, draftId };
+    if (this.connected && this.socket.readyState === WebSocket.OPEN)
+      this.send({ ...this.unsynced, draftBase });
+  }
+  resolveDraft = (keepMine) => {
+    const other = this.otherDraft;
+    if (!other) return;
+    this.otherDraft = null;
+    this.receive({ ...(keepMine ? {} : other), otherDraft: null });
+    if (keepMine) this.writeDraft(this.snapshot());
+  };
+  syncDraft(state, draftId, rejected, first, waiting) {
+    const local = this.unsynced;
+    // The last edit depends on every preceding one. If a link in the chain
+    // was stale, the last edit will be rejected too. Ignore earlier replies
+    // so one burst cannot reopen a conflict after the user has resolved it.
+    if (waiting.has("prompt")) return;
+    // A disconnect can lose the ACK for any prefix of our own edits. Never
+    // replay them over a draft written by a different tab in the meantime.
+    if (first && local && !this.otherDraft) {
+      if (draftId === local.draftId && local.prompt === state.prompt)
+        this.unsynced = null;
+      else if (draftId === this.draftId || draftId.startsWith(this.writer)) {
+        if (local.prompt.length <= 262144)
+          this.send({ ...local, draftBase: draftId });
+      } else rejected = true;
+    }
+    if (rejected || this.otherDraft) {
+      this.draftId = draftId;
+      this.unsynced = null;
+      state.otherDraft = this.otherDraft = {
+        prompt: state.prompt,
+        attachments: state.attachments,
+      };
+    }
+    if (
+      this.otherDraft ||
+      waiting.has("prompt") ||
+      this.unsynced?.prompt.length > 262144
+    ) {
+      delete state.prompt;
+      delete state.attachments;
+    } else {
+      this.draftId = draftId;
+      this.unsynced = null;
+    }
   }
   connect = () => {
     if (!this.key || !/^[a-zA-Z0-9_-]+$/.test(this.key)) return;
@@ -66,9 +126,6 @@ export class WorkspaceLink {
       first = true;
     const waiting = new Map();
     this.send = (patch) => {
-      // Keep the draft available in the editing tab if it exceeds the sync
-      // budget. Never retry an oversized frame on every reconnect.
-      if (patch.prompt?.length > 262144) patch = { ...patch, prompt: "" };
       if (first || socket.readyState !== WebSocket.OPEN) {
         if (patch.base && "base" in this.pending)
           patch.base = this.pending.base;
@@ -80,10 +137,14 @@ export class WorkspaceLink {
       sent++;
     };
     socket.onmessage = (event) => {
-      if (socket !== this.socket) return;
+      if (socket !== this.socket || socket.readyState !== WebSocket.OPEN)
+        return;
       this.connected = true;
-      const { state, ack, conflict } = JSON.parse(event.data);
+      const { state, ack, conflict, draftId, draftConflict } = JSON.parse(
+        event.data,
+      );
       this.delay = 300;
+      const opening = first;
       if (first) {
         first = false;
         const initial = this.snapshot();
@@ -97,10 +158,9 @@ export class WorkspaceLink {
         this.pending = {};
         if (Object.keys(update).length) this.send(update);
       }
-      for (const [key, n] of waiting) {
-        if (n > ack) delete state[key];
-        else waiting.delete(key);
-      }
+      for (const [key, n] of waiting) if (n <= ack) waiting.delete(key);
+      this.syncDraft(state, draftId, draftConflict, opening, waiting);
+      for (const key of waiting.keys()) delete state[key];
       this.receive(state, conflict);
     };
     socket.onclose = () => {

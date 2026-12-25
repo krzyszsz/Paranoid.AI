@@ -691,6 +691,7 @@ function Settings({
   openHost,
 }) {
   const profiles = { ...info.presets, ...info.custom };
+  const knownPreset = Object.hasOwn(profiles, preset);
   const { card, active, tools, images, network } = task;
   const endpoint = choice.external && !externalApi;
   const set = (name, value, reset) =>
@@ -792,15 +793,12 @@ function Settings({
         <Help text="VRAM means dedicated graphics memory. Hybrid presets also need system RAM and an SSD. RAM presets target shared memory. These are budgets, not hard GPU limits or download sizes. B means billions of model parameters." />
         <select
           id="preset"
-          value={preset}
+          value={knownPreset ? preset : ""}
           onChange={(e) =>
             select(e.target.value, profile(profiles[e.target.value]))
           }
         >
-          {!preset && <option value="">Custom</option>}
-          {preset && !Object.hasOwn(profiles, preset) && (
-            <option value={preset}>{preset}</option>
-          )}
+          {!knownPreset && <option value="">Custom</option>}
           <optgroup label="Dedicated GPU + system RAM">
             {Object.entries(info.presets)
               .filter(([, p]) => p.vram)

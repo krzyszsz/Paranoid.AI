@@ -146,14 +146,16 @@ needed. If there is too little room to answer, the worker reports the limit
 instead of silently shifting away the start. External endpoints use estimates;
 their templates, tokenizers and actual limits may differ.
 
-Open tabs share the in-memory draft, mode, selection, settings and permissions.
-WebSocket acknowledgements protect pending edits from older echoes. The
-controller remains authoritative for accepted runs. Polling retrieves per-ID
-log pages and counters even during reconnection. Reconnecting never resubmits
-commands. Last-tab disconnect clears the shared draft; tab storage retains
-navigation and the session key. During a job the controller also retains the
-next preset and settings together across reconnects. Neither host grants nor
-credentials are synced.
+The controller keeps the shared draft, attachment references, mode, project
+and validated local settings in memory even with no tabs open. Each draft
+edit names its predecessor, so typing never waits for an acknowledgement.
+The controller accepts text and attachment references together only if the
+predecessor is still current. On a conflict, the editing tab keeps its
+version locally and shows the shared draft for comparison. Reconnecting
+never resubmits commands. Polling retrieves per-ID logs and counters even
+during reconnection. Neither host grants nor credentials are synced.
+Closing the last tab resets external inference and isolated-model permissions.
+Restarting the controller clears unsaved changes, not named presets.
 
 The runtime adapter deals with process startup and connectivity; the worker
 speaks an OpenAI-compatible chat protocol. A managed GPU backend can change
