@@ -8,8 +8,9 @@ from urllib.error import HTTPError
 import requests
 
 from . import telemetry
-from .cli import run
+from .cli import create_agent, run
 from .config import config_from_dict
+from .direct_tools import run_direct_tools
 from .llm import fit_request, task_images
 
 
@@ -95,11 +96,12 @@ def execute(job):
         config["implementation_model"]["base_url"] if job.get("watch_slot") else None,
     )
     headers = job.get("api_headers")
+    images = task_images.set(job.get("images", ()))
     try:
         if job["mode"] == "direct":
             return direct(config, job.get("history", []), job.get("images", []), headers)
-        if job.get("images"):
-            task_images.set(job["images"])
+        if job["mode"] not in ("direct-tools", "harness"):
+            raise ValueError("Unknown mode")
         if not job["internet"]:
             config["mcp_tools"] = {"web_scraping": False}
             config["web_research"] = {"enabled": False}
@@ -108,6 +110,11 @@ def execute(job):
         if headers is not None and settings.implementation_model.base_url != config["implementation_model"]["base_url"]:
             telemetry.error("External API URL conflicts with a worker override. Check the worker configuration.")
             return 1
+        if job["mode"] == "direct-tools":
+            return run_direct_tools(
+                create_agent(settings, api_headers=headers),
+                limit=job["tool_limit"], internet=job["internet"], access=job["access"],
+            )
         return run(settings, report_incomplete=True, api_headers=headers)
     except (HTTPError, requests.HTTPError) as exc:
         if headers is None:
@@ -128,6 +135,8 @@ def execute(job):
             telemetry.error(str(exc))
         else:
             telemetry.error("External API task failed. Check the model, network and Chat Completions support.")
+    finally:
+        task_images.reset(images)
     return 1
 
 

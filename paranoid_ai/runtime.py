@@ -32,6 +32,8 @@ from .catalog import (
 MODEL = "paranoid-ai-inference"
 WORKER = "paranoid-ai-task"
 NETWORK = "paranoid-ai-local"
+TOOL_MODES = ("direct-tools", "harness")
+MODES = ("direct", *TOOL_MODES)
 HARDEN = [
     "--cap-drop=ALL",
     "--security-opt=no-new-privileges",
@@ -69,7 +71,7 @@ class CleanupError(RuntimeError):
 
 
 class PartialResult(RuntimeError):
-    """A reviewed but incomplete result, distinct from a worker failure."""
+    """An incomplete result, distinct from a worker failure."""
 
 
 def stop(container, *, graceful=False):
@@ -158,6 +160,7 @@ TUNING_FIELDS = frozenset(
         "pushbacks",
         "compromises",
         "final_reviews",
+        "tool_limit",
         "deadline_minutes",
         "request_minutes",
     }
@@ -227,6 +230,7 @@ def configure(data, endpoint):
         "final_reviews": 1,
         "pushbacks": 3,
         "compromises": 4,
+        "tool_limit": 12,
         **data,
     }
     if "external_api" in data:
@@ -256,8 +260,9 @@ def configure(data, endpoint):
     prompt = data["prompt"]
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("Enter a prompt")
-    if data["mode"] not in ("direct", "harness"):
+    if data["mode"] not in MODES:
         raise ValueError("Unknown mode")
+    tool_limit = retry_limit(data, "tool_limit")
     for key in ("internet", "access", "mtp"):
         if type(data[key]) is not bool:
             raise ValueError(f"Expected boolean {key}")
@@ -270,6 +275,8 @@ def configure(data, endpoint):
     return dict(
         mode=data["mode"],
         internet=data["internet"],
+        tool_limit=tool_limit,
+        access=data["access"],
         config=dict(
             skills=skill_allowlist(data.get("skills")),
             project_design=dict(title=name(data["project"]), prompt=prompt),
@@ -804,9 +811,11 @@ class Runtime:
                         self.interrupt()
                         raise
                 code = process.wait()
-                if code == 3 and job["mode"] == "harness":
+                if code == 3 and job["mode"] in TOOL_MODES:
                     if partial:
                         raise PartialResult(partial)
+                    if job["mode"] == "direct-tools":
+                        raise RuntimeError("No final answer. Review the transcript and any partial changes.")
                     raise RuntimeError(
                         "Harness did not resolve every step. Review the final report and any partial changes."
                     )

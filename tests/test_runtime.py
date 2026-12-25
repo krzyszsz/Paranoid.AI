@@ -186,7 +186,8 @@ def test_invalid_or_spoofed_depth_is_rejected(key, invalid):
     assert "thinking" not in runtime.model_settings(options(file="custom.gguf", mtp=False))
 
 
-def test_harness_pause_channel_is_read_only_and_scoped_to_its_task(controller):
+@pytest.mark.parametrize("mode", ["harness", "direct-tools"])
+def test_pause_channel_is_read_only_and_scoped_to_its_task(controller, mode):
     from test_workspace import wait_idle
 
     runner, cancel, proc = controller
@@ -212,7 +213,7 @@ def test_harness_pause_channel_is_read_only_and_scoped_to_its_task(controller):
         yield tag + '{"kind":"answer","text":"done"}\n'
 
     proc.stdout = replies()
-    app.action("run", options(mode="harness"))
+    app.action("run", options(mode=mode))
     wait_idle(app)
     assert app.status == "Finished", app.error
     assert seen == ["Pausing", "Paused", False]
@@ -458,7 +459,7 @@ def test_cleanup_accepts_only_confirmed_absence_and_never_removes_foreign_id(mon
     assert call.call_count == 1
 
 
-@pytest.mark.parametrize("mode", ["direct", "harness"])
+@pytest.mark.parametrize("mode", ["direct", "direct-tools", "harness"])
 def test_job_wires_followup_projector_and_final_answer(controller, mode, monkeypatch):
     runner, cancel, proc = controller
     monkeypatch.setattr(
@@ -723,6 +724,10 @@ def test_reject_missing_model_and_invalid_settings_before_launch(controller):
         ({"context": 32}, "context"),
         ({"project": "../bad"}, "letters"),
         ({"budget": 0, "critical": 4}, "normal thinking"),
+        ({"mode": "direct-tools", "tool_limit": 0}, "tool_limit"),
+        ({"mode": "direct-tools", "tool_limit": False}, "tool_limit"),
+        ({"mode": "direct-tools", "tool_limit": 1.2}, "tool_limit"),
+        ({"mode": "tools-typo"}, "Unknown mode"),
     ]:
         with pytest.raises(ValueError, match=msg):
             runner.validate(options(**changes))
@@ -902,8 +907,19 @@ def test_direct_is_one_user_message_even_on_length_limit(
     assert all(value in out for value in ("trace", "answer", "32.1 tokens/s", "42"))
 
 
-@pytest.mark.parametrize("extra", [[], ["--harness", "--scratch", "--offline"]])
-def test_service_cli_forwards_presets_and_permissions(monkeypatch, extra):
+def test_conflicting_cli_modes_cannot_dispatch(monkeypatch):
+    service = Mock()
+    monkeypatch.setattr(client, "call", service)
+    monkeypatch.setattr(sys, "argv", ["paranoid_ai", "--harness", "--direct-tools", "request"])
+    with pytest.raises(SystemExit) as error:
+        client.main()
+    assert error.value.code == 2
+    service.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["direct", "harness", "direct-tools"])
+def test_service_cli_forwards_presets_and_permissions(monkeypatch, mode):
+    extra = [] if mode == "direct" else ["--" + mode, "--scratch", "--offline"]
     state = dict(presets=PRESETS, custom={}, default="48")
     service = Mock(
         side_effect=[
@@ -922,7 +938,7 @@ def test_service_cli_forwards_presets_and_permissions(monkeypatch, extra):
         PRESETS["48"]["file"],
         "request",
     )
-    assert job["mode"] == ("harness" if extra else "direct")
+    assert job["mode"] == mode
     assert job["access"] == job["internet"] == (not extra)
 
 

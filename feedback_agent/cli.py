@@ -93,7 +93,7 @@ def main(*, report_incomplete: bool = False) -> int:
     return run(config, report_incomplete=report_incomplete)
 
 
-def run(config, *, report_incomplete=False, api_headers=None):
+def create_agent(config, *, api_headers=None):
     validate_config(config)
     clients = {}
     if api_headers is not None:
@@ -102,7 +102,11 @@ def run(config, *, report_incomplete=False, api_headers=None):
             implementation_client=OpenAICompatClient(config.implementation_model, headers=api_headers),
             feedback_client=OpenAICompatClient(config.implementation_model, headers=api_headers),
         )
-    summary = FeedbackLoopAgent(config, **clients).run()
+    return FeedbackLoopAgent(config, **clients)
+
+
+def run(config, *, report_incomplete=False, api_headers=None):
+    summary = create_agent(config, api_headers=api_headers).run()
     if report_incomplete:
         from . import telemetry
         telemetry.answer(_final_answer(summary), partial=bool(summary.get("partial_report")))

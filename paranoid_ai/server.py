@@ -19,7 +19,7 @@ from .catalog import HEAD_OWNERS, PRESETS, Catalog, check, image_context, model_
 from .handoff import prepare
 from .hub_token import HubAccessError
 from .presets import DEFAULT_PRESET
-from .runtime import CleanupError, PartialResult, Runtime, model_settings, MODEL_FIELDS
+from .runtime import CleanupError, PartialResult, Runtime, model_settings, MODEL_FIELDS, TOOL_MODES
 from .stats import RunStats
 from .transfers import Transfer
 from .sync import Workspace
@@ -357,7 +357,7 @@ class Controller:
     def run_worker(self, data, log):
         self.stats = RunStats(data, os.getenv("PARANOID_DEVICE", "amd"))
         self.runtime.telemetry = self.stats.record
-        if data.get("mode") != "harness":
+        if data.get("mode") not in TOOL_MODES:
             return self.runtime.run(data, log, self.cancel)
 
         def record(event):

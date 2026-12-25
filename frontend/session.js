@@ -172,7 +172,10 @@ export function restoreWorkspace(info, saved) {
   return {
     preset,
     options: selected,
-    mode: saved?.mode === "direct" ? "direct" : "harness",
+    mode:
+      typeof saved?.mode === "string" && Object.hasOwn(modeLabels, saved.mode)
+        ? saved.mode
+        : "harness",
     project:
       typeof saved?.project === "string" && !projectName(saved.project).error
         ? saved.project
@@ -253,13 +256,19 @@ export function transcript(text) {
         "Earlier user",
         "Earlier assistant",
       ].includes(title),
-      fold: /reason|thinking|system|usage|context|REQUEST|RESPONSE|VALIDATED|EFFECTIVE|^USER$/i.test(
+      fold: /reason|thinking|system|usage|context|REQUEST|RESPONSE|VALIDATED|EFFECTIVE|^USER$|^Terminal output \(exit 0\)$/i.test(
         title,
       ),
     });
   }
   return turns;
 }
+
+export const modeLabels = {
+  direct: "Direct",
+  "direct-tools": "Direct + tools",
+  harness: "Harness",
+};
 
 export const retryDefaults = {
   retries: 1,
@@ -294,6 +303,7 @@ export function profile({
     top_k: 20,
     top_p: 0.95,
     ...retryDefaults,
+    tool_limit: 12,
     critical: 0,
     layers: 999,
     lazy: false,

@@ -10,7 +10,7 @@ import {
   Cpu,
 } from "lucide-preact";
 import { useRef } from "preact/hooks";
-import { modelName } from "./session.js";
+import { modeLabels, modelName } from "./session.js";
 
 const count = (value) =>
   Number.isFinite(value) ? value.toLocaleString("en-US") : "n/a";
@@ -135,7 +135,7 @@ export function RunStats({ data: d, active, operation }) {
           <Activity /> {phase}
         </h2>
         <p class="statsModel">
-          {modelName(d.model)} · {d.mode === "harness" ? "Harness" : "Direct"} ·{" "}
+          {modelName(d.model)} · {modeLabels[d.mode] || "Direct"} ·{" "}
           {d.engine}
           {d.lazy ? " · SSD" : ""}
           {d.mtp ? " · MTP" : ""}

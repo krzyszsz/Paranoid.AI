@@ -502,8 +502,8 @@ function ApiFields({ connection, change }) {
   return (
     <>
       <p class="api-note">
-        This server receives prompts, attachments and any project context used
-        by Harness.
+        This server receives prompts, attachments and any project content or
+        command output used by the model.
       </p>
       {field(
         "base_url",
@@ -756,7 +756,7 @@ function Settings({
       </h3>
       <div class="field">
         <label for="project">Project</label>
-        <Help text="The folder inside data/projects that Harness may edit. Use a short name with letters, numbers, dots, dashes or underscores. New folders are created on first use." />
+        <Help text="The folder inside data/projects that tools may edit. Use a short name with letters, numbers, dots, dashes or underscores. New folders are created on first use." />
         <DraftInput
           id="project"
           label="Project"
@@ -908,7 +908,7 @@ function Settings({
         checked={permissions.access}
         onChange={permission("access")}
         label="Project files"
-        help="Harness can modify the selected folder. Off uses temporary storage. Direct only receives your prompt, selected history and attached images."
+        help="Direct + tools and Harness can modify the selected folder. Off uses temporary storage. Direct only receives your prompt, selected history and attached images."
       />
       <Toggle
         id="internet"
@@ -1001,6 +1001,18 @@ function Settings({
             .map(([name, spec]) => (
               <NumberField key={name} {...{ name, spec, options, set }} />
             ))}
+          {mode === "direct-tools" && (
+            <NumberField
+              {...{ options, set }}
+              name="tool_limit"
+              spec={[
+                "Tool call limit",
+                "Maximum command requests per task, including blocked ones. The model can still answer after the last call. " + unlimitedWarning,
+                1,
+              ]}
+              optional
+            />
+          )}
           {mode === "harness" && (
             <RetryLimits {...{ options, set, setOptions }} />
           )}

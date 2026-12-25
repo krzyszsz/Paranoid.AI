@@ -57,7 +57,11 @@ Controller  --------> model library, presets, history
   If a fixed name is still taken after a reboot, creation retries
   once after removing only an exited, app-labelled container by ID without
   force. Unrelated servers outside this convention are not managed.
-- A Harness worker sees a task-specific, read-only directory for pause requests.
+- Direct sends one request and treats the reply as text. Direct + tools
+  accepts one command or answer at a time, using the Harness command verifier,
+  bounded terminal runner and history compaction without initializing a plan.
+  A malformed reply gets one format retry and never authorizes execution.
+- A Direct + tools or Harness worker sees a task-specific, read-only directory for pause requests.
   It acknowledges the current pause number before waiting at a model call
   boundary. This keeps tool monitors independent and prevents an old acknowledgement
   from pausing a newer run. The job retains the server and its original deadline.

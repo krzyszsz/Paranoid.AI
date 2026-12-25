@@ -9,6 +9,7 @@ import {
   Upload,
   Paperclip,
   Zap,
+  SquareTerminal,
   Layers,
   Square,
   ArrowUp,
@@ -18,7 +19,7 @@ import {
   TriangleAlert,
 } from "lucide-preact";
 import { Help } from "./Settings.jsx";
-import { modelName, transcript } from "./session.js";
+import { modeLabels, modelName, transcript } from "./session.js";
 import { preview } from "./markdown.js";
 import { Iris } from "./Iris.jsx";
 import { RunStats } from "./RunStats.jsx";
@@ -441,17 +442,11 @@ export function Chat({
             />
             <div class="mode" role="radiogroup" aria-label="Mode">
               {[
-                ["direct", "Direct", Zap],
-                ["harness", "Harness", Layers],
-              ].map(([key, label, Icon]) => (
-                <label
-                  key={key}
-                  title={
-                    key === "direct"
-                      ? "Fast · one response"
-                      : "Thorough · review and repair"
-                  }
-                >
+                ["direct", Zap, "One response without tools"],
+                ["direct-tools", SquareTerminal, "Checked Docker commands without planning or final review"],
+                ["harness", Layers, "Plan, check commands, review and repair"],
+              ].map(([key, Icon, title]) => (
+                <label key={key} title={title}>
                   <input
                     type="radio"
                     name="mode"
@@ -460,11 +455,11 @@ export function Chat({
                     onChange={() => setMode(key)}
                   />
                   <Icon />
-                  {label}
+                  {modeLabels[key]}
                 </label>
               ))}
             </div>
-            <Help text="Direct gives one answer without tools. Harness plans, acts, tests and repairs. Select Follow up to include earlier requests and answers in a new task." />
+            <Help text="Direct gives one answer without tools. Direct + tools can run checked Docker commands and use their results. Harness also plans, reviews the work and repairs mistakes. Select Follow up to include earlier requests and answers." />
             {info.active ? (
               <button
                 id="stop"

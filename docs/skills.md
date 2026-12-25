@@ -2,7 +2,7 @@
 
 In **Harness > Advanced > Harness skills**, choose which notes the model can
 consult. The switches grant no tools or permissions. Use **None** to turn
-skills off, or **Save preset** to keep a selection. Direct skips this step.
+skills off, or **Save preset** to keep a selection. Both Direct modes skip this step.
 
 For CLI jobs, omit `skills` for the full catalogue, set it to `[]` for none,
 or supply an allowlist. For example:

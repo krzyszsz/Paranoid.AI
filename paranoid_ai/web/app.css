@@ -245,6 +245,7 @@ footer {
   margin: 0 auto;
 }
 .composer {
+  container-type: inline-size;
   background: var(--side);
   box-shadow: 0 8px 35px #0001;
   padding: 15px 16px;
@@ -274,6 +275,7 @@ textarea {
   border-radius: 7px;
 }
 .mode label {
+  white-space: nowrap;
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -1213,9 +1215,6 @@ dialog code {
   #settings {
     display: flex;
   }
-  .tools {
-    gap: 4px;
-  }
   header {
     padding: 0 12px;
   }
@@ -1250,24 +1249,42 @@ dialog code {
   #empty h1 {
     font-size: 23px;
   }
-  .mode label {
-    padding: 6px 8px;
-    font-size: 12px;
-  }
   #status {
     margin-right: 0;
     font-size: 11px;
   }
 }
-@media (max-width: 375px) {
-  nav > svg {
-    display: none;
+@container (max-width: 510px) {
+  .mode label {
+    padding: 6px 8px;
+    font-size: 12px;
   }
+  .tools {
+    gap: 4px;
+  }
+}
+@container (max-width: 425px) {
   .mode svg {
     display: none;
   }
+}
+@container (max-width: 350px) {
   .tools {
-    gap: 5px;
+    flex-wrap: wrap;
+  }
+  .mode {
+    order: -1;
+    width: 100%;
+    justify-content: space-around;
+  }
+  .mode label {
+    flex: 1;
+    justify-content: center;
+  }
+}
+@media (max-width: 375px) {
+  nav > svg {
+    display: none;
   }
   #status {
     font-size: 0;

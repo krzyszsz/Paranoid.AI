@@ -28,7 +28,11 @@ def endpoint():
                 self.send_header("Location", "/untrusted")
             self.end_headers()
             if self.server.code == 200:
-                self.wfile.write(b'{"choices":[{"message":{"content":"received"}}]}')
+                content = self.server.replies.pop(0) if self.server.replies else "received"
+                if isinstance(content, dict):
+                    content = json.dumps(content)
+                choice = dict(message=dict(content=content), finish_reason="stop")
+                self.wfile.write(json.dumps(dict(choices=[choice])).encode())
             else:
                 self.wfile.write(b'{"error":"do not log test-secret"}')
 
@@ -41,6 +45,7 @@ def endpoint():
     with ThreadingHTTPServer(("127.0.0.1", 0), API) as server:
         server.url = f"http://127.0.0.1:{server.server_port}/v1"
         server.received = []
+        server.replies = []
         server.code = 200
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -62,6 +67,122 @@ def job_for(server, mode, **auth):
     engine.prepare(job)
     assert "test-secret" not in json.dumps(job["config"])
     return job
+
+
+def review(decision="approved"):
+    return {"commands": [dict(index=0, decision=decision, risk_level="low", reason="review-evidence")]}
+
+
+@pytest.fixture
+def terminal_job(endpoint, tmp_path, monkeypatch):
+    monkeypatch.setattr(telemetry, "_tag", "")
+    job = job_for(endpoint, "direct-tools", api_key="test-secret")
+    job["config"]["runtime"]["workspace"] = str(tmp_path)
+    job["telemetry"] = "[events]"
+    return job
+
+
+def test_direct_tools_executes_checked_argv_and_returns_evidence(
+    terminal_job, endpoint, tmp_path, capsys
+):
+    (tmp_path / "input file").write_text("local evidence")
+    (tmp_path / "PLAN.md").write_text("unrelated history")
+    terminal_job.update(tool_limit=2, access=True)
+    endpoint.replies = [
+        {"cmd": ["cat", "input file"]}, review(),
+        {"cmd": ["cp", "input file", "result"], "timeout_seconds": 10}, review(),
+        {"answer": "Copied **input file**."},
+    ]
+    assert worker.execute(terminal_job) == 0
+    calls = [body["messages"] for _, _, body in endpoint.received]
+    assert len(calls) == 5
+    assert all("Check" in str(c) and "unrelated history" not in str(c) for c in calls)
+    assert all("TOOL_CALL_VERIFICATION_PHASE" in calls[i][-1]["content"] for i in (1, 3))
+    assert all("local evidence" in str(c) for c in calls[2:])
+    assert "Command limit reached" in calls[-1][-1]["content"]
+    assert all(headers["Authorization"] == "Bearer test-secret" for _, headers, _ in endpoint.received)
+    assert (tmp_path / "result").read_text() == "local evidence"
+    assert (tmp_path / "PLAN.md").read_text() == "unrelated history"
+    assert not (tmp_path / "REQUIREMENTS.md").exists()
+    audit, = tmp_path.glob(".agent_state/run-*/conversation.full.jsonl")
+    output = capsys.readouterr()
+    assert "test-secret" not in output.out + output.err + audit.read_text()
+    assert "$ cat 'input file'" in output.out and "stdout | local evidence" in output.out
+    assert "IMPLEMENTATION_AGENT_RESPONSE" not in output.out
+    assert "IMPLEMENTATION_AGENT_RESPONSE" in audit.read_text()
+    assert '[events]{"kind": "answer", "text": "Copied **input file**."}' in output.out
+
+
+def test_fresh_direct_tools_request_never_replays_project_history(terminal_job, endpoint, tmp_path):
+    terminal_job["config"]["project_design"]["prompt"] = "earlier private task"
+    endpoint.replies = [
+        {"cmd": ["echo", "earlier evidence"]}, review(), {"answer": "earlier answer"},
+    ]
+    assert worker.execute(terminal_job) == 0
+    endpoint.received.clear()
+    terminal_job["config"]["project_design"]["prompt"] = "new task"
+    endpoint.replies = [{"answer": "new answer"}]
+    assert worker.execute(terminal_job) == 0
+    assert len(endpoint.received) == 1
+    messages = str(endpoint.received[0][2]["messages"])
+    assert "new task" in messages
+    assert all(text not in messages for text in ("earlier private task", "earlier evidence", "earlier answer"))
+    assert len(list(tmp_path.glob(".agent_state/run-*/conversation.full.jsonl"))) == 2
+
+
+def test_denied_and_over_budget_requests_cannot_execute(terminal_job, endpoint, tmp_path, capsys):
+    terminal_job["tool_limit"] = 1
+    command = {"cmd": ["touch", "forbidden"]}
+    endpoint.replies = [command, review("blocked"), command, command]
+    assert worker.execute(terminal_job) == 3
+    assert len(endpoint.received) == 4
+    messages = endpoint.received[2][-1]["messages"]
+    assert "blocked before execution" in str(messages) and "review-evidence" in str(messages)
+    assert "Command limit reached" in messages[-1]["content"]
+    assert not (tmp_path / "forbidden").exists()
+    assert '"kind": "partial"' in capsys.readouterr().out
+
+
+def test_direct_tools_corrects_format_and_reports_real_failed_command(
+    terminal_job, endpoint, tmp_path, capsys
+):
+    terminal_job.update(tool_limit=None, internet=False)
+    endpoint.replies = [
+        {"answer": "done", "cmd": ["touch", "no"]},
+        {"cmd": ["python", "-c", "print('a'*50000); exit(7)"]}, review(),
+        {"partial": "The command failed."},
+    ]
+    assert worker.execute(terminal_job) == 3
+    assert not (tmp_path / "no").exists()
+    assert len(endpoint.received) == 4
+    assert "Correct the previous format" in endpoint.received[1][2]["messages"][-1]["content"]
+    messages = endpoint.received[-1][2]["messages"]
+    assert "Internet is off" in messages[0]["content"] and "temporary storage" in messages[0]["content"]
+    evidence = messages[-1]["content"].split("TOOL_RESULT:\n", 1)[1]
+    result = json.loads(evidence.splitlines()[0])
+    assert result["returncode"] == 7 and result["stdout_source_truncated"]
+    assert len(result["stdout"]) <= 4000
+    assert '"kind": "partial", "text": "The command failed."' in capsys.readouterr().out
+
+
+def test_requested_timeout_returns_control_to_model(terminal_job, endpoint, tmp_path):
+    endpoint.replies = [
+        {"cmd": ["sleep", "30"], "timeout_seconds": 1}, review(),
+        {"cmd": ["touch", "recovered"]}, review(), {"answer": "Recovered"},
+    ]
+    assert worker.execute(terminal_job) == 0
+    assert '"timed_out": true' in endpoint.received[2][-1]["messages"][-1]["content"]
+    assert (tmp_path / "recovered").is_file()
+
+
+def test_plain_direct_never_interprets_command_json(endpoint, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(telemetry, "_tag", "")
+    job = job_for(endpoint, "direct")
+    job["config"]["runtime"]["workspace"] = str(tmp_path)
+    endpoint.replies = [{"cmd": ["touch", "example"]}]
+    assert not worker.execute(job)
+    assert len(endpoint.received) == 1 and not list(tmp_path.iterdir())
+    assert '"cmd": ["touch", "example"]' in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("mode", ["direct", "harness"])
@@ -106,7 +227,7 @@ def test_real_chat_transports_share_auth_and_omit_local_parameters(
             assert b"test-secret" not in file.read_bytes()
 
 
-@pytest.mark.parametrize("mode", ["direct", "harness"])
+@pytest.mark.parametrize("mode", ["direct", "direct-tools", "harness"])
 @pytest.mark.parametrize("code", [401, 302])
 def test_external_errors_never_follow_redirects_or_echo_credentials(
     mode, code, endpoint, tmp_path, monkeypatch, capsys
@@ -123,8 +244,9 @@ def test_external_errors_never_follow_redirects_or_echo_credentials(
     assert f"HTTP {code}" in capture.out
 
 
-def test_worker_override_must_not_receive_api_credentials(endpoint, tmp_path, monkeypatch, capsys):
-    job = job_for(endpoint, "harness", api_key="test-secret")
+@pytest.mark.parametrize("mode", ["direct-tools", "harness"])
+def test_worker_override_must_not_receive_api_credentials(mode, endpoint, tmp_path, monkeypatch, capsys):
+    job = job_for(endpoint, mode, api_key="test-secret")
     job["telemetry"] = "[events]"
     job["config"]["runtime"]["workspace"] = str(tmp_path)
     monkeypatch.setattr(telemetry, "_tag", "")
@@ -149,7 +271,7 @@ def test_invalid_api_settings_fail_before_dispatch(bad):
         External({"internet": True, "external_api": conn}, "")
 
 
-@pytest.mark.parametrize("mode", ["direct", "harness"])
+@pytest.mark.parametrize("mode", ["direct", "direct-tools", "harness"])
 def test_cli_settings_run_without_an_installed_model(service, tmp_path, mode):
     app, url = service
     for p in app.catalog.models.glob("*.gguf"):

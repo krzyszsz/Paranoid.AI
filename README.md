@@ -12,8 +12,9 @@ In **Harness** mode, the model edits files and runs tests. A separate
 review checks the evidence against your request and can send the work
 back for another pass.
 
-If you just want a single answer, **Direct** skips the tools and review.
-Both modes run locally in Docker by default.
+For a single answer without tools, choose **Direct**. **Direct + tools**
+lets the model run checked commands and act on the results without a formal
+plan or final review. All three modes run locally in Docker by default.
 
 ```mermaid
 flowchart LR
@@ -72,7 +73,8 @@ default the worker can edit project files and use the Internet.
 ## Run without a browser
 
 With Compose running, open a second terminal in the app folder. The CLI
-defaults to Direct, so add `--harness` to let the model use tools:
+defaults to Direct. Add `--direct-tools` for terminal access or `--harness`
+for the full workflow:
 
 ```bash
 docker compose exec app python -m paranoid_ai --harness --project myproject --offline "Run the tests and investigate failures"

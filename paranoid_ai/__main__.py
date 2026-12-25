@@ -80,10 +80,16 @@ def main():
         "--preset",
         help="Built-in or saved preset. Missing built-in models download on first use.",
     )
-    parser.add_argument(
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
         "--harness",
-        action="store_true",
+        dest="mode", action="store_const", const="harness",
         help="Use tools, review evidence and repair mistakes",
+    )
+    modes.add_argument(
+        "--direct-tools",
+        dest="mode", action="store_const", const="direct-tools",
+        help="Let the model run checked Docker commands without Harness planning or final review",
     )
     parser.add_argument(
         "--offline",
@@ -100,7 +106,7 @@ def main():
         if (
             args.prompt
             or args.offline
-            or args.harness
+            or args.mode
             or args.scratch
             or args.settings
             or args.answer_only
@@ -161,7 +167,7 @@ def main():
     options.update(
         project=project or "sandbox",
         prompt=args.prompt,
-        mode="harness" if args.harness else settings.get("mode", "direct"),
+        mode=args.mode or settings.get("mode", "direct"),
         internet=not args.offline
         and (not isolated or "external_api" in settings)
         and settings.get("internet", True),

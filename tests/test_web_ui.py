@@ -1588,7 +1588,55 @@ def test_stats_live_history_and_untrusted_chat(page, service):
     expect(page.locator("#stats")).to_have_count(0)
 
 
-def test_shared_tabs_reconnect_rehydrate_stop_and_follow_up(service, page):
+def test_direct_tools_mode_settings_and_layout(page, service):
+    app, _ = service
+    expect(page.locator("input[value=harness]")).to_be_checked()
+    page.get_by_role("radio", name="Direct + tools").check()
+    page.click(".tools .help button")
+    expect(page.locator(".explanation:popover-open")).to_contain_text("checked Docker commands")
+    page.keyboard.press("Escape")
+    page.click("aside > details > summary")
+    expect(page.locator("#skills, #retryLimits")).to_have_count(0)
+    limit = page.locator("#tool_limit")
+    expect(limit).to_have_value("12")
+    page.click(".field:has(#tool_limit) .help button")
+    expect(page.locator(".explanation:popover-open")).to_contain_text("infinite loops")
+    page.keyboard.press("Escape")
+    for value in ("-1", "1.5", "0", "abc"):
+        limit.fill(value)
+        limit.blur()
+        expect(limit).to_have_value("12")
+    limit.fill("")
+    limit.blur()
+    expect(limit).to_have_value("")
+    limit.fill("4")
+    limit.blur()
+    page.once("dialog", lambda dialog: dialog.accept("limited"))
+    page.click("#savePreset")
+    expect(page.locator("#preset")).to_have_value("limited")
+    assert app.saved()["limited"]["tool_limit"] == 4
+    page.reload()
+    expect(page.locator("input[value=direct-tools]")).to_be_checked()
+    expect(limit).to_have_value("4")
+    page.click("label:has([value=direct])")
+    expect(limit).to_have_count(0)
+    page.click("label:has([value=direct-tools])")
+    expect(limit).to_have_value("4")
+    for w, h in [(1280, 820), (910, 650), (741, 620), (390, 844), (375, 667), (320, 568)]:
+        page.set_viewport_size({"width": w, "height": h})
+        assert page.locator(".tools").evaluate("el=>el.scrollWidth<=el.clientWidth"), w
+        for item in (".mode", ".tools .help button", "#send"):
+            expect(page.locator(item)).to_be_in_viewport(ratio=1)
+    page.fill("#prompt", "Use tools if needed")
+    page.click("#send")
+    expect(page.locator("#status")).to_have_text("Finished")
+    assert app.runtime.data["mode"] == "direct-tools" and app.runtime.data["tool_limit"] == 4
+    page.click("#stats")
+    expect(page.locator("#runDetails")).to_contain_text("Direct + tools")
+
+
+@pytest.mark.parametrize("mode", ["direct", "direct-tools"])
+def test_shared_tabs_reconnect_rehydrate_stop_and_follow_up(service, page, mode):
     app, url = service
 
     def run(data, log, cancel):
@@ -1602,7 +1650,7 @@ def test_shared_tabs_reconnect_rehydrate_stop_and_follow_up(service, page):
     page.fill("#project", "shared")
     page.click("aside summary")
     page.fill("#top_k", "35")
-    page.click("label:has([value=direct])")
+    page.click(f"label:has([value={mode}])")
     page.fill("#prompt", "shared unsent draft")
     second = page.context.new_page()
     second.add_init_script("""window.sockets=[];window.WebSocket=class extends WebSocket {
@@ -1613,7 +1661,7 @@ def test_shared_tabs_reconnect_rehydrate_stop_and_follow_up(service, page):
         expect(second.locator("#prompt")).to_have_value("shared unsent draft")
         expect(second.locator("#project")).to_have_value("shared")
         expect(second.locator("#top_k")).to_have_value("35")
-        expect(second.locator("[value=direct]")).to_be_checked()
+        expect(second.locator(f"[value={mode}]")).to_be_checked()
         with second.expect_websocket(timeout=5000) as connection:
             second.evaluate("sockets[0].close()")
             page.fill("#prompt", "running")
@@ -1643,6 +1691,7 @@ def test_shared_tabs_reconnect_rehydrate_stop_and_follow_up(service, page):
         expect(page.locator("#output")).to_contain_text("answer to one more request")
         expect(page.locator("#output")).to_contain_text("Earlier user")
         assert app.runtime.run.call_count == 2
+        assert app.runtime.run.call_args.args[0]["mode"] == mode
         assert app.runtime.run.call_args.args[0]["history"] == [
             {"role": "user", "content": "running"},
             {"role": "assistant", "content": "answer to running"},

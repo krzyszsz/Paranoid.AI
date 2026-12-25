@@ -58,8 +58,8 @@ Completions base URL, model ID and optional key. No local model is required.
 Keep **Internet** on. The worker must be able to reach the server. For an
 engine on the Docker host, try `http://host.docker.internal:8000/v1` and allow
 connections from Docker. Use HTTPS for remote servers. Only use trusted
-endpoints: they receive prompts, attached images and any project context
-the harness includes. The UI keeps credentials in the current tab until
+endpoints: they receive prompts, attached images and any project content
+or command output included in the conversation. The UI keeps credentials in the current tab until
 reload or a connection change.
 
 For the CLI, pass a private JSON file to `--settings` as in [Scheduled jobs](#scheduled-jobs):
@@ -71,7 +71,8 @@ For the CLI, pass a private JSON file to `--settings` as in [Scheduled jobs](#sc
 Omit `api_key` for an open server. By default it becomes a Bearer token.
 For a custom header, add `"header":"X-API-Key"` inside `external_api`; the
 value is sent as entered. Keep keys outside project folders and version control.
-Use `"mode":"direct"` for a single response. Harness also requests JSON output.
+Use `"mode":"direct"` for a single response. Direct + tools and Harness
+require a model that can return JSON.
 
 Existing `PARANOID_ENDPOINT` deployments can still select the configured server
 under **Advanced → Inference engine** or use `"external":true` with the
@@ -95,7 +96,7 @@ for it to become ready and unloads it on exit. The activity indicator names
 that model. Changing a preset or setting during a task affects the **next**
 task, not a queued prompt. Stop a paused download to switch models after cleanup.
 
-During a Harness task, **Pause task** waits for a model-call boundary. It
+In Direct + tools and Harness, **Pause task** waits for a model-call boundary. It
 doesn't interrupt a running command, release the model or extend a deadline.
 **Resume task** continues the same run. For a different model, use **Stop**,
 select the model and choose **Follow up** to include prior turns. Direct has
@@ -157,14 +158,22 @@ Run this from the app folder. For cron, set the working directory first.
 docker compose exec -T app python -m paranoid_ai --settings /data/daily.json "Run the tests and report failures"
 ```
 
-`--settings` prints only the Direct answer or Harness final report to stdout.
+For checked terminal commands without planning or final review, use
+`--direct-tools` or set `"mode":"direct-tools"`. The model can request one
+command at a time, see the result and decide what to do next. **Advanced >
+Tool call limit** (`tool_limit`) defaults to 12 requests, including blocked
+ones. The last result still gets an answer turn. A blank limit (JSON `null`)
+allows unlimited calls and risks an endless loop.
+
+`--settings` prints only the final answer or report to stdout.
+An incomplete report is printed with exit code 3.
 Errors go to stderr with a nonzero exit code, including when another job is
 running. Use `--settings - "Check the build" < daily.json` to read a file
 outside the mount. For default settings use
 `--answer-only`. Use `--scratch` for disposable storage.
 
 Use the [skills setting](skills.md) in the JSON file or **Advanced > Harness skills**
-to limit the notes available during analysis. Direct skips this step.
+to limit the notes available during analysis. Only Harness consults skills.
 
 ### Thinking depth
 
@@ -231,8 +240,9 @@ the model and task worker do not. Only install trusted code on a machine
 you control. Tabs using the private link share a workspace. The controller
 accepts one task at a time, including CLI jobs.
 
-- **Direct** makes one model call with no tools. **Harness** runs tools in a
-  disposable container. Neither requires human approval. By default, tools
+- **Direct** makes one model call with no tools. **Direct + tools** and
+  **Harness** check commands before running them in a disposable container
+  without human approval. By default, tools
   can delete project files and send contents online. You can disable file
   and Internet access independently. Uploads are saved before execution,
   even if you later switch off file access.

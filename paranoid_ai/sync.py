@@ -14,7 +14,7 @@ from wsproto.utilities import ProtocolError
 from feedback_agent.skills import skill_allowlist
 
 from .catalog import PRESETS, name
-from .runtime import MODEL_FIELDS, model_settings
+from .runtime import MODEL_FIELDS, MODES, model_settings
 
 
 class Workspace:
@@ -61,7 +61,7 @@ class Workspace:
                     raise ValueError
                 if field == "project" or (field in ("history", "parent", "preset") and value):
                     name(value)
-                if field == "mode" and value not in ("direct", "harness"):
+                if field == "mode" and value not in MODES:
                     raise ValueError
             elif field == "attachments":
                 if not isinstance(value, list) or any(

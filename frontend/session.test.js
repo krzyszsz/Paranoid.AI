@@ -148,6 +148,15 @@ test("reviews remain auditable even when malformed", () => {
   assert.equal(turns[0].body, "ok");
   assert.ok(turns[1].body.includes(raw) && turns[1].fold);
 });
+test("tool commands and failures are visible but successful output is expandable", () => {
+  const turns = transcript(
+    "===== Proposed command =====\n$ cat report\n===== Terminal output (exit 0) =====\nstdout | ok\n" +
+      "===== Terminal output (blocked) =====\nstderr | refused\n===== Assistant =====\nPartial result",
+  );
+  assert.deepEqual(turns.map((turn) => turn.fold), [false, true, false, false]);
+  assert.equal(turns[1].markdown, false);
+  assert.equal(turns[3].markdown, true);
+});
 test("changing model never transfers speculative decoding or thinking to unknown weights", () => {
   const p = profile({ file: "swift", budget: 4096, mtp: true });
   const [id, next] = chooseModel({}, p, "custom");
@@ -205,6 +214,7 @@ test("deleted choices fall back to server defaults without switching permissions
   assert.equal(restored.options.file, "small");
   assert.equal(restoreWorkspace(info, null).mode, "harness");
   assert.equal(restoreWorkspace(info, { mode: "direct" }).mode, "direct");
+  assert.equal(restoreWorkspace(info, { mode: "direct-tools" }).mode, "direct-tools");
   assert.equal(restoreWorkspace(info, { mode: "invalid" }).mode, "harness");
   assert.equal(restored.project, "sandbox");
   assert.equal(restored.session.id, "");

@@ -71,7 +71,7 @@ def test_docker_agents_never_request_human_approval(tmp_path):
     assert agent.approve_action is None
 
 
-@pytest.mark.parametrize("mode", ["harness", "direct"])
+@pytest.mark.parametrize("mode", ["harness", "direct-tools", "direct"])
 def test_cron_reads_settings_and_reports_only_its_own_result(service, tmp_path, mode):
     app, url = service
     settings = tmp_path / "settings.json"
