@@ -170,7 +170,11 @@ review. See the [scoring protocol](../benchmarks/REVIEW.md) before running.
    weight hashes before the first load, checks the code and image freeze
    between runs, runs text and vision separately,
    and unloads each server before starting the next. Both modes get the
-   same preset. Harness allows one alternative approach. For an interruption,
+   same inference preset. Each submission gets **90 minutes** in total,
+   excluding model loading and grading. Harness gets the initial attempt
+   and up to **three retries** per phase, implementation step and whole
+   approach, all sharing that clock. A deadline ends the submission with
+   zero credit. These limits do not change the WebUI. For an interruption,
    rerun the same command on the same checkout and images. Completed failures
    are retained. A changed freeze requires a new output directory.
 3. Inspect `runs/publication-50/`. Each raw row includes wall time, delivery

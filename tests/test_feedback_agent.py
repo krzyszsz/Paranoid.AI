@@ -603,7 +603,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assertEqual(cfg["runtime"]["command_progress_review_request_timeout_seconds"], 120)
             self.assertEqual(cfg["phases"]["requirements_refinement"]["max_iterations"], 4)
             self.assertEqual(cfg["phases"]["plan_validation"]["max_iterations"], 4)
-            self.assertEqual(cfg["phases"]["implementation"]["max_iterations"], 9)
+            self.assertEqual(cfg["phases"]["implementation"]["max_iterations"], 4)
 
     def test_benchmark_config_preserves_explicit_zero_reasoning_budget(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

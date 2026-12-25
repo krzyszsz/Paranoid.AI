@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 from typing import Any, TextIO
+from uuid import uuid4
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -38,6 +39,13 @@ from feedback_agent.workspace import (
     run_commands,
     write_files,
 )
+
+
+# Publication limits do not change the application presets. The workflow counts
+# attempts including the first, except for final review, which counts corrections.
+TASK_TIMEOUT_SECONDS = 90 * 60
+MAX_RETRIES = 3
+MAX_ATTEMPTS = MAX_RETRIES + 1
 
 
 def load_tasks(path: Path) -> list[dict[str, Any]]:
@@ -140,8 +148,8 @@ def benchmark_config(
         "min_p": impl.min_p,
         "presence_penalty": impl.presence_penalty,
         "repeat_penalty": impl.repeat_penalty,
-        "request_timeout_seconds": 21600,
-        "retry_attempts": 20,
+        "request_timeout_seconds": TASK_TIMEOUT_SECONDS,
+        "retry_attempts": MAX_ATTEMPTS,
         "retry_sleep_seconds": 30,
         "request_heartbeat_seconds": 30,
         "preserve_reasoning": True,
@@ -171,15 +179,6 @@ def benchmark_config(
             "terminal": True,
             "web_scraping": task.get("web_research", False),
             "web_interaction": True,
-        },
-        "loop": {
-            "max_approach_reattempts": 1,
-        },
-        "phases": {
-            "analysis": {"max_iterations": 2},
-            "requirements_refinement": {"max_iterations": 4},
-            "plan_validation": {"max_iterations": 4},
-            "implementation": {"max_iterations": 7},
         },
         "project_design": {
             "title": task["title"],
@@ -224,7 +223,17 @@ def benchmark_config(
         }
     if task.get("config_overrides"):
         data = _deep_merge(data, task["config_overrides"])
-    return _deep_merge(DEFAULT_CONFIG, data)
+    # A fixture can specify its environment, but not enlarge the benchmark budget.
+    limits = {
+        "loop": {"max_approach_reattempts": MAX_ATTEMPTS},
+        "phases": {name: {"max_iterations": MAX_ATTEMPTS} for name in DEFAULT_CONFIG["phases"]},
+        "review_policy": {
+            "hard_pushback_iterations": MAX_ATTEMPTS - 1,
+            "compromise_iterations": 1,
+            "final_review_iterations": MAX_RETRIES,
+        },
+    }
+    return _deep_merge(DEFAULT_CONFIG, _deep_merge(data, limits))
 
 
 def write_config(path: Path, data: dict[str, Any]) -> None:
@@ -286,8 +295,8 @@ def direct_model_config(
         min_p=profile.min_p,
         presence_penalty=profile.presence_penalty,
         repeat_penalty=profile.repeat_penalty,
-        request_timeout_seconds=21600,
-        retry_attempts=20,
+        request_timeout_seconds=TASK_TIMEOUT_SECONDS,
+        retry_attempts=MAX_ATTEMPTS,
         retry_sleep_seconds=30,
         request_heartbeat_seconds=30,
         preserve_reasoning=True,
@@ -373,11 +382,13 @@ def single_shot_prompt(task: dict[str, Any], workspace: Path) -> str:
 
 
 def isolated_chat(config: ModelConfig, messages: list[dict], *, workspace: Path | None = None,
-                  **options: Any) -> dict[str, Any]:
+                  timeout_seconds: float | None = None, **options: Any) -> dict[str, Any]:
     """Keep inference clients and file writes inside the private Docker network."""
     profile = resolve_profile(config.name)
+    worker = f"agentic-bench-single-{uuid4().hex}"
     command = [
-        "docker", "run", "--rm", "-i", "--init", "--security-opt", "label=disable",
+        "docker", "run", "--name", worker, "--label", "agentic-feedback-benchmark=1",
+        "--rm", "-i", "--init", "--security-opt", "label=disable",
         "--security-opt", "no-new-privileges", "--cap-drop=ALL", "--memory=2g",
         "--pids-limit=128", "--user", f"{os.getuid()}:{os.getgid()}",
         "--network", os.environ["BENCHMARK_PRIVATE_NETWORK"],
@@ -388,8 +399,13 @@ def isolated_chat(config: ModelConfig, messages: list[dict], *, workspace: Path 
     command.extend([os.environ["AGENT_IMAGE"], "/app/docker_chat.py"])
     request = dict(config={**asdict(config), "base_url": _docker_model_url(profile)},
                    messages=messages, options=options, write=workspace is not None)
-    response = subprocess.run(command, input=json.dumps(request), text=True,
-                              stdout=subprocess.PIPE, check=True)
+    try:
+        response = subprocess.run(command, input=json.dumps(request), text=True,
+                                  stdout=subprocess.PIPE, check=True, timeout=timeout_seconds)
+    except (subprocess.TimeoutExpired, KeyboardInterrupt):
+        # Killing the Docker client alone does not stop the worker.
+        _remove_timed_out_worker(worker)
+        raise
     return json.loads(response.stdout)
 
 
@@ -400,6 +416,7 @@ def run_single_shot(
     implementation_profile: str,
     reasoning_budget_tokens: int | None,
     max_tokens: int,
+    timeout_seconds: int | None = None,
 ) -> tuple[int, float, str, dict[str, Any]]:
     start = time.monotonic()
     prompt = single_shot_prompt(task, workspace)
@@ -420,8 +437,14 @@ def run_single_shot(
     isolated = bool(os.getenv("BENCHMARK_PRIVATE_NETWORK"))
     # Failure to start or communicate with the worker is not a model answer.
     if isolated:
-        result = isolated_chat(client.cfg, messages, workspace=workspace, image=task.get("image"),
-                               max_tokens=client.cfg.max_tokens)
+        remaining = None if timeout_seconds is None else max(0, start + timeout_seconds - time.monotonic())
+        try:
+            result = isolated_chat(client.cfg, messages, workspace=workspace, image=task.get("image"),
+                                   max_tokens=client.cfg.max_tokens, timeout_seconds=remaining)
+        except subprocess.TimeoutExpired as exc:
+            marker = f"[BENCHMARK_TIMEOUT] single-shot task exceeded {timeout_seconds} seconds."
+            log = f"===== SINGLE SHOT PROMPT =====\n{prompt}\n{_timeout_output(exc)}\n{marker}\n"
+            return 124, time.monotonic() - start, log, {"finish_reason": "timeout", "error": marker}
         raw, written = result["raw"], result["written"]
         metadata = {"finish_reason": result["finish_reason"], "usage": result["usage"]}
     else:
@@ -457,6 +480,21 @@ def _timeout_output(exc: subprocess.TimeoutExpired) -> str:
     if isinstance(output, bytes):
         return output.decode("utf-8", errors="replace")
     return str(output)
+
+
+def _remove_timed_out_worker(worker: str) -> None:
+    """Do not advance to another submission if the expired worker may still be running."""
+    try:
+        removed = subprocess.run(["docker", "rm", "-f", worker], capture_output=True, text=True, timeout=30)
+        if removed.returncode:
+            # --rm may already have removed it on SIGTERM.
+            remaining = subprocess.check_output(
+                ["docker", "ps", "-aq", "--filter", f"name=^/{worker}$"], text=True, timeout=10
+            )
+            if remaining.strip():
+                raise RuntimeError(f"Could not remove {worker}: {removed.stderr}")
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"Docker did not finish removing {worker}") from exc
 
 
 def _stream_process_output(
@@ -604,14 +642,7 @@ def run_harness(
                 pass
             except OSError:
                 proc.terminate()
-            subprocess.run(
-                ["docker", "rm", "-f", container_name],
-                cwd=repo_root,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                timeout=30,
-            )
+            _remove_timed_out_worker(container_name)
             try:
                 more, _stderr = proc.communicate(timeout=5)
                 if isinstance(more, bytes):
@@ -1093,7 +1124,8 @@ def _main() -> int:
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--retain-completed", action="store_true",
                         help="Resume an interrupted matrix without retrying measured failures")
-    parser.add_argument("--task-timeout-seconds", type=int, default=0)
+    parser.add_argument("--task-timeout-seconds", type=int, default=TASK_TIMEOUT_SECONDS,
+                        help="Wall time for one solver submission, including all retries (default: %(default)s).")
     parser.add_argument("--docker-isolation", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--print-transcript", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--live-turn-max-chars", type=int, default=20000)
@@ -1101,6 +1133,8 @@ def _main() -> int:
     parser.add_argument("--rebuild-agent-image", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
+    if args.task_timeout_seconds <= 0:
+        parser.error("--task-timeout-seconds must be positive")
     profile = resolve_profile(args.implementation_profile)
     requested_max_tokens = args.max_tokens
     args.max_tokens = profile_safe_max_tokens(profile, args.max_tokens)
@@ -1130,6 +1164,10 @@ def _main() -> int:
         for task in tasks:
             print(f"{task['id']}\t{task['category']}\t{task.get('grading', 'manual')}\t{task['title']}")
         return 0
+
+    limits = {"task_timeout_seconds": args.task_timeout_seconds, "max_retries": MAX_RETRIES}
+    if any(row.get("limits") != limits for row in results):
+        parser.error("Benchmark limits changed. Start a new results directory.")
 
     if os.getenv("BENCHMARK_PRIVATE_NETWORK"):
         if not args.docker_isolation or args.rebuild_agent_image or not os.getenv("AGENT_IMAGE"):
@@ -1237,7 +1275,7 @@ def _main() -> int:
                 config_path,
                 implementation_profile=args.implementation_profile,
                 feedback_profile=args.feedback_profile,
-                timeout_seconds=args.task_timeout_seconds or None,
+                timeout_seconds=args.task_timeout_seconds,
                 stream_output=args.stream_output,
                 log_path=task_log_path,
                 image=task.get("image"),
@@ -1249,6 +1287,7 @@ def _main() -> int:
                 implementation_profile=args.implementation_profile,
                 reasoning_budget_tokens=args.reasoning_budget_tokens,
                 max_tokens=args.max_tokens,
+                timeout_seconds=args.task_timeout_seconds,
             )
             (output_dir / f"{task['id']}.log").write_text(output, encoding="utf-8")
         if os.getenv("BENCHMARK_PRIVATE_NETWORK"):
@@ -1257,7 +1296,10 @@ def _main() -> int:
                 raise RuntimeError("Worker exited unexpectedly. Check Docker and memory before resuming.")
         usage = metrics.difference(before, metrics.snapshot(profile.port), elapsed)
         if usage and not usage.get("prompt_tokens_processed") and not usage["generated_tokens"]:
-            raise RuntimeError("No inference recorded. Check the server and worker log before resuming.")
+            if returncode != 124:
+                raise RuntimeError("No inference recorded. Check the server and worker log before resuming.")
+            # An interrupted generation may never publish its final counters.
+            print(f"{task['id']}: no inference counters at deadline; inspect before publication.", flush=True)
         grade = grade_task(
             workspace,
             task,
@@ -1267,6 +1309,7 @@ def _main() -> int:
             protected=protected,
         )
         result = {
+            "limits": limits,
             "run_mode": args.mode,
             "task_id": task["id"],
             "title": task["title"],
@@ -1299,6 +1342,8 @@ def _main() -> int:
                 "files_written": len(single_shot_metadata.get("files_written", [])),
             }
             result["single_shot"] = single_shot_metadata
+        if returncode == 124:
+            result["summary"]["final_status"] = "timeout"
         results.append(result)
         write_text_atomic(
             output_dir / "results.json",

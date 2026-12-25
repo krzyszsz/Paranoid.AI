@@ -2,12 +2,13 @@
 import json
 from pathlib import Path
 import subprocess
+import sys
 from unittest.mock import Mock
 
 import pytest
 
 from benchmarks import fixtures, metrics, validators
-from feedback_agent.config import config_from_dict
+from feedback_agent.config import DEFAULT_CONFIG, config_from_dict
 from feedback_agent.model_profiles import PUBLICATION, resolve_profile
 from feedback_agent.workspace import write_files
 from paranoid_ai.catalog import PRESETS, generation_limit, image_context, shards
@@ -51,14 +52,89 @@ def test_matrix_checks_every_file_and_context(tmp_path, monkeypatch):
             implementation_profile=name, feedback_profile=None, reasoning_budget_tokens=None,
             max_tokens=131072, feedback_response_max_tokens=2048,
             print_transcript=False, live_turn_max_chars=0)
-        impl = config_from_dict(cfg, tmp_path).implementation_model
+        harness = config_from_dict(cfg, tmp_path)
+        assert harness.loop.max_approach_reattempts == 4
+        assert all(phase.max_iterations == 4 for phase in vars(harness.phases).values())
+        assert harness.review_policy.step_limit(harness.phases.implementation.max_iterations) == 4
+        assert harness.review_policy.final_review_iterations == 3
+        impl = harness.implementation_model
         direct = bench.direct_model_config(name, reasoning_budget_tokens=None, max_tokens=131072)
         for model in (impl, direct):
+            assert model.retry_attempts == 4
             assert model.count_input_tokens
             assert model.max_tokens == generation_limit(preset["context"])
             assert model.reasoning_budget_tokens == preset["budget"]
             assert model.temperature == preset["temperature"]
             assert model.min_p == profile.min_p
+
+
+def test_benchmark_limits_cannot_leak_to_app_or_be_relaxed_by_fixtures(tmp_path):
+    defaults = json.dumps(DEFAULT_CONFIG)
+    for task in TASKS:
+        cfg = bench.benchmark_config(
+            task, repo_root=tmp_path, workspace=tmp_path, docker_isolation=True,
+            implementation_profile=next(iter(PUBLICATION)), feedback_profile=None,
+            reasoning_budget_tokens=None, max_tokens=131072, feedback_response_max_tokens=2048,
+            print_transcript=False, live_turn_max_chars=0)
+        assert cfg["loop"]["max_approach_reattempts"] == 4
+        assert all(p["max_iterations"] == 4 for p in cfg["phases"].values())
+    assert json.dumps(DEFAULT_CONFIG) == defaults
+
+
+@pytest.mark.parametrize("mode", ["single-shot", "harness"])
+def test_submission_timeout_is_retained_and_never_retried_or_mixed(mode, tmp_path, monkeypatch):
+    output = tmp_path / "results"
+    argv = ["bench", "--mode", mode, "--tasks", str(Path("benchmarks/tasks.json").resolve()),
+            "--limit", "2", "--output-dir", str(output), "--no-rebuild-agent-image", "--retain-completed"]
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(bench, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(bench, "assert_benchmark_server_matches", Mock())
+    counters = [{"generated_tokens": n, "generation_seconds": n / 2} for n in (0, 0, 0, 10)]
+    monkeypatch.setattr(bench.metrics, "snapshot", Mock(side_effect=counters))
+    # A file written before expiry is not a completed submission, even if the grader likes it.
+    monkeypatch.setattr(bench, "grade_task", Mock(return_value=dict(grade="pass", score=1, validation_results=[])))
+    solver = Mock(side_effect=[(rc, seconds, "output") + (({},) if mode == "single-shot" else ())
+                              for rc, seconds in [(124, 5400), (0, 1)]])
+    monkeypatch.setattr(bench, "run_harness" if mode == "harness" else "run_single_shot", solver)
+    assert bench._main() == 0
+    rows = json.loads((output / "results.json").read_text())["results"]
+    assert [(r["returncode"], r["score"]) for r in rows] == [(124, 0), (0, 1)]
+    assert rows[0]["grade"] == "fail"
+    assert rows[0]["summary"]["final_status"] == "timeout"
+    assert all(r["limits"] == {"task_timeout_seconds": 5400, "max_retries": 3} for r in rows)
+    assert bench._main() == 0
+    assert solver.call_count == 2
+    assert all(call.kwargs["timeout_seconds"] == 5400 for call in solver.call_args_list)
+    for seconds in (0, -1, 3600):
+        monkeypatch.setattr(sys, "argv", argv + ["--task-timeout-seconds", str(seconds)])
+        with pytest.raises(SystemExit):
+            bench._main()
+    assert solver.call_count == 2
+
+
+def test_zero_shot_deadline_removes_only_the_affected_docker_worker(tmp_path, monkeypatch):
+    monkeypatch.setenv("BENCHMARK_PRIVATE_NETWORK", "test")
+    monkeypatch.setenv("AGENT_IMAGE", "worker")
+    run = Mock(side_effect=[subprocess.TimeoutExpired("docker", 1), subprocess.CompletedProcess([], 0)])
+    monkeypatch.setattr(bench.subprocess, "run", run)
+    code, _, log, details = bench.run_single_shot(
+        tmp_path, TASKS[0], implementation_profile=next(iter(PUBLICATION)),
+        reasoning_budget_tokens=None, max_tokens=131072, timeout_seconds=1)
+    launch, cleanup = run.call_args_list
+    command = launch.args[0]
+    assert 0 < launch.kwargs["timeout"] <= 1
+    assert cleanup.args[0] == ["docker", "rm", "-f", command[command.index("--name") + 1]]
+    assert code == 124 and "BENCHMARK_TIMEOUT" in log and details["finish_reason"] == "timeout"
+    assert bench.final_benchmark_grade({"grading": "manual"}, code, "manual_review") == "delivery_fail"
+
+
+def test_worker_cleanup_failure_blocks_the_next_submission(monkeypatch):
+    monkeypatch.setattr(bench.subprocess, "run", Mock(return_value=subprocess.CompletedProcess([], 1)))
+    monkeypatch.setattr(bench.subprocess, "check_output", Mock(side_effect=["", "still-running"]))
+    bench._remove_timed_out_worker("already-removed")
+    with pytest.raises(RuntimeError, match="Could not remove"):
+        bench._remove_timed_out_worker("still-running")
+
 
 
 @pytest.mark.parametrize("window,limit", [
