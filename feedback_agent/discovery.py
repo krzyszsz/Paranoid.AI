@@ -17,6 +17,7 @@ from .prompts import (
     SELF_CHECK_GUIDANCE,
     _review_payload_text,
     _review_prompt_guidance,
+    _review_shape,
 )
 from .protocol import (
     HARNESS_PROTOCOL_ERROR_STATUS,
@@ -44,12 +45,6 @@ class Discovery(WorkflowComponent):
             "fetch_limits": {
                 "max_pages": self.agent.config.web_research.max_pages,
                 "max_search_results": self.agent.config.web_research.max_search_results,
-            },
-            "expected_json": {
-                "decision": "skip",
-                "rationale": "decision reason",
-                "queries": ["focused query"],
-                "urls": ["http or https URL"],
             },
         }
         raw = self.agent.model_turns.implementation_chat(
@@ -299,20 +294,11 @@ class Discovery(WorkflowComponent):
                 "a recommended first path and fallback trigger are named",
                 "domain reasoning supports planning without claiming a finished deliverable",
             ],
-            "expected_json": {
-                "status": "resolved",
-                "summary": "review summary",
-                "required_changes": [],
-            },
+            "expected_json": _review_shape("resolved | needs_rework | cannot_resolve"),
         }
         raw = self.agent.model_turns.feedback_chat(
             "PROBLEM_ANALYSIS_REVIEW_PHASE\n"
-            "Review the pre-plan problem analysis. Push back if it skips source/context checks, "
-            "fails to compare a material alternative, or claims implementation/completion before grounded "
-            "requirements and planning. Necessary domain reasoning is valid analysis, not a defect. An accurate "
-            "path citation plus a fact supported by the supplied source snapshot is grounded evidence here; do "
-            "not require verbatim quotations or commands that belong to later execution. Set status "
-            "to exactly resolved, needs_rework, or cannot_resolve.\n"
+            f"{ANALYSIS_REVIEW_CONTRACT}\n"
             f"{_review_prompt_guidance()}\n"
             + _review_payload_text(prompt, REVIEW_PAYLOAD_DECISION_GATE),
             critical_reasoning=critical_reasoning,
@@ -320,7 +306,7 @@ class Discovery(WorkflowComponent):
         review = self.agent.decisions.normalize_review(self.agent.response_repair.extract_json_or_retry(
             raw,
             phase="PROBLEM_ANALYSIS_REVIEW_PHASE",
-            contract=ANALYSIS_REVIEW_CONTRACT,
+            contract=json.dumps(prompt["expected_json"], ensure_ascii=False),
             feedback=True,
             critical_reasoning=critical_reasoning,
         ))

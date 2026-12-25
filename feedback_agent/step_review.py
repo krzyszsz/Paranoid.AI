@@ -7,11 +7,10 @@ from .component import WorkflowComponent
 from .prompts import (
     EVIDENCE_REVIEW_PAYLOAD_DECISION_GATE,
     JSON_OUTPUT_RULES,
-    ORIGINAL_REQUEST_FIT_CHECK_GUIDANCE,
     REPAIR_REVIEW_CAUSAL_RECHECK_GUIDANCE,
-    REVIEWER_VALIDATION_REQUEST_GUIDANCE,
+    _evidence_review_guidance,
+    _evidence_review_shape,
     _review_payload_text,
-    _review_prompt_guidance,
 )
 from .protocol import (
     HARNESS_PROTOCOL_ERROR_STATUS,
@@ -283,23 +282,10 @@ class StepReview(WorkflowComponent):
                 "hard_pushback_iterations": self.agent.config.review_policy.hard_pushback_iterations,
                 "compromise_iterations": self.agent.config.review_policy.compromise_iterations,
             },
-            "expected_json": {
-                "status": "resolved",
-                "summary": "review summary",
-                "required_changes": [],
-                "verification_evidence": [],
-                "validation_commands": [],
-            },
+            "expected_json": _evidence_review_shape(),
         }
         if _evidence_reassessment is not None:
             prompt["evidence_reassessment"] = _evidence_reassessment
-        validation_round_instruction = (
-            "A reviewer-requested validation round has already been used. Decide from the supplied results; "
-            "leave validation_commands empty and name any remaining implementation, plan, requirements, or "
-            "environment gap directly.\n"
-            if _reviewer_validation_round_used
-            else ""
-        )
         reassessment_instruction = (
             "A validated plan or requirements change altered this step after evidence was collected. No new "
             "implementation ran. Reassess the supplied prior implementation and reviewer-owned evidence against "
@@ -310,17 +296,14 @@ class StepReview(WorkflowComponent):
         )
         raw = self.agent.model_turns.feedback_chat_with_compact_context(
             "STEP_REVIEW_PHASE\n"
-            f"Review exactly one step against the original request and acceptance criteria using the supplied "
-            "current artifacts, reviewer-run validation, and git evidence. Apply review mode "
-                f"`{review_mode}` only after that evidence check: hard pushback rejects material gaps; compromise "
-                "accepts only an explicit unavoidable limitation. Set status to exactly resolved, needs_rework, "
-                "cannot_resolve, needs_requirements_change, needs_plan_change, skipped_with_note, or "
-                "resolved_with_compromise. Use resolved only when evidence is sufficient.\n"
-                f"{validation_round_instruction}"
-                f"{reassessment_instruction}"
-                f"{REPAIR_REVIEW_CAUSAL_RECHECK_GUIDANCE if attempt > 1 else ''}\n"
-                f"{_review_prompt_guidance(ORIGINAL_REQUEST_FIT_CHECK_GUIDANCE, REVIEWER_VALIDATION_REQUEST_GUIDANCE, deliverable_evidence=True, completion_countercheck=True)}\n"
-                + _review_payload_text(prompt, EVIDENCE_REVIEW_PAYLOAD_DECISION_GATE),
+            "Review only this step's acceptance criteria and the original requirements it covers. "
+            "Use current artifacts, reviewer-run validation, and git evidence. Apply review mode "
+            f"`{review_mode}`: hard pushback rejects material gaps; compromise allows only an explicit "
+            "unavoidable limitation.\n"
+            f"{reassessment_instruction}"
+            f"{REPAIR_REVIEW_CAUSAL_RECHECK_GUIDANCE if attempt > 1 else ''}\n"
+            + _evidence_review_guidance(prompt["reviewer_validation_round"]["additional_round_available"])
+            + _review_payload_text(prompt, EVIDENCE_REVIEW_PAYLOAD_DECISION_GATE),
             context_note=(
                 "Use the active recent turns, compacted durable memory, this step-review payload, and "
                 "reviewer-owned validation reruns. Deterministic findings are authoritative. The append-only full "

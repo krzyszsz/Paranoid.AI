@@ -98,8 +98,8 @@ class ResponseRepair(WorkflowComponent):
                 "The original question and evidence remain in active chat history; the rejected response remains "
                 "only in the full audit transcript and the bounded recovery note below. "
                 f"{role_reminder}Answer that same question again; correct the stated protocol defect without changing supported "
-                "content merely because its format failed. Return only one JSON object, with no label, fence, "
-                "reasoning, or narration. Schema text below shows shape, not literal values.\n"
+                "content merely because its format failed. Return only one JSON object with no surrounding text. "
+                "Use actual values, not placeholders. Fill lists as instructed for your decision.\n"
                 f"Required JSON shape:\n{protocol_shape}\n\n"
                 f"{recovery_context}"
             )

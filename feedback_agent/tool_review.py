@@ -9,6 +9,7 @@ from .bounds import clamp_text
 from .component import WorkflowComponent
 from .prompts import (
     JSON_OUTPUT_RULES,
+    TOOL_CALL_VERIFICATION_CONTRACT,
     TOOL_PROGRESS_REVIEW_CONTRACT,
     TOOL_REVIEW_PAYLOAD_DECISION_GATE,
     _review_payload_text,
@@ -117,7 +118,7 @@ class ToolReview(WorkflowComponent):
                     "tool_output_max_chars": self.agent.config.context_compaction.tool_output_max_chars,
                 },
                 "expected_json": {
-                    "decision": "<choose a permitted decision>",
+                    "decision": "<continue | stop_satisfied | terminate>",
                     "summary": "why continue, stop satisfied, or terminate",
                     "evidence": ["specific observed fact"],
                     "risks": ["risk"],
@@ -127,20 +128,7 @@ class ToolReview(WorkflowComponent):
             try:
                 raw = self.agent.model_turns.feedback_chat(
                     "TOOL_PROGRESS_REVIEW_PHASE\n"
-                    "A terminal command is still running. Decide whether it remains useful for the current task. "
-                    "Use the transcript, workflow state, and bounded live output snapshot. Do not stop it just "
-                    "because it has been running for a while, and do not continue it just because an earlier model "
-                    "asked for it. First classify the observed state using the original request and current step. "
-                    "Choose stop_satisfied only when that state is explicitly a successful intended observation and "
-                    "further execution is unnecessary; later step review still decides whether the evidence completes "
-                    "the work. Mere evidence that a command is blocked is not success. Choose terminate when the "
-                    "command is wrong, unsafe, waiting for unavailable input, in a hopeless loop, or when the original "
-                    "request defines the observed state as unsuccessful. If stop_satisfied and terminate both appear "
-                    "plausible, preserve the original request's explicit success or failure meaning. Otherwise "
-                    "continue only when another interval can plausibly add material "
-                    "evidence, state what that evidence would be, and set a sensible next_check_seconds. Heartbeats, "
-                    "health checks, elapsed time, and repeated generic log lines are observability, not task progress "
-                    "unless the user requested monitoring.\n"
+                    f"{TOOL_PROGRESS_REVIEW_CONTRACT}\n"
                     f"{JSON_OUTPUT_RULES}\n"
                     + _review_payload_text(prompt),
                     progress_review_timeout_seconds=(
@@ -150,7 +138,7 @@ class ToolReview(WorkflowComponent):
                 parsed = self.agent.response_repair.extract_json_or_retry(
                     raw,
                     phase="TOOL_PROGRESS_REVIEW_PHASE",
-                    contract=TOOL_PROGRESS_REVIEW_CONTRACT,
+                    contract=json.dumps(prompt["expected_json"], ensure_ascii=False),
                     feedback=True,
                     progress_review_timeout_seconds=(
                         self.agent.config.runtime.command_progress_review_request_timeout_seconds
@@ -349,11 +337,11 @@ class ToolReview(WorkflowComponent):
                 "commands": [
                     {
                         "index": index,
-                        "decision": "approved",
+                        "decision": "<approved | blocked>",
                         "reuse_as_validation": False,
-                        "risk_level": "low",
-                        "reason": "reason",
-                        "safer_alternative": "optional",
+                        "risk_level": "<low | medium | high>",
+                        "reason": "specific target, effect or risk supporting this decision",
+                        "safer_alternative": "",
                     }
                     for index in range(len(commands))
                 ],
@@ -370,15 +358,7 @@ class ToolReview(WorkflowComponent):
         raw = self.agent.model_turns.feedback_chat(
             "TOOL_CALL_VERIFICATION_PHASE\n"
             + review_instruction
-            + "Use current workflow context and return one decision for each supplied index. Block concrete safety, "
-            "targeting, quoting, control-flow, false-result, or progress-review defects. Deterministic blockers are "
-            "authoritative observations; advisories require judgment. Decide execution separately from replay. "
-            "Replay must add useful current evidence, not merely be safe or possible. For a no-deadline or "
-            "progress-reviewed command, keep reuse false unless a fresh later run is necessary to judge final "
-            "state; the retained result already proves the execution event. A command that creates, deletes, or "
-            "overwrites project state may be approved as implementation, but never for validation replay. "
-            "A missing hard deadline alone is not a "
-            "defect. Do not reuse decisions from older turns.\n"
+            + f"{TOOL_CALL_VERIFICATION_CONTRACT}\n"
             f"{JSON_OUTPUT_RULES}\n"
             + _review_payload_text(prompt, TOOL_REVIEW_PAYLOAD_DECISION_GATE),
             critical_reasoning=critical_reasoning,

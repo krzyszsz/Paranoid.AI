@@ -149,8 +149,8 @@ class FeedbackLoopAgent:
                 "models choose analyses, plans, repairs, and alternatives; the harness only manages state, "
                 "tools, evidence, and bounded iteration. "
                 f"The harness maintains {self.config.runtime.plan_file} and "
-                f"{self.config.runtime.requirements_file}; read them as workflow memory and return plan_note "
-                "updates instead of editing them as project deliverables. "
+                f"{self.config.runtime.requirements_file}; read them as workflow memory, not project deliverables. "
+                "Use plan_note only when the response schema includes it. "
                 + (
                     "Host commands run as the local user. Only access resources authorized by the "
                     "request. The files field remains workspace-relative. "

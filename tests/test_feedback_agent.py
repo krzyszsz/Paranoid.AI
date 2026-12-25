@@ -78,6 +78,7 @@ from feedback_agent.protocol import (
     HARNESS_EFFECTIVE_REVIEW_MARKER,
     HARNESS_PROTOCOL_ERROR_STATUS,
     HARNESS_RESPONSE_OMISSION_MARKER,
+    PHASE_STATUS_VALUES,
     VALIDATED_FEEDBACK_DECISION_MARKER,
 )
 from feedback_agent.web_research import (
@@ -3101,6 +3102,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
 
             self.assertEqual(review["status"], "resolved")
             prompt = agent.feedback_client.calls[-1]["messages"][-1]["content"]
+            self.assert_review_prompt(prompt, "REQUIREMENTS_REVIEW_PHASE")
             self.assertIn("Do not demand later-phase work", " ".join(prompt.split()))
             self.assertIn("semantic command adequacy belong to the separate plan-validation phase", prompt)
             self.assertNotIn("Deliverable evidence review", prompt)
@@ -9175,6 +9177,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent.discovery.analysis_review(1, base_analysis())
 
             prompt = agent.feedback_client.calls[-1]["messages"][-1]["content"]
+            self.assert_review_prompt(prompt, "PROBLEM_ANALYSIS_REVIEW_PHASE")
             self.assertIn('"workspace_source_snapshot"', prompt)
             self.assertIn('"path": "module.py"', prompt)
             self.assertIn("do not require verbatim quotations", prompt)
@@ -10501,7 +10504,11 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assertEqual(run_calls[0]["source"], "step_reviewer_requested_validation")
             self.assertEqual(review["feedback_tool_evidence"]["reviewer_validation_results"][0]["returncode"], 0)
             self.assertEqual(review["reviewer_validation_request"]["result_count"], 1)
+            first_prompt = agent.feedback_client.calls[0]["messages"][-1]["content"]
             second_prompt = agent.feedback_client.calls[1]["messages"][-1]["content"]
+            self.assertIn("Reviewer-requested validation:", first_prompt)
+            self.assertNotIn("Reviewer-requested validation:", second_prompt)
+            self.assertIn("Leave `validation_commands` empty", second_prompt)
             self.assertIn("reviewer_validation_results", second_prompt)
             self.assertIn("independent-check", second_prompt)
 
@@ -11997,8 +12004,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assertIn("verification promise", prompt)
             self.assertIn("actually exercise the submitted work", prompt)
             self.assertIn("Setup is not validation", prompt)
-            shape = json.loads(prompt.rsplit("\n\n", 1)[1])
-            self.assertNotEqual(shape["status"], "resolved")
+            self.assert_review_prompt(prompt, "PLAN_VALIDATION_PHASE")
 
     def test_executable_deliverable_guidance_is_shared_across_prompts(self) -> None:
         self.assertIn("only when the request", EXECUTABLE_DELIVERABLE_GUIDANCE)
@@ -12022,9 +12028,31 @@ class FeedbackLoopAgentTests(unittest.TestCase):
         self.assertIn("Review decision output", REVIEW_DECISION_OUTPUT_GUIDANCE)
         self.assertIn("do not replace", compact_guidance)
         self.assertIn("next model can choose the repair", compact_guidance)
-        self.assertIn("Review decision output", ANALYSIS_REVIEW_CONTRACT)
         for prompt in (APPROACH_REVIEW_CONTRACT, TOOL_CALL_VERIFICATION_CONTRACT, TOOL_PROGRESS_REVIEW_CONTRACT):
             self.assertNotIn("Review decision output", prompt)
+
+    def assert_review_prompt(self, prompt: str, phase: str) -> None:
+        instructions, example = prompt.rsplit("\n\n", 1)
+        self.assertEqual(instructions.count("Review decision output:"), 1)
+        self.assertIn("support your verdict and suggestions", " ".join(instructions.split()))
+        self.assertIn("Return only one JSON object", instructions.splitlines()[-1])
+        shape = json.loads(example)
+        self.assertEqual(shape["required_changes"], [])
+        self.assertIn("Otherwise list at least one concrete gap", " ".join(instructions.split()))
+        choices = set(shape["status"].strip("<>").split(" | "))
+        expected = PHASE_STATUS_VALUES[phase]
+        if phase == "REQUIREMENTS_REVIEW_PHASE":
+            # Only a harness-owned validation compromise may skip requirements.
+            expected = expected - {"skipped_with_note"}
+        self.assertEqual(choices, expected)
+        self.assertNotIn(shape["status"], choices)
+        for status in choices:
+            accepting = status in {"resolved", "skipped_with_note", "resolved_with_compromise"}
+            changes = [] if accepting else ["An explicit constraint is missing."]
+            reply = dict(shape, status=status, required_changes=changes)
+            self.assertEqual(ResponseContracts.phase_contract_issue(reply, phase), "")
+            reply["required_changes"] = ["gap"] if accepting else []
+            self.assertIn("required_changes", ResponseContracts.phase_contract_issue(reply, phase))
 
     def test_shared_review_prompt_guidance_is_phase_neutral(self) -> None:
         guidance = _review_prompt_guidance()
@@ -12057,8 +12085,9 @@ class FeedbackLoopAgentTests(unittest.TestCase):
 
     def test_completion_countercheck_uses_existing_protocol_fields(self) -> None:
         compact = " ".join(COMPLETION_COUNTERCHECK_GUIDANCE.split())
-        self.assertIn("If direct evidence", compact)
-        self.assertIn("rules them out, accept", compact)
+        self.assertIn("least-supported explicit requirement in scope", compact)
+        self.assertIn("rule out the most plausible material failure?", compact)
+        self.assertIn("all material requirements in scope are supported", compact)
         self.assertIn("smallest decisive check or correction", compact)
         self.assertNotIn("are you sure", COMPLETION_COUNTERCHECK_GUIDANCE.lower())
         self.assertIn("runtime behavior needs runtime evidence", " ".join(DELIVERABLE_EVIDENCE_GUIDANCE.split()))
@@ -12234,6 +12263,9 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             )
             self.assertIn("Replay must add useful current evidence", prompt)
             self.assertIn("retained result already proves the execution event", prompt)
+            shape = json.loads(prompt.rsplit("\n\n", 1)[1])["commands"][0]
+            self.assertEqual(shape["decision"], "<approved | blocked>")
+            self.assertEqual(shape["risk_level"], "<low | medium | high>")
 
     def test_tool_verification_context_repair_uses_critical_budget(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -12929,6 +12961,7 @@ assert "ok" in stdout
 
             prompt = agent.feedback_client.calls[-1]["messages"][-1]["content"]
             compact = " ".join(prompt.split())
+            self.assert_review_prompt(prompt, "FINAL_PROJECT_REVIEW_PHASE")
             self.assertIn("reviewer-owned validation", compact)
             self.assertIn("most plausible material failure", compact)
             self.assertIn("pre-task workspace", compact)
@@ -12946,6 +12979,38 @@ assert "ok" in stdout
                 prompt.index("Original-request fit check"),
                 prompt.index("Completion countercheck"),
             )
+
+    def test_final_review_only_offers_validation_when_available(self) -> None:
+        for terminal, used in ((True, False), (True, True), (False, False)):
+            with self.subTest(terminal=terminal, used=used), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                agent = load_test_agent(root, root / "workspace")
+                agent.config = replace(agent.config, mcp_tools=replace(agent.config.mcp_tools, terminal=terminal))
+                agent.initialize()
+                agent.completion.final_project_review(
+                    1, [], _feedback_tool_evidence={}, _reviewer_validation_round_used=used,
+                )
+                prompt = agent.feedback_client.calls[-1]["messages"][-1]["content"]
+                available = terminal and not used
+                self.assertEqual("Reviewer-requested validation:" in prompt, available)
+                self.assertEqual("No further validation round is available" in prompt, not available)
+                self.assert_review_prompt(prompt, "FINAL_PROJECT_REVIEW_PHASE")
+
+    def test_rejected_final_review_repairs_empty_gap_list_without_switching_verdict(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rejected = {"status": "needs_rework", "summary": "One result is missing.", "required_changes": []}
+            corrected = dict(rejected, required_changes=["The requested comparison is missing."])
+            agent = load_test_agent(root, root / "work", feedback_responses=[
+                json.dumps(rejected), json.dumps(corrected),
+            ])
+            agent.initialize()
+            review = agent.completion.final_project_review(1, [], _feedback_tool_evidence={})
+            initial, repair = [call["messages"][-1]["content"] for call in agent.feedback_client.calls]
+            self.assertIn("required_changes is empty for a non-accepting review", repair)
+            self.assertIn(json.dumps(json.loads(initial.rsplit("\n\n", 1)[1]), indent=2), repair)
+            self.assertEqual(review["status"], "needs_rework")
+            self.assertEqual(review["required_changes"], corrected["required_changes"])
 
     def test_final_review_protocol_accepts_concrete_decision_without_redundant_evidence_list(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -13277,8 +13342,10 @@ assert "ok" in stdout
 
             prompt = agent.feedback_client.calls[-1]["messages"][-1]["content"]
             compact = " ".join(prompt.split())
+            self.assert_review_prompt(prompt, "STEP_REVIEW_PHASE")
+            self.assertIn("Review only this step's acceptance criteria", compact)
             self.assertIn("current artifacts, reviewer-run validation, and git evidence", compact)
-            self.assertIn("Use only supplied artifact paths and command-result sources or indexes", compact)
+            self.assertIn("Cite only supplied artifact paths and command-result sources or indexes", compact)
             self.assertIn("A passing check proves only what it exercised", compact)
             self.assertIn("smallest decisive check or correction", compact)
             self.assertNotIn('"review_constraints"', prompt)
@@ -13316,8 +13383,9 @@ assert "ok" in stdout
 
             prompt = agent.feedback_client.calls[-1]["messages"][-1]["content"]
             self.assertIn("Repeated-repair review:", prompt)
-            self.assertIn("observed facts from causal hypotheses", prompt)
-            self.assertIn("evidenced failure mechanism", prompt)
+            self.assertIn("Accept if the evidence now meets the criteria", " ".join(prompt.split()))
+            self.assertIn("separate facts from assumptions", prompt)
+            self.assertIn("Check whether the reported problem still occurs", prompt)
             self.assertIn("smallest diagnostic", prompt)
 
     def test_compact_feedback_context_preserves_repair_history(self) -> None:
@@ -14033,6 +14101,7 @@ assert "ok" in stdout
                 workspace,
                 prompt="Create ANSWER.txt only with the requested result.",
                 feedback_responses=[
+                    '{"status":"resolved"}',
                     json.dumps({
                         "status": "resolved",
                         "needs_rework": False,
@@ -14044,13 +14113,10 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            review = agent.response_repair.extract_json_or_retry(
-                '{"status":"resolved"}',
-                phase="PROBLEM_ANALYSIS_REVIEW_PHASE",
-                contract=ANALYSIS_REVIEW_CONTRACT,
-                feedback=True,
-            )
-            repair_prompt = agent.feedback_client.calls[-1]["messages"][-1]["content"]
+            review = agent.discovery.analysis_review(1, base_analysis())
+            initial, repair_prompt = [call["messages"][-1]["content"] for call in agent.feedback_client.calls]
+            shape = json.loads(initial.rsplit("\n\n", 1)[1])
+            self.assertIn(json.dumps(shape, indent=2), repair_prompt)
 
             self.assertEqual(review["status"], "resolved")
             self.assertIn("Remain in the reviewer role", repair_prompt)
@@ -14176,6 +14242,13 @@ assert "ok" in stdout
                 workspace,
                 feedback_responses=[
                     json.dumps({
+                        "decision": "continue",
+                        "summary": "Let it run.",
+                        "evidence": ["some output"],
+                        "risks": [],
+                        "next_check_seconds": "later",
+                    }),
+                    json.dumps({
                         "status": "continue",
                         "decision": "continue",
                         "summary": "Progress remains useful.",
@@ -14187,22 +14260,16 @@ assert "ok" in stdout
             )
             agent.initialize()
 
-            review = agent.response_repair.extract_json_or_retry(
-                json.dumps({
-                    "status": "continue",
-                    "decision": "continue",
-                    "summary": "Let it run.",
-                    "evidence": ["some output"],
-                    "risks": [],
-                    "next_check_seconds": "later",
-                }),
-                phase="TOOL_PROGRESS_REVIEW_PHASE",
-                contract=TOOL_PROGRESS_REVIEW_CONTRACT,
-                feedback=True,
-            )
-
+            callback = agent.tool_review.running_tool_progress_reviewer(source="implementation", context={})
+            self.assertIsNotNone(callback)
+            review = callback({"command": ["monitor"], "stdout": "some output"})
+            self.assertEqual(review["decision"], "continue")
             self.assertEqual(review["next_check_seconds"], 30)
-            self.assertEqual(len(agent.feedback_client.calls), 1)
+            initial, repair = [call["messages"][-1]["content"] for call in agent.feedback_client.calls]
+            shape = json.loads(initial.rsplit("\n\n", 1)[1])
+            self.assertEqual(shape["decision"], "<continue | stop_satisfied | terminate>")
+            self.assertIn(json.dumps(shape, indent=2), repair)
+            self.assertIn("next_check_seconds is not int", repair)
             repair_messages = json.dumps(agent.feedback_client.calls[-1]["messages"])
             self.assertIn("preceding response to this phase was not accepted", repair_messages)
             self.assertNotIn("running_command", agent.feedback_client.calls[-1]["messages"][-1]["content"])
@@ -17235,7 +17302,9 @@ assert "ok" in stdout
 
             self.assertEqual(decision["decision"], "research")
             self.assertEqual(decision["queries"], [query])
-            self.assertIn('"decision": "skip"', RESEARCH_DECISION_CONTRACT)
+            prompt = agent.impl_client.calls[0]["messages"][-1]["content"]
+            self.assertEqual(prompt.count('"decision":'), 1)
+            self.assertIn('"decision": "<research | skip>"', prompt)
             self.assertIn("exactly `research` or `skip`", RESEARCH_DECISION_CONTRACT)
 
     def test_search_result_links_are_parsed_from_html_attributes(self) -> None:

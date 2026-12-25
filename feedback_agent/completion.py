@@ -13,10 +13,10 @@ from .prompts import (
     IMPLEMENTATION_CONTRACT,
     JSON_OUTPUT_RULES,
     ORIGINAL_REQUEST_FIT_CHECK_GUIDANCE,
-    REVIEWER_VALIDATION_REQUEST_GUIDANCE,
     SELF_CHECK_GUIDANCE,
+    _evidence_review_guidance,
+    _evidence_review_shape,
     _review_payload_text,
-    _review_prompt_guidance,
 )
 from .protocol import (
     HARNESS_PROTOCOL_ERROR_STATUS,
@@ -543,30 +543,14 @@ class Completion(WorkflowComponent):
                     else None
                 ),
             },
-            "expected_json": {
-                "status": "resolved",
-                "summary": "concrete final review summary",
-                "required_changes": [],
-                "verification_evidence": [],
-                "validation_commands": [],
-            },
+            "expected_json": _evidence_review_shape(),
         }
-        validation_round_instruction = (
-            "A reviewer-requested validation round has already been used. Decide from the supplied results; "
-            "leave validation_commands empty and name any remaining concrete gap directly.\n"
-            if _reviewer_validation_round_used
-            else ""
-        )
         raw = self.agent.model_turns.feedback_chat_with_compact_context(
             "FINAL_PROJECT_REVIEW_PHASE\n"
             "Review the final project against the original request using the supplied current artifacts, "
-            "reviewer-owned validation, git state, and deterministic findings. Do not treat implementation claims "
-            "or generated requirements and tests as proof of completion. Set status to exactly resolved, "
-            "needs_rework, cannot_resolve, needs_requirements_change, needs_plan_change, skipped_with_note, or "
-            "resolved_with_compromise. Use resolved only when evidence is sufficient.\n"
-                f"{validation_round_instruction}"
-                f"{_review_prompt_guidance(ORIGINAL_REQUEST_FIT_CHECK_GUIDANCE, REVIEWER_VALIDATION_REQUEST_GUIDANCE, deliverable_evidence=True, completion_countercheck=True)}\n"
-                + _review_payload_text(prompt, EVIDENCE_REVIEW_PAYLOAD_DECISION_GATE),
+            "reviewer-owned validation, git state, and deterministic findings.\n"
+            + _evidence_review_guidance(prompt["reviewer_validation_round"]["additional_round_available"])
+            + _review_payload_text(prompt, EVIDENCE_REVIEW_PAYLOAD_DECISION_GATE),
             context_note=(
                 "Use the active recent turns, compacted durable memory, this final-review payload, and "
                 "reviewer-owned validation reruns. Deterministic findings are authoritative. The append-only full "

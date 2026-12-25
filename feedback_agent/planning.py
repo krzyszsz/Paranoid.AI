@@ -19,6 +19,7 @@ from .prompts import (
     VALIDATION_FIT_CHECK,
     _review_payload_text,
     _review_prompt_guidance,
+    _review_shape,
 )
 from .protocol import (
     HARNESS_PROTOCOL_ERROR_STATUS,
@@ -358,28 +359,17 @@ class Planning(WorkflowComponent):
             "web_research_evidence": self.agent.web_research_result,
             "default_quality_policy": self.agent.environment.default_quality_policy_payload(),
             "execution_environment": self.agent.environment.execution_environment_payload(),
-            "expected_json": {
-                "status": "resolved",
-                "summary": "review summary",
-                "required_changes": [],
-            },
+            "expected_json": _review_shape("resolved | needs_rework | needs_requirements_change | cannot_resolve"),
         }
         raw = self.agent.model_turns.feedback_chat(
             "REQUIREMENTS_REVIEW_PHASE\n"
             "Decide whether the requirements preserve the original request, resolve necessary gaps, and support "
-            "a feasible verifiable plan. Reject concrete ambiguity, contradiction, scope expansion, or missing "
-            "verification strategy. Cross-check refined requirements, final-state constraints, planning confirmation, "
-            "and the embedded plan; reject a mandatory constraint or promised check that the plan leaves to an "
-            "unspecified later phase. Check separately whether an explicit source constraint limits artifact contents "
-            "or retained project paths. A requested-deliverable list alone is not an exclusive path inventory; "
-            "accept a restrictive path policy only when its stated basis identifies an explicit original-request or "
-            "workspace constraint. Detailed step boundaries "
-            "and semantic command adequacy belong to the separate "
-            "plan-validation phase; do not reject otherwise sound requirements merely to prescribe a preferred "
-            "validator. Apply the supplied environment, quality, and research context only under its stated "
-            "conditions. Request a specific assumption when it can safely resolve a gap; otherwise "
-            "use one of needs_rework, needs_requirements_change, or cannot_resolve. Use resolved only when the "
-            "current requirements are adequate. Do not invent a replacement interface.\n"
+            "a feasible, verifiable plan. Check the embedded plan covers every mandatory constraint and promised "
+            "check. Flag material ambiguity, contradictions or added scope. Distinguish content limits from path "
+            "limits: a list of deliverables alone does not ban other paths. Require an explicit request or "
+            "workspace rule for that restriction. Detailed step boundaries and semantic command adequacy belong "
+            "to the separate plan-validation phase. Apply environment, quality and research policies only where "
+            "relevant. Do not invent a replacement interface.\n"
             f"{_review_prompt_guidance(ORIGINAL_REQUEST_FIT_CHECK_GUIDANCE)}\n"
             + _review_payload_text(prompt, REVIEW_PAYLOAD_DECISION_GATE),
             critical_reasoning=critical_reasoning,
@@ -525,11 +515,7 @@ class Planning(WorkflowComponent):
             "plan": self.agent.plan_steps,
             "deterministic_structural_findings": structural_findings,
             "checks": self.plan_validation_prompt_checks(),
-            "expected_json": {
-                "status": "<resolved | needs_plan_change | needs_requirements_change | cannot_resolve>",
-                "summary": "review summary",
-                "required_changes": ["correction if needed"],
-            },
+            "expected_json": _review_shape("resolved | needs_plan_change | needs_requirements_change | cannot_resolve"),
         }
         if deterministic_blockers:
             if index > 1 and set(deterministic_blockers).issubset(set(validation_command_findings)):
@@ -543,11 +529,10 @@ class Planning(WorkflowComponent):
         raw = self.agent.model_turns.feedback_chat(
             "PLAN_VALIDATION_PHASE\n"
             "Confirm that the plan preserves the original request, including explicit exclusions and final-state "
-            "limits, and is feasible, ordered, proportionate, and verifiable. Each step needs a real boundary and "
-            "evidence that tests what it owns. Treat "
+            "limits, and is feasible, ordered, proportionate, and verifiable. Judge the proposed checks, "
+            "not results from future work. Treat "
             "deterministic findings as authoritative observations; otherwise identify only concrete semantic or "
-            "planning gaps. Set status to exactly resolved, needs_plan_change, needs_requirements_change, or "
-            "cannot_resolve. A retained-path conflict needs requirements change when the original request requires "
+            "planning gaps. A retained-path conflict needs requirements change when the original request requires "
             "that artifact but the accepted path policy excludes it; it needs plan change when the path is only an "
             "unnecessary helper.\n"
             f"{_review_prompt_guidance(PLAN_SCOPE_RULES, ORIGINAL_REQUEST_FIT_CHECK_GUIDANCE, self.agent.runbook.harness_state_file_guidance())}\n"
@@ -579,8 +564,8 @@ class Planning(WorkflowComponent):
             "steps are coherent boundaries in executable dependency order",
             "persistent_paths declares every path retained by a step and does not both require and forbid an acceptance artifact",
             "relative plan and validation paths use execution_environment.workspace_cwd rather than a guessed parent directory",
-            "each step has acceptance criteria and proportional evidence for its user-facing surface",
-            "each explicitly listed success or failure class has direct evidence or one inspected common mechanism that covers it",
+            "each step has acceptance criteria and a planned check for its user-facing surface",
+            "the proposed checks cover each requested success or failure class, directly or through a shared mechanism",
             "validation checks semantics, can fail on a plausible wrong result, and requires exact representation only when requested",
             "validation is observational and leaves no persistent byproducts",
             "replayable checks survive the last step; intentional intermediate checks set final_state false",
@@ -614,14 +599,11 @@ class Planning(WorkflowComponent):
         """Let the implementation model repair the plan while preserving context."""
         prompt = (
             f"PLAN_REFINEMENT_PHASE iteration={index}\n"
-            "Revise only the ordered plan so every step has a distinct boundary and is verifiable. "
-            "Keep requirements unless the review explicitly says they must change.\n"
-            "Return the plan/refined planning confirmation contract below; do not repeat "
-            "the full requirements list unless those details are needed for clarity. Apply the shared plan-scope "
-                "and validation-command rules in the contract below.\n"
-                f"{SELF_CHECK_GUIDANCE}\n"
-                f"{ANTI_TUNNEL_VISION_GUIDANCE}\n"
-                f"{self.agent.environment.execution_environment_guidance()}\n"
+            "Revise the ordered plan so every step has a distinct boundary and is verifiable. "
+            "Return only plan and planning_confirmation. Record unresolved constraints in remaining_risks.\n"
+            f"{SELF_CHECK_GUIDANCE}\n"
+            f"{ANTI_TUNNEL_VISION_GUIDANCE}\n"
+            f"{self.agent.environment.execution_environment_guidance()}\n"
             f"{self.agent.runbook.harness_state_file_guidance()}\n"
             f"Requirements summary: {self.agent.context.requirements_summary_for_prompt()}\n"
             f"Current plan: {json.dumps(self.agent.plan_steps)}\n"

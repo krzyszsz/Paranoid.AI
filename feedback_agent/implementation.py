@@ -492,14 +492,10 @@ class Implementation(WorkflowComponent):
                 "reliably; do not edit a correct artifact merely to make the attempt look different.\n"
             )
         instruction = (
-            "Apply this step review in the next attempt. "
-            "Keep previous requirements, analysis, plan validation, repair history, and this step context in mind. "
-            "Summarize what remains incomplete and complete those gaps if possible. Request a command for each "
-            "rejected validation gap when terminal execution is appropriate; otherwise leave a concrete artifact "
-            "that the reviewer can inspect under the accepted validation method. Do not rely on plan_note claims "
-            "for evidence. If the plan "
-            "is now stale, impossible, or no longer useful, request "
-            "needs_plan_change instead of burning attempts on it.\n"
+            "Check the review against the request, current evidence and repair history. Resolve supported gaps. "
+            "Choose the smallest useful checks when terminal execution is appropriate; otherwise provide a "
+            "concrete artifact that the reviewer can inspect under the accepted validation method. "
+            "A plan_note is not proof. If the plan no longer fits, request needs_plan_change.\n"
             + deterministic_note
             + progress_checkpoint
         )
