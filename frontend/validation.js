@@ -26,7 +26,15 @@ export function budgetError({ context, budget, critical }, external) {
     return `Critical budget cannot exceed ${max} with these settings.`;
 }
 
-export function numericEdit(raw, name, spec, optional, options, external) {
+export function numericEdit(
+  raw,
+  name,
+  spec,
+  optional,
+  options,
+  external,
+  mode = "harness",
+) {
   if (raw === "" && optional) return { value: null };
   const [, , min, max = 1000000, step = 1] = spec;
   const integer = step === 1;
@@ -43,6 +51,25 @@ export function numericEdit(raw, name, spec, optional, options, external) {
     };
   const next = { ...options, [name]: value };
   if (next.pushbacks === 0 && next.compromises === 0)
-    return { error: "Keep at least one strict or compromise review." };
+    return {
+      error:
+        name === "pushbacks"
+          ? "Keep at least one review. To switch, allow two implementation attempts, one strict and one compromise review first."
+          : "Keep at least one strict or compromise review.",
+    };
+  if (!["context", "budget", "critical"].includes(name)) return { value };
+  // A hidden limit must never block editing a visible one. Reset only
+  // incompatible dormant values, atomically with the edit, and explain why.
+  const off = !external && next.thinking === "off";
+  if ((off || mode !== "harness") && budgetError(next, external)) {
+    const reset = { critical: 0 };
+    if (off && next.budget > next.context - 2049) reset.budget = 0;
+    if (!budgetError({ ...next, ...reset }, external))
+      return {
+        value,
+        reset,
+        notice: "Inactive thinking limits no longer fit. Reset to automatic.",
+      };
+  }
   return { value, error: budgetError(next, external) };
 }

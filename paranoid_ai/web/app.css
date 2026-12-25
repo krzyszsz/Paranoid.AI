@@ -430,6 +430,14 @@ h2 {
   display: inline;
   margin-right: 6px;
 }
+.field:has(input:disabled) label,
+.field input:disabled {
+  color: var(--sub);
+}
+.field input:disabled {
+  cursor: not-allowed;
+  background: var(--base);
+}
 #settings,
 #stopDrawer {
   display: none;

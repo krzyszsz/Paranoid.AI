@@ -298,7 +298,6 @@ export function profile({
   ...settings
 }) {
   return {
-    memory: 48,
     ...(thinking_levels && { thinking: "high" }),
     top_k: 20,
     top_p: 0.95,
@@ -308,6 +307,8 @@ export function profile({
     layers: 999,
     lazy: false,
     ...settings,
+    // This is the server cap, not the machine's advertised memory tier.
+    memory: Math.min(settings.memory ?? 46, 46),
   };
 }
 export const modelName = (file) =>

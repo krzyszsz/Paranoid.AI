@@ -22,6 +22,7 @@ import {
 } from "./session.js";
 import { Sidebar, Library, Host } from "./Settings.jsx";
 import { Chat } from "./Chat.jsx";
+import { taskSettings } from "./settings.js";
 
 class Workspace extends Component {
   revision = 0;
@@ -367,8 +368,11 @@ class Workspace extends Component {
       ({ permissions }) => ({
         preset,
         options,
+        error: "",
+        validationError: "",
         externalApi: null,
         apiOptions: null,
+        apiPermissions: null,
         permissions: isolated
           ? { external: false, access: false, internet: false }
           : { ...permissions, external: false },
@@ -392,12 +396,17 @@ class Workspace extends Component {
     );
   };
   setExternalApi = (externalApi) =>
-    this.setState(({ apiOptions, options }) => ({
+    this.setState(({ apiOptions, apiPermissions, options, permissions }) => ({
       externalApi,
-      // A tab-local API has no local thinking budget or model constraints.
+      // API credentials, sampling and permission edits stay in this tab.
       apiOptions: apiOptions ?? { ...profile(options), budget: 0, critical: 0 },
+      apiPermissions: apiPermissions ?? { ...permissions, external: true },
       error: "",
     }));
+  editProfile = (key, apiKey) =>
+    this.state.externalApi
+      ? (fn) => this.setState((state) => ({ [apiKey]: fn(state[apiKey]) }))
+      : this.editSelection(key);
   notify = (notice, field) => {
     clearTimeout(this.noticeTimer);
     const below = field?.getBoundingClientRect().top < window.innerHeight / 2;
@@ -436,12 +445,17 @@ class Workspace extends Component {
     // A CLI task may omit default options. Keep the exact wire snapshot
     // for conflict detection and only supply defaults to the editor.
     const options = state.options && profile(state.options);
+    const editor = {
+      options: state.apiOptions ?? options,
+      permissions: state.apiPermissions ?? state.permissions,
+    };
     const status = connection ? "Offline" : info?.status || "Connecting";
     const command = state.command?.id === info?.active && state.command?.action;
     const props = {
       ...state,
       error: state.validationError || state.error,
-      options: state.apiOptions ?? options,
+      ...editor,
+      task: info && taskSettings({ ...state, ...editor }),
       selection: this.selection,
       notify: this.notify,
       choice:
@@ -517,15 +531,8 @@ class Workspace extends Component {
               setExternalApi={this.setExternalApi}
               refresh={this.refresh}
               setProject={this.set("project")}
-              setPermissions={this.editSelection("permissions")}
-              setOptions={
-                state.externalApi
-                  ? (fn) =>
-                      this.setState(({ apiOptions }) => ({
-                        apiOptions: fn(apiOptions),
-                      }))
-                  : this.editSelection("options")
-              }
+              setPermissions={this.editProfile("permissions", "apiPermissions")}
+              setOptions={this.editProfile("options", "apiOptions")}
               select={this.select}
               setPreset={this.editSelection("preset")}
               openHost={() =>

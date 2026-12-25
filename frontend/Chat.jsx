@@ -132,6 +132,7 @@ export function Chat({
   api,
   options,
   permissions,
+  task,
   choice,
   operation,
   control,
@@ -169,28 +170,18 @@ export function Chat({
     if (blocked || uploading) return;
     if (!prompt.trim()) return document.querySelector("#prompt").focus();
     if (prompt.length > 262144) return;
-    if (external && !permissions.internet)
-      throw Error(
-        "Enable Internet under Permissions to use external inference.",
-      );
+    if (task.error) return;
     if (
       externalApi &&
       (!externalApi.base_url.trim() || !externalApi.model.trim())
     )
       throw Error("Enter the API base URL and model ID under Model.");
     if (needsInstall) return manage();
-    const files = attachments.filter((name) =>
-      prompt.includes("/project/" + name),
-    );
     await start("run", {
-      ...options,
-      ...permissions,
-      ...(externalApi && { external: true, external_api: externalApi }),
-      mode,
+      ...task.settings,
       project,
       prompt,
       parent,
-      attachments: files,
     });
     setAttachments((current) =>
       current.filter((name) => !attachments.includes(name)),
@@ -208,6 +199,10 @@ export function Chat({
       );
     if (!permissions.access || !project)
       throw Error("Attachments require a project with file access.");
+    if (!task.images)
+      throw Error(
+        "This model has no vision adapter. Choose a vision preset first.",
+      );
     setUploading(true);
     try {
       for (const file of files) {
@@ -378,6 +373,7 @@ export function Chat({
             (prompt.length > 262144 &&
               "Draft too large to sync or send. Shorten it to 262,144 characters or use a project file.") ||
             error ||
+            (!blocked && task.error) ||
             (info.recovery_required &&
               (info.error ||
                 "Restart the controller to recover before running a task.")) ||
@@ -425,9 +421,17 @@ export function Chat({
           />
           <div class="tools">
             <button
-              title="Attach project image"
+              title={
+                !task.images
+                  ? "Select a model with image support"
+                  : !permissions.access
+                    ? "Enable project image access first"
+                    : "Attach project image"
+              }
               id="attach"
-              disabled={uploading || !permissions.access || blocked}
+              disabled={
+                uploading || !permissions.access || !task.images || blocked
+              }
               onClick={() => document.querySelector("#image").click()}
             >
               <Paperclip />
@@ -443,7 +447,11 @@ export function Chat({
             <div class="mode" role="radiogroup" aria-label="Mode">
               {[
                 ["direct", Zap, "One response without tools"],
-                ["direct-tools", SquareTerminal, "Run Docker commands without review"],
+                [
+                  "direct-tools",
+                  SquareTerminal,
+                  "Run Docker commands without review",
+                ],
                 ["harness", Layers, "Plan, check commands, review and repair"],
               ].map(([key, Icon, title]) => (
                 <label key={key} title={title}>
@@ -473,7 +481,9 @@ export function Chat({
               <button
                 id="send"
                 title={needsInstall ? "Install model first" : "Run task"}
-                disabled={uploading || blocked || prompt.length > 262144}
+                disabled={
+                  uploading || blocked || !!task.error || prompt.length > 262144
+                }
                 onClick={submit}
               >
                 {needsInstall ? <Download /> : <ArrowUp />}
@@ -504,7 +514,7 @@ export function Chat({
             {external
               ? "External"
               : (options.lazy ? "SSD · " : "") +
-                Number(options.context).toLocaleString("en-US") +
+                Number(task.settings.context).toLocaleString("en-US") +
                 " ctx"}
           </span>
         </div>

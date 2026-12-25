@@ -59,8 +59,8 @@ Keep **Internet** on. The worker must be able to reach the server. For an
 engine on the Docker host, try `http://host.docker.internal:8000/v1` and allow
 connections from Docker. Use HTTPS for remote servers. Only use trusted
 endpoints: they receive prompts, attached images and any project content
-or command output included in the conversation. The UI keeps credentials in the current tab until
-reload or a connection change.
+or command output included in the conversation. API credentials and settings
+stay in the current tab. Changing API permissions doesn't grant access to local models.
 
 For the CLI, pass a private JSON file to `--settings` as in [Scheduled jobs](#scheduled-jobs):
 
@@ -180,7 +180,8 @@ to limit the notes available during analysis. Only Harness consults skills.
 **Advanced > Thinking depth** defaults to **High** on every built-in preset.
 Use `"thinking": "high"` in CLI settings. Depth asks for a reasoning style;
 `budget` and `critical` control the token allowances separately. Choosing
-**Off** where supported keeps the saved budgets for when you turn it back on.
+**Off** keeps the budgets for later. If you change the context or budget
+and an inactive limit no longer fits, the editor tells you and resets it to automatic.
 
 The menu shows only supported levels. High uses `high` on
 [Qwen4](https://huggingface.co/Qwen/Qwen4-35B-A3B),
@@ -240,7 +241,10 @@ the model and task worker do not. Only install trusted code on a machine
 you control. Tabs using the private link share a workspace. The controller
 accepts one task at a time, including CLI jobs.
 
-- **Direct** makes one model call with no tools. **Direct + tools** runs
+- **Direct** makes one model call without mounting the project. The worker
+  only needs network access for external inference. Attached images are
+  sent with the prompt; a missing local vision adapter may need a download.
+- **Direct + tools** runs
   commands immediately. **Harness** reviews commands before execution.
   Both run tools in a disposable container without human approval. By default, tools
   can delete project files and send contents online. You can disable file
@@ -287,7 +291,7 @@ This setting is separate from Internet access for tools.
 transmit secrets. Browser permissions do not apply. Never use untrusted
 prompts, projects or models. The model runs in Docker; commands run as you.
 
-To grant host access on Linux, select an installed local model, open **Host
+To grant host access on Linux, choose **Harness** with an installed local model, open **Host
 execution**, enter the task and choose a terminal approval mode:
 
 - **Ask every time** (default): review each model command and proposed file

@@ -235,7 +235,9 @@ def configure(data, endpoint):
     }
     if "external_api" in data:
         # Local loading and thinking settings must not constrain a remote backend.
-        data.update(budget=0, critical=0, top_k=0, mtp=False)
+        data.update(budget=0, critical=0, top_k=0)
+    if data.get("external"):
+        data.update(file="server", mtp=False)
     context = integer(data, "context", 8192, 1048576)
     for key in ("deadline_minutes", "request_minutes"):
         if data.get(key) is not None:
@@ -272,11 +274,14 @@ def configure(data, endpoint):
         raise ValueError("Temperature must be between 0 and 2")
     if type(top_p) not in (int, float) or not 0 < top_p <= 1:
         raise ValueError("Top P must be greater than 0 and at most 1")
+    # Direct reads the submitted text and image bytes, not files. Only the
+    # controller needs network access to install a missing vision adapter.
+    tools = data["mode"] in TOOL_MODES
     return dict(
         mode=data["mode"],
-        internet=data["internet"],
+        internet=data["internet"] and (tools or bool(data.get("external"))),
         tool_limit=tool_limit,
-        access=data["access"],
+        access=data["access"] and tools,
         config=dict(
             skills=skill_allowlist(data.get("skills")),
             project_design=dict(title=name(data["project"]), prompt=prompt),
@@ -289,7 +294,7 @@ def configure(data, endpoint):
                 temperature=temperature,
                 top_k=integer(data, "top_k", 0, 500),
                 top_p=top_p,
-                min_p=min_p(data["file"]),
+                min_p=None if data.get("external") else min_p(data["file"]),
                 retry_attempts=retry_limit(data, "request_attempts"),
                 request_timeout_seconds=(data.get("request_minutes") or 0) * 60,
                 reasoning_budget_tokens=budget,
@@ -731,7 +736,7 @@ class Runtime:
             raise RuntimeError("Stop the other model server before running")
         project = self.root / "projects" / data["project"]
         owner = self.root.stat()
-        if data["access"]:
+        if job["access"]:
             if project.is_symlink():
                 raise ValueError("Project cannot be a symlink")
             project.mkdir(exist_ok=True)
@@ -771,7 +776,7 @@ class Runtime:
                 "feedback_agent.worker",
             )
             self.worker = worker
-            if data["internet"]:
+            if job["internet"]:
                 docker("network", "connect", "bridge", worker)
             if cancel.is_set():
                 return

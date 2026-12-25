@@ -7,6 +7,7 @@ import {
   useState,
 } from "preact/hooks";
 import { budgetError, numericEdit, projectName } from "./validation.js";
+import { inactiveReason, toolRetries } from "./settings.js";
 import {
   FolderOpen,
   Folder,
@@ -27,13 +28,7 @@ import {
   LoaderCircle,
   Pause,
 } from "lucide-preact";
-import {
-  modelCard,
-  modelName,
-  chooseModel,
-  profile,
-  retryDefaults,
-} from "./session.js";
+import { modelName, chooseModel, profile, retryDefaults } from "./session.js";
 
 const fields = {
   context: [
@@ -94,9 +89,9 @@ const fields = {
   ],
   memory: [
     "Server limit (GiB)",
-    "Limits system memory for the model server, not the size of the model. Docker caps this at 46 GiB even if you enter more. GPU memory may be counted separately.",
+    "Docker limits the model server to this much system memory (up to 46 GiB). The preset name refers to the whole machine's budget. GPU memory may be counted separately.",
     4,
-    48,
+    46,
   ],
 };
 const retryFields = {
@@ -147,7 +142,7 @@ const retryFields = {
   ],
   request_attempts: [
     "Model request attempts",
-    "Tries per model call, including the first, for temporary connection or server failures. This does not restart the task.",
+    "Tries per regular model call, including the first, for temporary connection or server failures. This does not restart the task.",
     1,
   ],
   compaction_retries: [
@@ -174,7 +169,7 @@ function DraftInput({ id, label, value, validate, commit, ...props }) {
       edit(null);
       notify(label + " changed in the workspace. Draft discarded.");
     }
-  }, [accepted, id === "project" ? null : scope]);
+  }, [accepted, id === "project" ? null : scope, props.disabled]);
   return (
     <input
       {...props}
@@ -194,7 +189,7 @@ function DraftInput({ id, label, value, validate, commit, ...props }) {
         } else if (e.key === "Enter") e.currentTarget.blur();
       }}
       onBlur={(e) => {
-        if (draft === null) return;
+        if (draft === null || props.disabled) return;
         edit(null);
         if (result.error) {
           notify(
@@ -202,8 +197,8 @@ function DraftInput({ id, label, value, validate, commit, ...props }) {
             e.currentTarget,
           );
         } else {
-          notify("");
-          if (result.value !== value) commit(result.value);
+          notify(result.notice || "");
+          if (result.value !== value) commit(result.value, result.reset);
         }
       }}
     />
@@ -212,11 +207,8 @@ function DraftInput({ id, label, value, validate, commit, ...props }) {
 
 function NumberField({ name, spec, options, set, optional = false }) {
   const [label, hint] = spec;
-  const { external } = useContext(EditContext);
-  const inactive =
-    !external &&
-    options.thinking === "off" &&
-    (name === "budget" || name === "critical");
+  const { external, mode } = useContext(EditContext);
+  const inactive = inactiveReason(name, options, external);
   return (
     <div class="field">
       <label for={name}>
@@ -226,8 +218,7 @@ function NumberField({ name, spec, options, set, optional = false }) {
       <Help
         text={
           inactive
-            ? "Thinking is off. This limit is saved for when you turn it back on. " +
-              hint
+            ? inactive + " " + hint
             : name in retryDefaults
               ? hint + " " + unlimitedWarning
               : hint
@@ -235,14 +226,16 @@ function NumberField({ name, spec, options, set, optional = false }) {
       />
       <DraftInput
         id={name}
+        disabled={!!inactive}
+        aria-description={inactive}
         label={label}
         inputMode={spec[4] ? "decimal" : "numeric"}
         placeholder={optional ? "No limit" : undefined}
         value={options[name]}
         validate={(raw) =>
-          numericEdit(raw, name, spec, optional, options, external)
+          numericEdit(raw, name, spec, optional, options, external, mode)
         }
-        commit={(value) => set(name, value)}
+        commit={(value, reset) => set(name, value, reset)}
       />
     </div>
   );
@@ -250,7 +243,7 @@ function NumberField({ name, spec, options, set, optional = false }) {
 
 function RetryLimits({ options, set, setOptions }) {
   const unlimited = Object.keys(retryDefaults).filter(
-    (key) => options[key] === null,
+    (key) => options[key] === null && !inactiveReason(key, options),
   ).length;
   const summary =
     options.retries === 1 ? "No restart" : options.retries + " plans";
@@ -653,18 +646,16 @@ function ThinkingDepth({ levels, value, change }) {
 }
 
 export function Sidebar(props) {
-  const { options, permissions, preset, externalApi, notify } = props;
-  const scope = externalApi
-    ? "api"
-    : JSON.stringify([
-        preset,
-        options.file,
-        options.vram,
-        permissions.external,
-      ]);
+  const { options, choice, mode, preset, externalApi, notify } = props;
+  const scope = JSON.stringify([
+    mode,
+    externalApi
+      ? "api"
+      : [preset, options.file, options.vram, choice.external, options.thinking],
+  ]);
   return (
     <EditContext.Provider
-      value={{ scope, notify, external: permissions.external }}
+      value={{ scope, notify, mode, external: choice.external }}
     >
       <Settings {...props} />
     </EditContext.Provider>
@@ -694,13 +685,16 @@ function Settings({
   visible,
   operation,
   choice,
+  task,
   blocked,
   manage,
   openHost,
 }) {
   const profiles = { ...info.presets, ...info.custom };
-  const card = modelCard(info, options.file);
-  const set = (name, value) => setOptions((old) => ({ ...old, [name]: value }));
+  const { card, active, tools, images, network } = task;
+  const endpoint = choice.external && !externalApi;
+  const set = (name, value, reset) =>
+    setOptions((old) => ({ ...old, [name]: value, ...reset }));
   const location = info.host + "/projects/" + project;
   const [copied, copy] = useState(false);
   const files = [
@@ -710,7 +704,6 @@ function Settings({
     setPermissions((old) => ({ ...old, [key]: value }));
   const chooseFile = (file) => {
     if (file === "external-api") {
-      permission("external")(false);
       setExternalApi({
         base_url: "",
         model: "",
@@ -719,7 +712,8 @@ function Settings({
       });
       return;
     }
-    if (externalApi && file === localOptions.file)
+    if (file === "endpoint") return;
+    if (choice.external && file === localOptions.file)
       return select(preset, localOptions);
     select(...chooseModel(profiles, localOptions, file));
   };
@@ -756,7 +750,7 @@ function Settings({
       </h3>
       <div class="field">
         <label for="project">Project</label>
-        <Help text="The folder inside data/projects that tools may edit. Use a short name with letters, numbers, dots, dashes or underscores. New folders are created on first use." />
+        <Help text="The folder inside data/projects for this conversation and its images. Only modes with tools and project access can edit its files. Use letters, numbers, dots, dashes or underscores." />
         <DraftInput
           id="project"
           label="Project"
@@ -793,7 +787,7 @@ function Settings({
         <Cpu />
         Inference
       </h3>
-      <div class="field" hidden={!!externalApi}>
+      <div class="field" hidden={choice.external}>
         <label for="preset">Memory preset</label>
         <Help text="VRAM means dedicated graphics memory. Hybrid presets also need system RAM and an SSD. RAM presets target shared memory. These are budgets, not hard GPU limits or download sizes. B means billions of model parameters." />
         <select
@@ -837,7 +831,7 @@ function Settings({
           )}
         </select>
       </div>
-      {!externalApi && card && (
+      {card && (
         <div id="modelCard">
           {card.description}{" "}
           <a
@@ -854,10 +848,13 @@ function Settings({
         <Help text="Choose a model for the next task. Send your first prompt to download it or install it in Manage models. One local model loads at a time and unloads when the task ends. External API uses another server." />
         <select
           id="file"
-          title={externalApi ? "External API" : options.file}
-          value={externalApi ? "external-api" : options.file}
+          title={choice.external ? choice.name : options.file}
+          value={
+            externalApi ? "external-api" : endpoint ? "endpoint" : options.file
+          }
           onChange={(e) => chooseFile(e.target.value)}
         >
+          {endpoint && <option value="endpoint">Configured server</option>}
           <option value="external-api">External API</option>
           {files.map((k) => (
             <option key={k} value={k}>
@@ -872,6 +869,11 @@ function Settings({
           ))}
         </select>
       </div>
+      {endpoint && (
+        <p class="api-note">
+          The server selects the model. Only request settings apply.
+        </p>
+      )}
       {externalApi && (
         <ApiFields connection={externalApi} change={setExternalApi} />
       )}
@@ -888,7 +890,7 @@ function Settings({
         id="manage"
         onClick={manage}
         disabled={blocked}
-        hidden={!!externalApi}
+        hidden={choice.external}
       >
         <PackageOpen />
         Manage models
@@ -897,33 +899,59 @@ function Settings({
         <ShieldCheck />
         Permissions
       </h3>
-      {!externalApi && card?.isolated && (
+      {tools && card?.isolated && (
         <p class="riskNote">
           Uncensored model. Keep files and Internet off for a disposable
           workspace.
         </p>
       )}
-      <Toggle
-        id="access"
-        checked={permissions.access}
-        onChange={permission("access")}
-        label="Project files"
-        help="Direct + tools and Harness can modify the selected folder. Off uses temporary storage. Direct only receives your prompt, selected history and attached images."
-      />
-      <Toggle
-        id="internet"
-        checked={permissions.internet}
-        onChange={permission("internet")}
-        label="Internet"
-        help="Tools may send project contents online. Off isolates the worker from external networks. This does not affect model downloads or who can open the Web UI."
-      />
+      {(tools || images) && (
+        <Toggle
+          id="access"
+          checked={permissions.access}
+          onChange={permission("access")}
+          label={tools ? "Project files" : "Project images"}
+          help={
+            tools
+              ? "Tools can modify the selected folder. Off uses temporary storage and disables file attachments."
+              : "Allow images to be saved in this project and sent with your prompt. Direct cannot browse the folder. In modes with tools, this switch grants project file access."
+          }
+        />
+      )}
+      {network && (
+        <Toggle
+          id="internet"
+          checked={permissions.internet}
+          onChange={permission("internet")}
+          label={
+            choice.external
+              ? "Internet (required)"
+              : tools
+                ? "Internet"
+                : "Vision download"
+          }
+          help={
+            choice.external
+              ? "Required to reach the external server. The worker and any tools will have network access."
+              : tools
+                ? "Tools may send project contents online. Off isolates the worker and prevents missing image adapters from downloading. Main model downloads and Web UI access are separate."
+                : "Allow downloading a missing image adapter. Direct stays offline. In modes with tools, this switch grants Internet access."
+          }
+        />
+      )}
+      {!tools && !images && (
+        <p class="api-note">Text only. No tools or vision adapter.</p>
+      )}
+      {choice.external && !permissions.internet && (
+        <p class="riskNote">Enable Internet to use external inference.</p>
+      )}
       <details>
         <summary>Advanced</summary>
         {[
           [
             "deadline_minutes",
             "Task deadline (min)",
-            "Stops the whole task, including model loading and reviews. Leave blank for no deadline.",
+            "Stops the whole task, including model loading but not the initial download. Leave blank for no deadline.",
           ],
           [
             "request_minutes",
@@ -952,8 +980,12 @@ function Settings({
             value={permissions.external ? "external" : "local"}
             onChange={(e) => {
               const external = e.target.value === "external";
-              const error = budgetError(options, external);
-              if (error) return notify("Engine unchanged. " + error);
+              const error =
+                mode === "harness" && budgetError(options, external);
+              if (error) {
+                e.target.value = permissions.external ? "external" : "local";
+                return notify("Engine unchanged. " + error);
+              }
               permission("external")(external);
             }}
           >
@@ -967,14 +999,14 @@ function Settings({
             </option>
           </select>
         </div>
-        {!choice.external && card?.thinking_levels && (
+        {card?.thinking_levels && (
           <ThinkingDepth
             levels={card.thinking_levels}
             value={options.thinking}
             change={set}
           />
         )}
-        {!externalApi && (
+        {!choice.external && (
           <Toggle
             id="lazy"
             label="On-demand weights"
@@ -984,40 +1016,45 @@ function Settings({
           />
         )}
         <div id="numbers">
+          {task.settings.context < options.context && (
+            <p class="api-note" id="imageContext">
+              With images: {task.settings.context.toLocaleString("en-US")}{" "}
+              context tokens.
+            </p>
+          )}
           {Object.entries(fields)
-            .filter(
-              ([key]) =>
-                !externalApi ||
-                ![
-                  "budget",
-                  "critical",
-                  "top_k",
-                  "batch",
-                  "layers",
-                  "cache",
-                  "memory",
-                ].includes(key),
-            )
+            .filter(([key]) => active(key))
             .map(([name, spec]) => (
               <NumberField key={name} {...{ name, spec, options, set }} />
             ))}
-          {mode === "direct-tools" && (
-            <NumberField
-              {...{ options, set }}
-              name="tool_limit"
-              spec={[
-                "Tool call limit",
-                "Maximum command requests per task. The model can still answer after the last call. " + unlimitedWarning,
-                1,
-              ]}
-              optional
-            />
+          {active("tool_limit") && (
+            <>
+              <NumberField
+                {...{ options, set }}
+                name="tool_limit"
+                spec={[
+                  "Tool call limit",
+                  "Maximum command requests per task. The model can still answer after the last call. " +
+                    unlimitedWarning,
+                  1,
+                ]}
+                optional
+              />
+              {toolRetries.map((name) => (
+                <NumberField
+                  key={name}
+                  optional
+                  spec={retryFields[name]}
+                  {...{ name, options, set }}
+                />
+              ))}
+            </>
           )}
           {mode === "harness" && (
             <RetryLimits {...{ options, set, setOptions }} />
           )}
         </div>
-        {!externalApi && card?.dflash && (
+        {card?.dflash && (
           <Toggle
             id="dflash"
             checked={options.dflash}
@@ -1026,7 +1063,7 @@ function Settings({
             help="A companion model drafts several tokens at a time. Turn it off to reduce memory use or compare speed."
           />
         )}
-        {!externalApi && card?.mtp !== false && (
+        {!choice.external && card?.mtp !== false && (
           <Toggle
             id="mtp"
             checked={options.mtp}
@@ -1042,7 +1079,7 @@ function Settings({
             change={(ids) => set("skills", ids)}
           />
         )}
-        <button id="savePreset" onClick={save} hidden={!!externalApi}>
+        <button id="savePreset" onClick={save} hidden={choice.external}>
           <Bookmark />
           Save preset
         </button>
@@ -1064,7 +1101,7 @@ function Settings({
         id="hostReview"
         onClick={openHost}
         disabled={blocked}
-        hidden={!!externalApi || permissions.external}
+        hidden={choice.external || mode !== "harness"}
       >
         <Terminal />
         Host execution

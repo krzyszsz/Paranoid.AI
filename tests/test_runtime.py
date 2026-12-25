@@ -66,10 +66,13 @@ def controller(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("internet", [True, False])
 @pytest.mark.parametrize("access", [True, False])
-def test_independent_permissions_at_docker_boundary(controller, internet, access):
+@pytest.mark.parametrize("mode", ["harness", "direct-tools", "direct"])
+def test_independent_permissions_at_docker_boundary(controller, internet, access, mode):
     runner, cancel, proc = controller
     log = Mock()
-    runner.run(options(internet=internet, access=access, token="private"), log, cancel)
+    runner.run(options(mode=mode, internet=internet, access=access, token="private"), log, cancel)
+    mount = access and mode != "direct"
+    bridge = internet and mode != "direct"
     commands = [c.args for c in runtime.docker.call_args_list]
     inference = next(
         args for args in commands if args[0] == "create" and runtime.MODEL in args
@@ -82,12 +85,13 @@ def test_independent_permissions_at_docker_boundary(controller, internet, access
     assert all("projects" not in arg for arg in inference)
     assert all("models" not in arg and "docker.sock" not in arg for arg in create)
     assert runtime.NETWORK in create and runtime.NETWORK in inference
-    assert ("/srv/local/projects/work:/project" in create) == access
-    assert ("--tmpfs" in create) != access
-    assert (("network", "connect", "bridge", "worker-id") in commands) == internet
+    assert ("/srv/local/projects/work:/project" in create) == mount
+    assert ("--tmpfs" in create) != mount
+    assert (("network", "connect", "bridge", "worker-id") in commands) == bridge
     payload = proc.stdin.write.call_args.args[0]
     assert "private" not in payload
-    assert json.loads(payload)["internet"] == internet
+    assert json.loads(payload)["internet"] == bridge
+    assert json.loads(payload)["access"] == mount
     assert [call.args[0] for call in runtime.stop.call_args_list] == [
         "worker-id",
         "inference-id",
@@ -111,6 +115,9 @@ def test_external_api_only_starts_worker_with_auth_on_stdin(controller):
     assert job.pop("api_headers") == {"Authorization": "Bearer test-secret"}
     assert "test-secret" not in json.dumps(job)
     assert job["config"]["implementation_model"]["model"] == "coder"
+    assert not job["access"] and job["internet"]
+    assert "--tmpfs" in worker_args
+    assert ("network", "connect", "bridge", "worker-id") in commands
     assert not job["watch_slot"]
 
 

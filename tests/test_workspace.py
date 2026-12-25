@@ -301,6 +301,17 @@ def test_images_go_to_both_model_transports_but_not_to_logs(
     assert "base64" not in str(messages) + capsys.readouterr().out + json.dumps(config)
 
 
+def test_vision_budget_is_checked_before_starting_a_download_or_claiming_slot(service):
+    app, _ = service
+    raw = b"GIF89a..."
+    file = app.upload({"project": ["work"], "file": ["test.gif"]}, io.BytesIO(raw), len(raw))["file"]
+    data = task(**PRESETS["24"], attachments=[file], prompt="Read /project/" + file,
+                mode="harness", critical=32000)
+    with pytest.raises(ValueError, match="Images limit this model to 49152"):
+        app.action("run", data)
+    assert not app.active and not app.info()["history"] and not app.transfer
+
+
 def test_vision_adapter_is_optional_isolated_and_not_a_model(service):
     app, _ = service
     catalog = app.catalog

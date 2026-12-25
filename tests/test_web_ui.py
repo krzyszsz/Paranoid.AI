@@ -13,6 +13,7 @@ from playwright.sync_api import expect, sync_playwright
 from web_support import Fake
 
 from paranoid_ai.catalog import PRESETS, model_files, shards
+from paranoid_ai.runtime import External, Runtime, configure
 from paranoid_ai.server import Controller
 
 
@@ -210,6 +211,10 @@ def test_preset_project_and_tab_have_distinct_lifetimes(service, page):
     page.click("aside summary")
     expect(page.locator("#engine option[value=external]")).to_be_enabled()
     page.select_option("#engine", "external")
+    expect(page.locator("#file option:checked")).to_have_text("Configured server")
+    for field in ("cache", "layers", "savePreset", "preset", "manage"):
+        expect(page.locator("#" + field)).to_be_hidden()
+    page.select_option("#engine", "local")
     values = {
         "cache": "0",
         "layers": "0",
@@ -474,7 +479,9 @@ def test_unlimited_retry_controls_fit_and_round_trip_without_losing_zero(service
     rng = random.Random(507)
     page.set_viewport_size({"width": 320, "height": 320})
     page.click("#settings")
-    for key in rng.sample(fields, len(fields)):
+    # Unlimited strict review makes the compromise limit inactive.
+    fields.remove("compromises")
+    for key in ["compromises", *rng.sample(fields, len(fields))]:
         page.set_viewport_size({"width": rng.choice([320, 375, 740, 741, 1150]),
                                 "height": rng.choice([320, 385, 520, 680])})
         field = page.locator("#" + key)
@@ -487,7 +494,9 @@ def test_unlimited_retry_controls_fit_and_round_trip_without_losing_zero(service
         expect(help_text).to_contain_text("infinite loops")
         expect(help_text).to_be_in_viewport(ratio=1)
         page.keyboard.press("Escape")
-    expect(page.locator("#retryLimits summary")).to_contain_text("11 unlimited")
+    fields.append("compromises")
+    expect(page.locator("#compromises")).to_be_disabled()
+    expect(page.locator("#retryLimits summary")).to_contain_text("10 unlimited")
     expect(page.locator(".limitNote .danger")).to_contain_text("Not recommended")
     page.set_viewport_size({"width": 1100, "height": 680})
     page.fill("#final_reviews", "0")
@@ -501,7 +510,7 @@ def test_unlimited_retry_controls_fit_and_round_trip_without_losing_zero(service
     page.click("aside > details > summary")
     page.click("#retryLimits summary")
     expect(page.locator("#final_reviews")).to_have_value("0")
-    expect(page.locator("#retryLimits summary")).to_contain_text("10 unlimited")
+    expect(page.locator("#retryLimits summary")).to_contain_text("9 unlimited")
     page.fill("#prompt", "One short reply")
     page.click("#send")
     expect(page.locator("#status")).to_have_text("Finished")
@@ -1138,6 +1147,10 @@ def test_model_library_and_image_permissions(service, page, monkeypatch):
     expect(page.locator("#prompt")).to_have_value("")
     page.check("#access")
     page.evaluate(paste)
+    expect(page.locator("#error")).to_contain_text("no vision adapter")
+    expect(page.locator("#attach")).to_be_disabled()
+    page.select_option("#preset", "48")
+    page.evaluate(paste)
     expect(page.locator("#prompt")).not_to_have_value("")
     assert len(list((app.projects / "sandbox").glob("*.png"))) == 1
 
@@ -1272,6 +1285,8 @@ def test_thinking_depth_follows_preset_and_syncs_only_the_portable_choice(page, 
     expect(depth.locator("option:checked")).to_have_text("High (on)")
     depth.select_option("off")
     expect(page.locator("label[for=budget]")).to_contain_text("inactive")
+    expect(page.locator("#budget")).to_be_disabled()
+    expect(page.locator("#critical")).to_be_disabled()
     page.select_option("#preset", "Qwen38")
     expect(depth.locator("option:checked")).to_have_text("High (xhigh)")
     expect(page.locator("label[for=budget]")).not_to_contain_text("inactive")
@@ -1432,10 +1447,12 @@ def test_external_api_is_tab_local_and_never_leaks_to_a_local_run(page, service)
     for hidden in ("#engine", "#layers", "#budget", "#savePreset", "#mtp"):
         expect(page.locator(hidden)).to_be_hidden()
     page.uncheck("#internet")
-    page.click("#send")
+    expect(page.locator("#send")).to_be_disabled()
     expect(page.locator("#error")).to_contain_text("Enable Internet")
     assert not hasattr(app.runtime, "data")
+    assert app.workspace.state["permissions"]["internet"]
     page.check("#internet")
+    expect(page.locator("#error")).to_be_empty()
     page.click("label:has([value=direct])")
     page.click("#send")
     expect(page.locator("#status")).to_have_text("Finished")
@@ -1586,6 +1603,202 @@ def test_stats_live_history_and_untrusted_chat(page, service):
     )
     expect(page.locator("#output")).to_contain_text("9999")
     expect(page.locator("#stats")).to_have_count(0)
+
+
+def test_mode_engine_matrix_reaches_the_worker_with_visible_settings(page, service, tmp_path):
+    from feedback_agent.config import config_from_dict
+
+    app, _ = service
+    app.runtime.external = "https://configured.example/v1"
+    app.runtime.validate = lambda data: Runtime.validate(app.runtime, data)
+    rng = random.Random(813)
+    scenarios = [(mode, engine) for mode in ("harness", "direct", "direct-tools")
+                 for engine in ("local", "external", "api")]
+    rng.shuffle(scenarios)
+    page.click("aside > details > summary")
+    file = page.input_value("#file")
+    expect(page.locator("#engine option[value=external]")).to_be_enabled()
+    for index, (mode, engine) in enumerate(scenarios):
+        local, tools = engine == "local", mode != "direct"
+        if page.input_value("#file") == "external-api":
+            page.select_option("#file", file)
+        page.select_option("#engine", "local")
+        page.click(f"label:has([value={mode}])")
+        if engine == "api":
+            page.select_option("#file", "external-api")
+            page.fill("#api-base_url", "https://team.example/v1")
+            page.fill("#api-model", "team/coder")
+        elif not local:
+            page.select_option("#engine", "external")
+        for selector in ("#memory", "#layers", "#lazy", "#batch", "#cache", "#mtp",
+                         "#thinking", "#manage", "#savePreset", "#modelCard"):
+            assert page.locator(selector).is_visible() == local, (selector, mode, engine)
+        assert page.locator("#hostReview").is_visible() == (local and mode == "harness")
+        assert page.locator("#critical").is_visible() == (mode == "harness" and engine != "api")
+        assert page.locator("#tool_limit").is_visible() == (mode == "direct-tools")
+        assert page.locator("#internet").is_visible() == (tools or not local)
+        assert page.locator("#skills").is_visible() == (mode == "harness")
+        values = {"temperature": index / 10, "context": 32768 + index, "top_p": 0.88, "request_minutes": 3}
+        if engine != "api":
+            values.update(top_k=0, budget=1024)
+        if local:
+            values.update(memory=36, layers=0, cache=0, batch=384)
+        if mode == "harness":
+            page.locator("#retryLimits").evaluate("e => e.open=true")
+            values.update(retries=4)
+        if mode == "direct-tools":
+            values.update(tool_limit=5)
+        if tools:
+            values.update(request_attempts=6, compaction_retries=0)
+        for key in rng.sample(list(values), len(values)):
+            page.fill("#" + key, str(values[key]))
+            page.press("#" + key, rng.choice(["Tab", "Enter"]))
+        access = rng.choice([False, True])
+        page.locator("#access").set_checked(access)
+        prompt = f"{index}: {mode} via {engine}"
+        page.fill("#prompt", prompt)
+        with page.expect_response("**/run") as response:
+            page.click("#send")
+        assert response.value.ok, response.value.text()
+        expect(page.locator("#output")).to_contain_text(prompt)
+        expect(page.locator("#status")).to_have_text("Finished")
+        data = app.runtime.data
+        assert data["prompt"] == prompt and data["mode"] == mode
+        assert all(data[key] == value for key, value in values.items())
+        assert ("retries" in data) == (mode == "harness")
+        assert ("request_attempts" in data) == tools
+        assert ("tool_limit" in data) == (mode == "direct-tools")
+        if not local:
+            assert not {"file", "mtp", "memory", "batch", "layers", "thinking", "lazy"}.intersection(data)
+        if engine == "api":
+            assert not {"file", "budget", "critical", "top_k"}.intersection(data)
+        remote = None if local else External(data, app.runtime.external)
+        job = configure(data, remote.endpoint if remote else "http://local/v1")
+        if remote:
+            remote.prepare(job)
+        assert job["access"] == (access and tools)
+        assert job["internet"] == (not local or tools)
+        config = config_from_dict(job["config"], tmp_path)
+        model = config.implementation_model
+        assert model.temperature == values["temperature"] and model.top_p == 0.88
+        assert model.context_window == values["context"] and model.request_timeout_seconds == 180
+        assert model.top_k == (None if engine == "api" else 0)
+        assert model.reasoning_budget_tokens == values.get("budget", 0)
+        if tools:
+            assert model.retry_attempts == 6 and config.context_compaction.model_repair_attempts == 0
+        if mode == "direct-tools":
+            assert job["tool_limit"] == 5
+        if mode == "harness":
+            assert config.loop.max_approach_reattempts == 4
+
+
+def test_changes_in_another_tab_disable_stale_edits_and_restore_preferences(service, page):
+    app, url = service
+    other = page.context.new_page()
+    other.goto(url + "/#" + app.key)
+    for tab in (page, other):
+        tab.click("aside > details > summary")
+    page.fill("#critical", "27000")
+    page.press("#critical", "Enter")
+    expect(other.locator("#critical")).to_have_value("27000")
+    page.fill("#budget", "5000")
+    other.select_option("#thinking", "off")
+    expect(page.locator("#budget")).to_be_disabled()
+    expect(page.locator("#budget")).to_have_value("4096")
+    page.click("label[for=budget] + .help button")
+    expect(page.locator(".explanation:popover-open")).to_contain_text("Thinking is off")
+    page.keyboard.press("Escape")
+    other.select_option("#thinking", "high")
+    expect(page.locator("#critical")).to_have_value("27000")
+    page.fill("#critical", "28000")
+    other.click("label:has([value=direct-tools])")
+    expect(page.locator("#critical")).to_have_count(0)
+    page.fill("#context", "32768")
+    page.press("#context", "Enter")
+    expect(page.locator("#settingNotice")).to_contain_text("Reset to automatic")
+    expect(other.locator("#context")).to_have_value("32768")
+    other.click("label:has([value=harness])")
+    expect(page.locator("#critical")).to_have_value("0")
+    page.fill("#budget", "0")
+    page.press("#budget", "Enter")
+    expect(other.locator("#critical")).to_be_disabled()
+    page.click("#retryLimits summary")
+    page.fill("#repairs", "1")
+    page.press("#repairs", "Enter")
+    expect(other.locator("#compromises")).to_be_disabled()
+    expect(page.locator("#repeat_limit")).to_be_disabled()
+    page.click("#resetRetries")
+    expect(other.locator("#compromises")).to_be_enabled()
+    expect(other.locator("#repeat_limit")).to_be_enabled()
+    other.close()
+
+
+def test_image_context_and_permission_are_per_turn_not_preset_edits(page, service, monkeypatch):
+    from paranoid_ai.catalog import projector
+
+    app, _ = service
+    app.runtime.validate = lambda data: Runtime.validate(app.runtime, data)
+    monkeypatch.setenv("PARANOID_DEVICE", "cpu")
+    preset = PRESETS["24"]
+    for part in model_files(preset["file"]):
+        (app.catalog.models / part).touch()
+    (app.catalog.models / projector(preset["file"])[2]).touch()
+    page.reload()
+    page.select_option("#preset", "24")
+    page.click("aside > details > summary")
+    expect(page.locator("#engine option:checked")).to_contain_text("CPU")
+    expect(page.locator("#layers")).to_have_count(0)
+    page.fill("#critical", "32000")
+    page.press("#critical", "Enter")
+    page.locator("#image").set_input_files(
+        dict(name="chart.gif", mimeType="image/gif", buffer=b"GIF89a...")
+    )
+    expect(page.locator("#imageContext")).to_contain_text("49,152")
+    expect(page.locator("#modelConfig")).to_contain_text("49,152")
+    expect(page.locator("#error")).to_contain_text("Critical budget")
+    expect(page.locator("#send")).to_be_disabled()
+    page.press("#prompt", "Control+Enter")
+    assert not app.active and not app.info()["history"]
+    page.click("label:has([value=direct])")
+    expect(page.locator("#error")).to_be_empty()
+    expect(page.locator("label[for=internet]")).to_contain_text("Vision download")
+    page.uncheck("#internet")
+    page.uncheck("#access")
+    expect(page.locator("#send")).to_be_disabled()
+    page.check("#access")
+    page.click("#send")
+    expect(page.locator("#status")).to_have_text("Finished")
+    assert app.runtime.data["images"] and app.runtime.data["context"] == 49152
+    assert app.runtime.data["layers"] == 0 and not app.runtime.data["internet"]
+    expect(page.locator("#modelConfig")).to_contain_text("98,304")
+    expect(page.locator("#internet")).to_have_count(0)
+    page.click("label:has([value=harness])")
+    expect(page.locator("#critical")).to_have_value("32000")
+    page.fill("#prompt", "Text only")
+    page.click("#send")
+    expect(page.locator("#output")).to_contain_text("Text only")
+    assert app.runtime.data["context"] == 98304 and app.runtime.data["critical"] == 32000
+    assert "images" not in app.runtime.data
+
+
+def test_api_grants_do_not_enable_tools_or_network_for_a_local_preset(service, page):
+    app, url = service
+    page.uncheck("#internet")
+    page.uncheck("#access")
+    local = page.input_value("#file")
+    page.select_option("#file", "external-api")
+    page.check("#internet")
+    page.check("#access")
+    other = page.context.new_page()
+    other.goto(url + "/#" + app.key)
+    expect(other.locator("#internet")).not_to_be_checked()
+    expect(other.locator("#access")).not_to_be_checked()
+    page.select_option("#file", local)
+    page.fill("#prompt", "Still offline")
+    page.click("#send")
+    expect(page.locator("#status")).to_have_text("Finished")
+    assert not any(app.runtime.data[key] for key in ("internet", "access", "external"))
+    other.close()
 
 
 def test_direct_tools_mode_settings_and_layout(page, service):

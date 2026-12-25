@@ -275,7 +275,7 @@ class Controller:
                 raise
             self.latest = ident
             running = dict(history=ident)
-            if kind == "run" and "file" in data and "external_api" not in data:
+            if kind == "run" and "file" in data and not data.get("external"):
                 running.update(
                     preset="",  # CLI tasks may have no corresponding saved preset.
                     project=data["project"],
@@ -419,10 +419,7 @@ class Controller:
                             )
                             timer.start()
                         if data.get("images") and not data.get("external"):
-                            limit = image_context(data["file"], data["context"])
-                            if limit != data["context"]:
-                                log(f"Using {limit} context tokens to leave room for the vision adapter.")
-                                data = dict(data, context=limit)
+                            log(f"Using {data['context']} context tokens with the vision adapter.")
                         if not self.cancel.is_set():
                             answer = self.run_worker(data, log)
                     status = "Finished"
@@ -540,6 +537,17 @@ class Controller:
                 self.runtime.validate(data)
                 if data.get("attachments"):
                     data["images"] = attachments.images(self.root, data)
+                    if not data.get("external"):
+                        limit = image_context(data["file"], data["context"])
+                        if limit != data["context"]:
+                            try:
+                                self.runtime.validate(dict(data, context=limit))
+                            except ValueError as exc:
+                                raise ValueError(
+                                    f"Images limit this model to {limit} context tokens. "
+                                    f"Reduce the thinking budgets or remove the image. {exc}"
+                                ) from exc
+                            data = dict(data, context=limit)
                 if parent := data.get("parent"):
                     data["history"] = self.conversations.prior_turns(parent, data)
             else:
