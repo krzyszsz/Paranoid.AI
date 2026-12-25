@@ -150,8 +150,8 @@ test("reviews remain auditable even when malformed", () => {
 });
 test("tool commands and failures are visible but successful output is expandable", () => {
   const turns = transcript(
-    "===== Proposed command =====\n$ cat report\n===== Terminal output (exit 0) =====\nstdout | ok\n" +
-      "===== Terminal output (blocked) =====\nstderr | refused\n===== Assistant =====\nPartial result",
+    "===== Terminal command =====\n$ cat report\n===== Terminal output (exit 0) =====\nstdout | ok\n" +
+      "===== Terminal output (exit 1) =====\nstderr | failed\n===== Assistant =====\nPartial result",
   );
   assert.deepEqual(turns.map((turn) => turn.fold), [false, true, false, false]);
   assert.equal(turns[1].markdown, false);

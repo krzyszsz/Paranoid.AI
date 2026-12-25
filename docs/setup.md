@@ -158,11 +158,11 @@ Run this from the app folder. For cron, set the working directory first.
 docker compose exec -T app python -m paranoid_ai --settings /data/daily.json "Run the tests and report failures"
 ```
 
-For checked terminal commands without planning or final review, use
+For terminal access without Harness review, use
 `--direct-tools` or set `"mode":"direct-tools"`. The model can request one
 command at a time, see the result and decide what to do next. **Advanced >
-Tool call limit** (`tool_limit`) defaults to 12 requests, including blocked
-ones. The last result still gets an answer turn. A blank limit (JSON `null`)
+Tool call limit** (`tool_limit`) defaults to 12 requests. The model can still
+answer after its last command. A blank limit (JSON `null`)
 allows unlimited calls and risks an endless loop.
 
 `--settings` prints only the final answer or report to stdout.
@@ -240,9 +240,9 @@ the model and task worker do not. Only install trusted code on a machine
 you control. Tabs using the private link share a workspace. The controller
 accepts one task at a time, including CLI jobs.
 
-- **Direct** makes one model call with no tools. **Direct + tools** and
-  **Harness** check commands before running them in a disposable container
-  without human approval. By default, tools
+- **Direct** makes one model call with no tools. **Direct + tools** runs
+  commands immediately. **Harness** reviews commands before execution.
+  Both run tools in a disposable container without human approval. By default, tools
   can delete project files and send contents online. You can disable file
   and Internet access independently. Uploads are saved before execution,
   even if you later switch off file access.

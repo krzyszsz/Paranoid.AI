@@ -89,7 +89,7 @@ def main():
     modes.add_argument(
         "--direct-tools",
         dest="mode", action="store_const", const="direct-tools",
-        help="Let the model run checked Docker commands without Harness planning or final review",
+        help="Let the model run commands in Docker without Harness review",
     )
     parser.add_argument(
         "--offline",

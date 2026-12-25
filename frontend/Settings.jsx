@@ -1007,7 +1007,7 @@ function Settings({
               name="tool_limit"
               spec={[
                 "Tool call limit",
-                "Maximum command requests per task, including blocked ones. The model can still answer after the last call. " + unlimitedWarning,
+                "Maximum command requests per task. The model can still answer after the last call. " + unlimitedWarning,
                 1,
               ]}
               optional

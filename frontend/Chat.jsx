@@ -443,7 +443,7 @@ export function Chat({
             <div class="mode" role="radiogroup" aria-label="Mode">
               {[
                 ["direct", Zap, "One response without tools"],
-                ["direct-tools", SquareTerminal, "Checked Docker commands without planning or final review"],
+                ["direct-tools", SquareTerminal, "Run Docker commands without review"],
                 ["harness", Layers, "Plan, check commands, review and repair"],
               ].map(([key, Icon, title]) => (
                 <label key={key} title={title}>
@@ -459,7 +459,7 @@ export function Chat({
                 </label>
               ))}
             </div>
-            <Help text="Direct gives one answer without tools. Direct + tools can run checked Docker commands and use their results. Harness also plans, reviews the work and repairs mistakes. Select Follow up to include earlier requests and answers." />
+            <Help text="Direct gives one answer without tools. Direct + tools runs commands in Docker without review. Harness plans, checks commands before execution and reviews the results. Select Follow up to include earlier requests and answers." />
             {info.active ? (
               <button
                 id="stop"

@@ -12,9 +12,8 @@ In **Harness** mode, the model edits files and runs tests. A separate
 review checks the evidence against your request and can send the work
 back for another pass.
 
-For a single answer without tools, choose **Direct**. **Direct + tools**
-lets the model run checked commands and act on the results without a formal
-plan or final review. All three modes run locally in Docker by default.
+Skip the review with **Direct** for a single answer or **Direct + tools**
+for terminal access. All three modes run locally in Docker by default.
 
 ```mermaid
 flowchart LR

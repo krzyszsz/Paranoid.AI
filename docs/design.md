@@ -58,9 +58,9 @@ Controller  --------> model library, presets, history
   once after removing only an exited, app-labelled container by ID without
   force. Unrelated servers outside this convention are not managed.
 - Direct sends one request and treats the reply as text. Direct + tools
-  accepts one command or answer at a time, using the Harness command verifier,
-  bounded terminal runner and history compaction without initializing a plan.
-  A malformed reply gets one format retry and never authorizes execution.
+  runs each well-formed command in Docker and returns its bounded output
+  to the model. It uses history compaction but no plan, command verifier or
+  progress reviewer. A malformed reply gets one format retry and never runs.
 - A Direct + tools or Harness worker sees a task-specific, read-only directory for pause requests.
   It acknowledges the current pause number before waiting at a model call
   boundary. This keeps tool monitors independent and prevents an old acknowledgement
@@ -110,7 +110,7 @@ Controller  --------> model library, presets, history
 | `paranoid_ai/runtime.py` | Validate settings, select a managed or external engine and launch a disposable worker |
 | `paranoid_ai/handoff.py`, `host.py` | Prepare a one-task description and review it in a separate local terminal |
 | `docker/install.Dockerfile` | Export the application, including the optional host CLI, without benchmark cases or development credentials |
-| `feedback_agent/worker.py`, `cli.py` | Single user-message generation or full configured workflow |
+| `feedback_agent/worker.py`, `direct_tools.py`, `cli.py` | Single answer, direct terminal conversation or full Harness workflow |
 | `feedback_agent/agent.py` | Per-run state, phase ordering and final outcome |
 | `feedback_agent/skills.json`, `skills.py` | [Optional skills](skills.md), bounded selection and reference text |
 | `discovery.py`, `planning.py`, `implementation.py` | Research, alternatives, requirements, plan and execution |

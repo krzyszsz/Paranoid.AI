@@ -69,10 +69,6 @@ def job_for(server, mode, **auth):
     return job
 
 
-def review(decision="approved"):
-    return {"commands": [dict(index=0, decision=decision, risk_level="low", reason="review-evidence")]}
-
-
 @pytest.fixture
 def terminal_job(endpoint, tmp_path, monkeypatch):
     monkeypatch.setattr(telemetry, "_tag", "")
@@ -82,23 +78,25 @@ def terminal_job(endpoint, tmp_path, monkeypatch):
     return job
 
 
-def test_direct_tools_executes_checked_argv_and_returns_evidence(
+def test_direct_tools_returns_each_command_result_to_the_next_turn_without_review(
     terminal_job, endpoint, tmp_path, capsys
 ):
     (tmp_path / "input file").write_text("local evidence")
     (tmp_path / "PLAN.md").write_text("unrelated history")
     terminal_job.update(tool_limit=2, access=True)
     endpoint.replies = [
-        {"cmd": ["cat", "input file"]}, review(),
-        {"cmd": ["cp", "input file", "result"], "timeout_seconds": 10}, review(),
+        {"cmd": ["cat", "input file"]},
+        {"cmd": ["cp", "input file", "result"], "timeout_seconds": 10},
         {"answer": "Copied **input file**."},
     ]
     assert worker.execute(terminal_job) == 0
     calls = [body["messages"] for _, _, body in endpoint.received]
-    assert len(calls) == 5
+    assert len(calls) == 3
     assert all("Check" in str(c) and "unrelated history" not in str(c) for c in calls)
-    assert all("TOOL_CALL_VERIFICATION_PHASE" in calls[i][-1]["content"] for i in (1, 3))
-    assert all("local evidence" in str(c) for c in calls[2:])
+    assert all("DIRECT_TOOLS" in c[-1]["content"] for c in calls)
+    assert "TOOL_CALL_VERIFICATION_PHASE" not in str(calls)
+    assert "local evidence" in calls[1][-1]["content"]
+    assert "TOOL_RESULT:" in calls[2][-1]["content"]
     assert "Command limit reached" in calls[-1][-1]["content"]
     assert all(headers["Authorization"] == "Bearer test-secret" for _, headers, _ in endpoint.received)
     assert (tmp_path / "result").read_text() == "local evidence"
@@ -116,7 +114,7 @@ def test_direct_tools_executes_checked_argv_and_returns_evidence(
 def test_fresh_direct_tools_request_never_replays_project_history(terminal_job, endpoint, tmp_path):
     terminal_job["config"]["project_design"]["prompt"] = "earlier private task"
     endpoint.replies = [
-        {"cmd": ["echo", "earlier evidence"]}, review(), {"answer": "earlier answer"},
+        {"cmd": ["echo", "earlier evidence"]}, {"answer": "earlier answer"},
     ]
     assert worker.execute(terminal_job) == 0
     endpoint.received.clear()
@@ -130,14 +128,14 @@ def test_fresh_direct_tools_request_never_replays_project_history(terminal_job, 
     assert len(list(tmp_path.glob(".agent_state/run-*/conversation.full.jsonl"))) == 2
 
 
-def test_denied_and_over_budget_requests_cannot_execute(terminal_job, endpoint, tmp_path, capsys):
+def test_direct_tools_stops_at_the_selected_command_limit(terminal_job, endpoint, tmp_path, capsys):
     terminal_job["tool_limit"] = 1
     command = {"cmd": ["touch", "forbidden"]}
-    endpoint.replies = [command, review("blocked"), command, command]
+    endpoint.replies = [{"cmd": ["touch", "first"]}, command, command]
     assert worker.execute(terminal_job) == 3
-    assert len(endpoint.received) == 4
-    messages = endpoint.received[2][-1]["messages"]
-    assert "blocked before execution" in str(messages) and "review-evidence" in str(messages)
+    assert len(endpoint.received) == 3
+    messages = endpoint.received[1][-1]["messages"]
+    assert (tmp_path / "first").is_file()
     assert "Command limit reached" in messages[-1]["content"]
     assert not (tmp_path / "forbidden").exists()
     assert '"kind": "partial"' in capsys.readouterr().out
@@ -149,12 +147,12 @@ def test_direct_tools_corrects_format_and_reports_real_failed_command(
     terminal_job.update(tool_limit=None, internet=False)
     endpoint.replies = [
         {"answer": "done", "cmd": ["touch", "no"]},
-        {"cmd": ["python", "-c", "print('a'*50000); exit(7)"]}, review(),
+        {"cmd": ["python", "-c", "print('a'*50000); exit(7)"]},
         {"partial": "The command failed."},
     ]
     assert worker.execute(terminal_job) == 3
     assert not (tmp_path / "no").exists()
-    assert len(endpoint.received) == 4
+    assert len(endpoint.received) == 3
     assert "Correct the previous format" in endpoint.received[1][2]["messages"][-1]["content"]
     messages = endpoint.received[-1][2]["messages"]
     assert "Internet is off" in messages[0]["content"] and "temporary storage" in messages[0]["content"]
@@ -167,12 +165,29 @@ def test_direct_tools_corrects_format_and_reports_real_failed_command(
 
 def test_requested_timeout_returns_control_to_model(terminal_job, endpoint, tmp_path):
     endpoint.replies = [
-        {"cmd": ["sleep", "30"], "timeout_seconds": 1}, review(),
-        {"cmd": ["touch", "recovered"]}, review(), {"answer": "Recovered"},
+        {"cmd": ["sleep", "30"], "timeout_seconds": 1},
+        {"cmd": ["touch", "recovered"]}, {"answer": "Recovered"},
     ]
     assert worker.execute(terminal_job) == 0
-    assert '"timed_out": true' in endpoint.received[2][-1]["messages"][-1]["content"]
+    assert len(endpoint.received) == 3
+    assert '"timed_out": true' in endpoint.received[1][-1]["messages"][-1]["content"]
     assert (tmp_path / "recovered").is_file()
+
+
+def test_direct_tools_has_no_harness_git_or_progress_review(terminal_job, endpoint, tmp_path):
+    terminal_job["config"]["runtime"].update(
+        command_progress_review_interval_seconds=1,
+        command_progress_review_min_interval_seconds=1,
+    )
+    endpoint.replies = [
+        {"cmd": ["git", "init", "demo"]},
+        {"cmd": ["sleep", "2"]},
+        {"answer": "Done"},
+    ]
+    assert worker.execute(terminal_job) == 0
+    assert (tmp_path / "demo/.git").is_dir()
+    assert len(endpoint.received) == 3
+    assert '"returncode": 0' in endpoint.received[2][-1]["messages"][-1]["content"]
 
 
 def test_plain_direct_never_interprets_command_json(endpoint, tmp_path, monkeypatch, capsys):

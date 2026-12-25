@@ -1593,7 +1593,7 @@ def test_direct_tools_mode_settings_and_layout(page, service):
     expect(page.locator("input[value=harness]")).to_be_checked()
     page.get_by_role("radio", name="Direct + tools").check()
     page.click(".tools .help button")
-    expect(page.locator(".explanation:popover-open")).to_contain_text("checked Docker commands")
+    expect(page.locator(".explanation:popover-open")).to_contain_text("without review")
     page.keyboard.press("Escape")
     page.click("aside > details > summary")
     expect(page.locator("#skills, #retryLimits")).to_have_count(0)
