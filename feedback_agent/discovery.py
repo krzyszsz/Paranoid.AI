@@ -9,12 +9,8 @@ from .prompts import (
     ANALYSIS_CONTRACT,
     ANALYSIS_INSTRUCTION,
     ANALYSIS_REVIEW_CONTRACT,
-    ANTI_TUNNEL_VISION_GUIDANCE,
-    EVIDENCE_TRUST_GUIDANCE,
     REASSESSMENT_CONTRACT,
     RESEARCH_DECISION_CONTRACT,
-    REVIEW_PAYLOAD_DECISION_GATE,
-    SELF_CHECK_GUIDANCE,
     _review_payload_text,
     _review_prompt_guidance,
     _review_shape,
@@ -49,10 +45,7 @@ class Discovery(WorkflowComponent):
         }
         raw = self.agent.model_turns.implementation_chat(
             "RESEARCH_DECISION_PHASE\n"
-            "Decide whether bounded external evidence is needed before problem analysis. Use the original request "
-            "and workspace snapshot; do not infer from a fixed task category. If research is needed, choose the "
-            "queries or supplied URLs yourself.\n"
-            f"{SELF_CHECK_GUIDANCE}\n"
+            "Does analysis need external evidence beyond the request and workspace?\n"
             + json.dumps(prompt, ensure_ascii=False)
             + "\n\n"
             + RESEARCH_DECISION_CONTRACT,
@@ -217,9 +210,6 @@ class Discovery(WorkflowComponent):
             prompt = (
                 f"PROBLEM_ANALYSIS_PHASE approach_attempt={approach_attempt} iteration={index}\n"
                 f"{ANALYSIS_INSTRUCTION}"
-                f"{SELF_CHECK_GUIDANCE}\n"
-                f"{ANTI_TUNNEL_VISION_GUIDANCE}\n"
-                f"{EVIDENCE_TRUST_GUIDANCE}\n"
                 f"Later capabilities: {json.dumps(self.agent.environment.execution_environment_payload())}\n"
                 f"{self.agent.runbook.harness_state_file_guidance()}\n"
                 f"Workspace source snapshot: {json.dumps(workspace_context, ensure_ascii=False)}\n"
@@ -286,21 +276,16 @@ class Discovery(WorkflowComponent):
             "web_research_evidence": self.agent.web_research_result,
             "prior_approach_history": self.agent.context.approach_history_summary_for_prompt(),
             "checks": [
-                "the request is restated before planning",
-                "available workspace, research, or source context is acknowledged",
-                "claims attributed to supplied workspace sources agree with the supplied bounded source content",
-                "uncertainties and impossible constraints are preserved",
-                "multiple candidate paths are compared, or the nearest rejected alternative is explained",
-                "a recommended first path and fallback trigger are named",
-                "domain reasoning supports planning without claiming a finished deliverable",
+                "the restatement captures the request and constraints",
+                "claims match supplied sources; uncertainties and missing checks are explicit",
+                "the comparison includes an alternative, a preferred path and a fallback trigger",
             ],
             "expected_json": _review_shape("resolved | needs_rework | cannot_resolve"),
         }
         raw = self.agent.model_turns.feedback_chat(
             "PROBLEM_ANALYSIS_REVIEW_PHASE\n"
-            f"{ANALYSIS_REVIEW_CONTRACT}\n"
             f"{_review_prompt_guidance()}\n"
-            + _review_payload_text(prompt, REVIEW_PAYLOAD_DECISION_GATE),
+            + _review_payload_text(prompt, ANALYSIS_REVIEW_CONTRACT),
             critical_reasoning=critical_reasoning,
         )
         review = self.agent.decisions.normalize_review(self.agent.response_repair.extract_json_or_retry(

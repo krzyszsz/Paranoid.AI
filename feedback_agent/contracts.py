@@ -541,5 +541,5 @@ class ResponseContracts:
             return "evidence_reviewed must list available_evidence IDs"
         for item in evidence:
             if not isinstance(item, str) or not item.strip():
-                return "evidence_reviewed entries must be IDs copied from available_evidence, not prose evidence"
+                return "evidence_reviewed entries must be nonempty evidence IDs"
         return ""

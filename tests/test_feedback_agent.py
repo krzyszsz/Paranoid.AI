@@ -150,7 +150,7 @@ class ScriptedClient:
                 "status": "resolved",
                 "summary": "Scripted approach review kept the result.",
                 "decision": "keep_result",
-                "evidence_reviewed": ["project_design:prompt"],
+                "evidence_reviewed": ["a1:final_review:status"],
                 "runbook_updates": [],
             })
         return json.dumps({
@@ -2752,10 +2752,10 @@ class FeedbackLoopAgentTests(unittest.TestCase):
         for contract in (REQUIREMENTS_CONTRACT, PLAN_REFINEMENT_CONTRACT, IMPLEMENTATION_CONTRACT):
             self.assertNotIn('["program",', contract)
             self.assertIn('["<executable>", "<argument>"]', contract)
-        self.assertIn("Commands are argv data", compact)
+        self.assertIn("Use a list for an ordinary command", compact)
         self.assertIn("one `bash -lc`", compact)
         self.assertIn("fail on a plausible wrong result", compact)
-        self.assertIn("unless the request constrains exact", compact)
+        self.assertIn("Compare semantics unless exact formatting is required", compact)
         self.assertIn("avoid unnecessary nested quoting", compact)
         self.assertNotIn("as `\n`", VALIDATION_COMMAND_RULES)
         self.assertNotIn("Comprehensions and generator expressions", VALIDATION_COMMAND_RULES)
@@ -2770,15 +2770,17 @@ class FeedbackLoopAgentTests(unittest.TestCase):
         self.assertNotIn("non-command evidence method, or empty", REQUIREMENTS_CONTRACT)
         self.assertNotIn("non-command evidence method, or empty", PLAN_REFINEMENT_CONTRACT)
 
-    def test_review_guidance_asks_whether_repair_loop_still_serves_request(self) -> None:
+    def test_reviewer_system_prompt_does_not_assume_repair_or_execution(self) -> None:
         guidance = FEEDBACK_SYSTEM_PROMPT
 
-        self.assertIn("changing validators or protocol details", guidance)
-        self.assertIn("reassess the", guidance)
+        self.assertNotIn("changing validators", guidance)
+        self.assertIn("Before execution, assess readiness", guidance)
+        self.assertIn("Only validated decisions", guidance)
         self.assertIn("original request", guidance)
 
     def test_command_contract_prefers_plain_argv_for_default_success(self) -> None:
         self.assertIn("Use a list for an ordinary command", VALIDATION_COMMAND_RULES)
+        self.assertIn("Arguments are literal", VALIDATION_COMMAND_RULES)
         self.assertIn("list-valued `cmd`", VALIDATION_COMMAND_RULES)
         self.assertIn("Long-running checks", VALIDATION_COMMAND_RULES)
         self.assertIn("model progress review", VALIDATION_COMMAND_RULES)
@@ -2786,11 +2788,13 @@ class FeedbackLoopAgentTests(unittest.TestCase):
         self.assertNotIn("Do not loop directly on `proc.stdout.readline()`", VALIDATION_COMMAND_RULES)
         self.assertNotIn("one separate command", VALIDATION_COMMAND_RULES)
         self.assertNotIn("copied temporary workspace", VALIDATION_COMMAND_RULES)
-        self.assertIn('not {"cmd": "bash -lc ..."}', IMPLEMENTATION_CONTRACT)
-        self.assertIn('"expected_returncode": 2', IMPLEMENTATION_CONTRACT)
-        self.assertIn("`files[].content` is a JSON string", IMPLEMENTATION_CONTRACT)
-        self.assertIn("escape it as JSON", IMPLEMENTATION_CONTRACT)
-        self.assertIn("workflow files named in the phase context are read-only", IMPLEMENTATION_CONTRACT)
+        self.assertNotIn('{"cmd": "bash -lc ..."}', IMPLEMENTATION_CONTRACT)
+        self.assertNotIn('"expected_returncode":', IMPLEMENTATION_CONTRACT)
+        self.assertIn("Escape content as JSON", IMPLEMENTATION_CONTRACT)
+        shape, _ = json.JSONDecoder().raw_decode(IMPLEMENTATION_CONTRACT.split("JSON only:\n")[1])
+        self.assertEqual(shape["commands"], [["<executable>", "<argument>"]])
+        shape["resolution_request"] = "none"
+        self.assertEqual(ResponseContracts.phase_contract_issue(shape, "IMPLEMENT_PLAN_STEP_PHASE"), "")
         self.assertIn("needs_plan_change", IMPLEMENTATION_CONTRACT)
         self.assertNotIn('"expected_returncode": 0, "timeout_seconds": 120', IMPLEMENTATION_CONTRACT)
 
@@ -3108,7 +3112,8 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             prompt = agent.feedback_client.calls[-1]["messages"][-1]["content"]
             self.assert_review_prompt(prompt, "REQUIREMENTS_REVIEW_PHASE")
             self.assertIn("Do not demand later-phase work", " ".join(prompt.split()))
-            self.assertIn("semantic command adequacy belong to the separate plan-validation phase", prompt)
+            self.assertIn("detailed command review belongs to plan validation", " ".join(prompt.split()))
+            self.assertNotIn("Final review instruction", prompt)
             self.assertNotIn("Deliverable evidence review", prompt)
             self.assertNotIn("Completion countercheck", prompt)
 
@@ -6301,7 +6306,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent.planning.requirements_refinement_phase()
 
             requirements_prompt = agent.impl_client.calls[0]["messages"][-1]["content"]
-            self.assertIn("Requirements scope preservation", requirements_prompt)
+            self.assertIn("Scope boundary", requirements_prompt)
             self.assertIn("Preserve explicit names, paths, data shapes, invocations", requirements_prompt)
             self.assertIn(
                 "do not turn validation convenience into a public interface",
@@ -6317,8 +6322,8 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             review_prompt = agent.feedback_client.calls[-1]["messages"][-1]["content"]
             compact_review_prompt = " ".join(review_prompt.split())
             self.assertIn("Original-request fit check", compact_review_prompt)
-            self.assertIn("Re-read the original request", compact_review_prompt)
-            self.assertIn("Compare those constraints with the current plan or artifacts", compact_review_prompt)
+            self.assertIn("original request and pre-task workspace", compact_review_prompt)
+            self.assertIn("explicit exclusions", compact_review_prompt)
 
 
     def test_computed_answer_plan_allows_loop_based_semantic_validator(self) -> None:
@@ -6900,17 +6905,17 @@ class FeedbackLoopAgentTests(unittest.TestCase):
         self.assertIn("Scope boundary", contract_text)
         self.assertIn("Keep unspecified caller-visible behavior", compact_contract)
         self.assertIn("do not turn validation convenience into a public interface", compact_contract)
-        self.assertIn("Preserve the original request and existing public interfaces", contract_text)
-        self.assertIn("Preserve explicit inclusions, exclusions, and final-state", compact_contract)
-        self.assertIn("Remove a temporary helper only when retaining it would violate", compact_contract)
-        self.assertIn("create or overwrite", compact_contract)
+        self.assertIn("Preserve existing public interfaces and unrelated work", compact_contract)
+        self.assertIn("explicit output, cleanup or interface limit", compact_contract)
+        self.assertIn("Leave the final workspace in the requested state", compact_contract)
+        self.assertIn("Creating or changing the result", compact_contract)
         self.assertIn("is implementation, not validation", compact_contract)
         self.assertIn("fail on a plausible wrong result", compact_contract)
         self.assertNotIn("return container/record type", contract_text)
         self.assertNotIn("caller-visible\ncontainer choice is not specified", contract_text)
         self.assertNotIn("compound statements", contract_text)
-        self.assertIn("never place metadata keys inside an argv list", contract_text)
-        self.assertIn("all current tool calls", contract_text)
+        self.assertIn("For metadata use an object with a list-valued `cmd`", compact_contract)
+        self.assertIn("use `commands` for inspection, execution and checks", compact_contract)
         self.assertIn("Compare semantics unless", contract_text)
 
     def test_tool_verifier_normalization_ignores_unsupplied_command_indexes(self) -> None:
@@ -9185,8 +9190,10 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assert_review_prompt(prompt, "PROBLEM_ANALYSIS_REVIEW_PHASE")
             self.assertIn('"workspace_source_snapshot"', prompt)
             self.assertIn('"path": "module.py"', prompt)
-            self.assertIn("do not require verbatim quotations", prompt)
-            self.assertIn("path citation", ANALYSIS_REVIEW_CONTRACT)
+            self.assertIn("claims match supplied sources", prompt)
+            self.assertNotIn("Final review instruction", prompt)
+            self.assertIn("not whether the work is done", ANALYSIS_REVIEW_CONTRACT)
+            self.assertGreater(prompt.index("Is the analysis ready for planning?"), prompt.index('"workspace_source_snapshot"'))
 
     def test_analysis_and_requirements_protocols_enforce_their_context_fields(self) -> None:
         analysis = {
@@ -9551,7 +9558,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "summary": "Periodic check requires another pass.",
                 "decision": "retry_with_new_approach",
                 "recommended_next_approach": "Watch the log again from the last checkpoint.",
-                "evidence_reviewed": ["final_review:status"],
+                "evidence_reviewed": ["a1:final_review:status"],
                 "runbook_updates": ["last checked line 10"],
             }
             agent = load_test_agent(root, workspace, feedback_responses=[json.dumps(retry_review)])
@@ -9581,7 +9588,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "needs_rework": False,
                 "summary": "Keep the current approach based on final review evidence.",
                 "decision": "keep_result",
-                "evidence_reviewed": ["final_review:summary", "final_review:verification_evidence:0"],
+                "evidence_reviewed": ["a1:final_review:summary", "a1:final_review:verification_evidence:0"],
                 "runbook_updates": [],
             }
             agent = load_test_agent(
@@ -9605,9 +9612,9 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 },
             )
 
-            self.assertIn("final_review:summary", review["evidence_reviewed"])
-            self.assertIn("final_review:verification_evidence:0", review["evidence_reviewed"])
-            self.assertTrue(all(item.startswith("final_review:") for item in review["evidence_reviewed"]))
+            self.assertIn("a1:final_review:summary", review["evidence_reviewed"])
+            self.assertIn("a1:final_review:verification_evidence:0", review["evidence_reviewed"])
+            self.assertTrue(all(item.startswith("a1:final_review:") for item in review["evidence_reviewed"]))
             self.assertEqual(review["summary"], "Keep the current approach based on final review evidence.")
             transcript = agent.conversation.path.read_text(encoding="utf-8")
             self.assertIn("APPROACH_REVIEW_RESULT", transcript)
@@ -9632,14 +9639,14 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "needs_rework": False,
                 "summary": "Keep the current approach.",
                 "decision": "keep_result",
-                "evidence_reviewed": ["final_review:status"],
+                "evidence_reviewed": ["a1:requirements_phase:status"],
             }
             retry_review = {
                 "status": "try_another_approach",
                 "summary": "The failed workflow should be retried from its recorded blocker.",
                 "decision": "retry_with_new_approach",
                 "recommended_next_approach": "Re-run analysis using the failed requirements evidence.",
-                "evidence_reviewed": ["final_review:status"],
+                "evidence_reviewed": ["a1:requirements_phase:status"],
                 "runbook_updates": ["Requirements did not resolve."],
             }
             agent = load_test_agent(
@@ -9681,7 +9688,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 "status": "resolved",
                 "summary": "Keep the current approach despite the failed workflow.",
                 "decision": "keep_result",
-                "evidence_reviewed": ["final_review:status"],
+                "evidence_reviewed": ["a1:final_review:status"],
                 "runbook_updates": [],
             }
             agent = load_test_agent(
@@ -9991,7 +9998,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assertNotIn("First plan step", "\n".join(findings))
 
 
-    def test_implementation_prompt_tells_model_how_to_create_empty_directories(self) -> None:
+    def test_implementation_prompt_explains_file_boundary_without_prescribing_a_workaround(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             workspace = root / "workspace"
@@ -10026,8 +10033,10 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             agent.implementation.implementation_pass(agent.plan_steps[0], 1)
 
             prompt = "\n".join(message["content"] for message in implementation.calls[0]["messages"])
-            self.assertIn("cannot represent an empty directory", prompt)
-            self.assertIn("conventional placeholder file", prompt)
+            self.assertIn("complete files, not directories", prompt)
+            self.assertNotIn("conventional placeholder file", prompt)
+            self.assertNotIn("Repair causal recheck:", prompt)
+            self.assertIn("Read-only workflow files:", prompt)
             self.assertNotIn("game/js/.gitkeep", prompt)
             self.assertNotIn("Structural repair rule", prompt)
 
@@ -10067,8 +10076,8 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assertIn("Repair causal recheck:", prompt)
             self.assertIn("Treat earlier diagnoses as hypotheses", prompt)
             self.assertIn("stale validator or plan", prompt)
-            self.assertIn("smallest diagnostic", prompt)
-            self.assertIn("when evidence is decisive", compact_prompt)
+            self.assertIn("smallest check that distinguishes", compact_prompt)
+            self.assertIn("repair the supported defect", compact_prompt)
 
     def test_next_implementation_directive_avoids_unrelated_structural_repair_recipe(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -10097,10 +10106,10 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assertIn("review", payload)
             self.assertEqual(payload["review"]["status"], "needs_rework")
             self.assertIn("SyntaxError", directive)
-            self.assertIn("Deterministic findings are authoritative observations, not a diagnosis", directive)
-            self.assertIn("Do not ignore a finding or assume it proves an implementation defect", directive)
-            self.assertIn("when terminal execution is appropriate", directive)
-            self.assertIn("concrete artifact that the reviewer can inspect", directive)
+            self.assertIn("observations, not a diagnosis", directive)
+            self.assertIn("Account for each one", directive)
+            self.assertIn("Choose the next action", directive)
+            self.assertIn("Verify the result", directive)
 
     def test_workflow_state_includes_active_repair_findings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -10169,7 +10178,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             )
             directive = agent.implementation.next_implementation_directive(second, repeated_evidence_count=2)
             self.assertIn("REPAIR_PROGRESS_CHECKPOINT", directive)
-            self.assertIn("implementation defect, missing evidence, a stale validator or plan", directive)
+            self.assertIn("What different check or approach would change the outcome?", directive)
             self.assertIn("resolution_request", directive)
 
             changed = dict(second)
@@ -10378,8 +10387,8 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             )
             directive = agent.implementation.next_implementation_directive(second, repeated_artifact_count=2)
             self.assertIn("ARTIFACT_PROGRESS_CHECKPOINT", directive)
-            self.assertIn("validator, evidence method, plan, assumption, or environment", directive)
-            self.assertIn("do not edit a correct artifact", directive)
+            self.assertIn("artifact snapshot has stayed unchanged", directive)
+            self.assertIn("only for a demonstrated defect", directive)
 
 
     def test_feedback_review_runs_reviewer_owned_validation(self) -> None:
@@ -10606,8 +10615,8 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assertIn("stale validator failed", second_prompt)
             self.assertIn("reviewer_validation_results", second_prompt)
             self.assertGreater(
-                second_prompt.rfind("Final evidence decision:"),
-                second_prompt.rfind('"expected_json"'),
+                second_prompt.index("Decide using executed results"),
+                second_prompt.index('"reviewer_validation_results"'),
             )
 
     def test_final_reviewer_round_leaves_old_validator_failure_visible_but_not_hard_gated(self) -> None:
@@ -11978,7 +11987,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                 checks,
             )
             self.assertIn(
-                "the plan represents every mandatory constraint and verification promise in the accepted requirements rather than deferring it to an unspecified later phase",
+                "the plan covers every mandatory constraint and verification promise in the requirements",
                 checks,
             )
 
@@ -12192,8 +12201,8 @@ class FeedbackLoopAgentTests(unittest.TestCase):
     def test_phase_contracts_stay_concise_and_domain_neutral(self) -> None:
         self.assertLess(len(REQUIREMENTS_CONTRACT), 5500)
         self.assertLess(len(PLAN_REFINEMENT_CONTRACT), 4200)
-        self.assertLess(len(IMPLEMENTATION_CONTRACT), 5500)
-        self.assertLess(len(FEEDBACK_SYSTEM_PROMPT), 2200)
+        self.assertLess(len(IMPLEMENTATION_CONTRACT), 3000)
+        self.assertLess(len(FEEDBACK_SYSTEM_PROMPT), 900)
         self.assertLess(
             len(_review_prompt_guidance(deliverable_evidence=True, completion_countercheck=True)),
             2600,
@@ -12259,9 +12268,10 @@ class FeedbackLoopAgentTests(unittest.TestCase):
 
             prompt = agent.feedback_client.calls[-1]["messages"][-1]["content"]
             self.assertGreater(
-                prompt.rfind("Final tool-call check:"),
-                prompt.rfind('"expected_json"'),
+                prompt.index("Final tool-call check:"),
+                prompt.index("run-check; printf"),
             )
+            self.assertIn("Arguments are literal", prompt)
             self.assertIn(
                 "which command determines the process exit status",
                 " ".join(prompt.split()),
@@ -12967,6 +12977,7 @@ assert "ok" in stdout
             prompt = agent.feedback_client.calls[-1]["messages"][-1]["content"]
             compact = " ".join(prompt.split())
             self.assert_review_prompt(prompt, "FINAL_PROJECT_REVIEW_PHASE")
+            self.assertIn("answer the user", json.loads(prompt.rsplit("\n\n", 1)[1])["summary"])
             self.assertIn("reviewer-owned validation", compact)
             self.assertIn("most plausible material failure", compact)
             self.assertIn("pre-task workspace", compact)
@@ -12974,11 +12985,10 @@ assert "ok" in stdout
             self.assertIn("each requested material behavior", compact)
             self.assertIn("explicitly listed success or failure class", compact)
             self.assertIn("least-supported explicit requirement", compact)
-            self.assertIn("generated requirements or plans may have dropped", compact)
-            self.assertIn("do not infer an unstated limit", compact)
-            self.assertIn("persistent validation byproduct", compact)
-            self.assertIn("final-state violation", compact)
-            self.assertIn("demand an inventory copy", compact)
+            self.assertIn("even if the plan omitted them", compact)
+            self.assertIn("Do not infer extra requirements", compact)
+            self.assertIn("explicit exclusions, interfaces, required checks and final-state limits", compact)
+            self.assertNotIn("inventory copy", compact)
             self.assertNotIn("scope_comparison", prompt)
             self.assertLess(
                 prompt.index("Original-request fit check"),
@@ -14553,7 +14563,7 @@ assert "ok" in stdout
             self.assertEqual(review["status"], "approved")
             self.assertEqual(review["commands"][0]["command"], current_command)
             self.assertIn("TOOL_CALL_VERIFICATION_PHASE_MINIMAL_JSON_REPAIR", minimal_prompt)
-            self.assertIn("original review request and evidence remain in active chat history", minimal_prompt)
+            self.assertIn("same review question using the available evidence", minimal_prompt)
             self.assertNotIn("MAX_POLLS=10", minimal_prompt)
             active_messages = "\n".join(
                 message["content"]
@@ -15596,7 +15606,7 @@ assert "ok" in stdout
             self.assertEqual(review["control_request"], "needs_plan_change")
             self.assertEqual(review["feedback_tool_evidence"]["validation_results"], [])
             prompt = agent.feedback_client.calls[-1]["messages"][-1]["content"]
-            self.assertIn("intentionally not replayed", prompt)
+            self.assertIn("Missing results are not failed checks", prompt)
             self.assertIn('"disputed_plan_validation_replayed": false', prompt)
 
     def test_control_request_examples_and_repairs_pass_the_real_review_contract(self) -> None:
@@ -15675,8 +15685,12 @@ assert "ok" in stdout
             self.assertEqual(review["status"], "needs_requirements_change")
             self.assertEqual(len(agent.feedback_client.calls), 2)
             repair_prompt = agent.feedback_client.calls[-1]["messages"][-1]["content"]
-            self.assertIn("Answer the same contextual question again", repair_prompt)
-            self.assertIn("needs_requirements_change", repair_prompt)
+            original = agent.feedback_client.calls[0]["messages"][-1]["content"]
+            payload = original[original.index('{"phase": "STEP_REVIEW_PHASE"'):]
+            self.assertTrue(repair_prompt.endswith(payload))
+            statuses = json.loads(repair_prompt.rsplit("\n\n", 1)[1])["status"].strip("<>").split(" | ")
+            self.assertNotIn("resolved", statuses)
+            self.assertIn("needs_requirements_change", statuses)
 
     def test_step_feedback_reuses_exact_current_attempt_command_without_replay(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -18036,7 +18050,7 @@ assert "ok" in stdout
             self.assertEqual(review["status"], "needs_requirements_change")
             self.assertEqual(len(agent.feedback_client.calls), 1)
             prompt = agent.feedback_client.calls[0]["messages"][-1]["content"]
-            self.assertIn("retained-path conflict needs requirements change", prompt)
+            self.assertIn("needs_requirements_change if the requirements conflict with the request", prompt)
             self.assertIn("test_result.py", prompt)
 
     def test_model_authored_plan_status_cannot_skip_harness_execution(self) -> None:

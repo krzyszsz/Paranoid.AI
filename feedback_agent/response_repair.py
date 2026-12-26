@@ -97,13 +97,9 @@ class ResponseRepair(WorkflowComponent):
             repair_prompt = (
                 f"{phase}_JSON_REPAIR\n"
                 f"Your preceding response to this phase was not accepted: {parse_error_text}\n"
-                "The original question and evidence remain in active chat history; the rejected response remains "
-                "only in the full audit transcript and the bounded recovery note below. "
-                f"{role_reminder}Answer that same question again; correct the stated protocol defect without changing supported "
-                "content merely because its format failed. Return only one JSON object with no surrounding text. "
-                "Use actual values, not placeholders. Fill lists as instructed for your decision.\n"
-                f"Required JSON shape:\n{protocol_shape}\n\n"
-                f"{recovery_context}"
+                f"{role_reminder}Answer the same question again. Correct the format without changing "
+                "supported content. Return one JSON object with actual values, not placeholders.\n"
+                f"{recovery_context}\n\nRequired JSON shape:\n{protocol_shape}"
             )
             if feedback:
                 repaired = self.agent.model_turns.feedback_chat(
@@ -234,12 +230,8 @@ class ResponseRepair(WorkflowComponent):
         if omission_reason:
             return (
                 "Previous response recovery note:\n"
-                "The previous response was long, line-repetitive, or malformed in a way that makes its "
-                "tail unsafe as recovery context. Discard that text instead of continuing it. Regenerate "
-                "a fresh minimal JSON payload for this phase from the current plan, current requirements, "
-                "authoritative chat history, and the required contract. If the discarded response repeated "
-                "source comments, shell commands, generated file content, or partial JSON fragments, do not "
-                "copy those fragments into the repair response."
+                "The rejected response was omitted. Discard that text instead of continuing it. "
+                "Reconstruct the answer from the phase question and available evidence."
             ), True, omission_reason
         return "Previous response tail for recovery:\n" + self.repair_tail_for_prompt(raw), False, None
 
@@ -339,10 +331,7 @@ class ResponseRepair(WorkflowComponent):
                     omission_reason=reason,
                 ),
                 "original_response_chars": len(raw),
-                "instruction": (
-                    "Regenerate a fresh minimal JSON payload from the current requirements, plan step, chat "
-                    "history, and required contract. Do not continue or quote the omitted response."
-                ),
+                "instruction": "Do not continue or quote the omitted response.",
             },
             indent=2,
             ensure_ascii=False,
@@ -393,9 +382,8 @@ class ResponseRepair(WorkflowComponent):
         protocol_shape = self.protocol_shape_for_repair(contract)
         prompt = (
             f"{phase}_MINIMAL_JSON_REPAIR\n"
-            "The prior format repair also failed. Remain in the reviewer role and answer the same immediately "
-            "preceding review question once "
-            "more; do not restart work or change a supported verdict merely because formatting failed.\n"
+            "Answer the same review question using the available evidence. Correct the format; "
+            "do not restart work or change a supported verdict just because formatting failed.\n"
             "Latest problem: "
             + self.json_repair_parse_error_for_prompt(
                 repair_error,
@@ -404,7 +392,6 @@ class ResponseRepair(WorkflowComponent):
             )
             + "\nReturn only one JSON object matching this shape, with concrete current values:\n"
             + protocol_shape
-            + "\nThe original review request and evidence remain in active chat history."
         )
         repaired = self.agent.model_turns.feedback_chat(
             prompt,

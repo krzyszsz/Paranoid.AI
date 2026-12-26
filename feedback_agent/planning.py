@@ -7,14 +7,11 @@ from typing import Any
 from .bounds import attempt_numbers, reached
 from .component import WorkflowComponent
 from .prompts import (
-    ANTI_TUNNEL_VISION_GUIDANCE,
-    EVIDENCE_TRUST_GUIDANCE,
     ORIGINAL_REQUEST_FIT_CHECK_GUIDANCE,
     PLAN_REFINEMENT_CONTRACT,
     PLAN_REVIEW_PAYLOAD_DECISION_GATE,
-    PLAN_SCOPE_RULES,
     REQUIREMENTS_CONTRACT,
-    REVIEW_PAYLOAD_DECISION_GATE,
+    REQUIREMENTS_REVIEW_CONTRACT,
     SELF_CHECK_GUIDANCE,
     VALIDATION_FIT_CHECK,
     _review_payload_text,
@@ -225,23 +222,16 @@ class Planning(WorkflowComponent):
             )
             prompt = (
                 f"REQUIREMENTS_REFINEMENT_PHASE iteration={index}\n"
-                "Turn the original request and analysis into clear requirements, explicit assumptions, and an "
-                "ordered verifiable plan. Do not write project files. Preserve requested inclusions, exclusions, "
-                "interfaces, artifacts, and final-state limits; resolve only gaps needed to proceed. Make steps "
-                "coherent dependency or review boundaries, and complete planning_confirmation from the actual "
-                "plan. If prior review evidence rejects a choice, "
-                "reconsider it rather than copying the rejected draft.\n"
+                "Draft requirements and an ordered, verifiable plan from the request and analysis. "
+                "Resolve only necessary gaps. Base planning_confirmation on the proposed plan. "
+                "Do not write files.\n"
                 f"{self.agent.environment.default_quality_instruction()}\n"
                 f"{self.agent.environment.execution_environment_guidance()}\n"
                 f"{self.agent.runbook.harness_state_file_guidance()}\n"
                 f"Problem analysis summary: {self.agent.context.analysis_summary_for_prompt()}\n"
                 "Use the recommended path only while it remains supported; preserve its fallback trigger.\n"
                 f"Web research evidence: {compact_research_for_prompt(self.agent.web_research_result)}\n"
-                "Use fetched sources when present and do not invent citations when research was unavailable.\n"
-                    f"{SELF_CHECK_GUIDANCE}\n"
-                    f"{ANTI_TUNNEL_VISION_GUIDANCE}\n"
-                    f"{EVIDENCE_TRUST_GUIDANCE}\n"
-                    f"Extra context: {extra_context or 'none'}\n\n{REQUIREMENTS_CONTRACT}"
+                f"Extra context: {extra_context or 'none'}\n\n{REQUIREMENTS_CONTRACT}"
             )
             raw = self.agent.model_turns.implementation_chat(
                 prompt,
@@ -363,15 +353,8 @@ class Planning(WorkflowComponent):
         }
         raw = self.agent.model_turns.feedback_chat(
             "REQUIREMENTS_REVIEW_PHASE\n"
-            "Decide whether the requirements preserve the original request, resolve necessary gaps, and support "
-            "a feasible, verifiable plan. Check the embedded plan covers every mandatory constraint and promised "
-            "check. Flag material ambiguity, contradictions or added scope. Distinguish content limits from path "
-            "limits: a list of deliverables alone does not ban other paths. Require an explicit request or "
-            "workspace rule for that restriction. Detailed step boundaries and semantic command adequacy belong "
-            "to the separate plan-validation phase. Apply environment, quality and research policies only where "
-            "relevant. Do not invent a replacement interface.\n"
             f"{_review_prompt_guidance(ORIGINAL_REQUEST_FIT_CHECK_GUIDANCE)}\n"
-            + _review_payload_text(prompt, REVIEW_PAYLOAD_DECISION_GATE),
+            + _review_payload_text(prompt, REQUIREMENTS_REVIEW_CONTRACT),
             critical_reasoning=critical_reasoning,
         )
         review = self.agent.response_repair.extract_json_or_retry(
@@ -528,14 +511,7 @@ class Planning(WorkflowComponent):
 
         raw = self.agent.model_turns.feedback_chat(
             "PLAN_VALIDATION_PHASE\n"
-            "Confirm that the plan preserves the original request, including explicit exclusions and final-state "
-            "limits, and is feasible, ordered, proportionate, and verifiable. Judge the proposed checks, "
-            "not results from future work. Treat "
-            "deterministic findings as authoritative observations; otherwise identify only concrete semantic or "
-            "planning gaps. A retained-path conflict needs requirements change when the original request requires "
-            "that artifact but the accepted path policy excludes it; it needs plan change when the path is only an "
-            "unnecessary helper.\n"
-            f"{_review_prompt_guidance(PLAN_SCOPE_RULES, ORIGINAL_REQUEST_FIT_CHECK_GUIDANCE, self.agent.runbook.harness_state_file_guidance())}\n"
+            f"{_review_prompt_guidance(self.agent.runbook.harness_state_file_guidance())}\n"
             + _review_payload_text(prompt, PLAN_REVIEW_PAYLOAD_DECISION_GATE),
             critical_reasoning=critical_reasoning,
         )
@@ -560,7 +536,7 @@ class Planning(WorkflowComponent):
         """Return phase-local checks; the reviewer owns semantic judgment."""
         checks = [
             "the plan preserves requested deliverables, exclusions, interfaces, examples, behaviors, and constraints",
-            "the plan represents every mandatory constraint and verification promise in the accepted requirements rather than deferring it to an unspecified later phase",
+            "the plan covers every mandatory constraint and verification promise in the requirements",
             "steps are coherent boundaries in executable dependency order",
             "persistent_paths declares every path retained by a step and does not both require and forbid an acceptance artifact",
             "relative plan and validation paths use execution_environment.workspace_cwd rather than a guessed parent directory",
@@ -602,7 +578,6 @@ class Planning(WorkflowComponent):
             "Revise the ordered plan so every step has a distinct boundary and is verifiable. "
             "Return only plan and planning_confirmation. Record unresolved constraints in remaining_risks.\n"
             f"{SELF_CHECK_GUIDANCE}\n"
-            f"{ANTI_TUNNEL_VISION_GUIDANCE}\n"
             f"{self.agent.environment.execution_environment_guidance()}\n"
             f"{self.agent.runbook.harness_state_file_guidance()}\n"
             f"Requirements summary: {self.agent.context.requirements_summary_for_prompt()}\n"

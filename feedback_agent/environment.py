@@ -68,10 +68,8 @@ class Environment(WorkflowComponent):
                 "evidence needed to verify requested behavior and state any unavoidable limitation."
             )
         return (
-            "Use proportional engineering quality. Infer scope from the original request and current workspace, not "
-            "from fixed task categories. Add tests, documentation, research, setup, or structure only when requested "
-            "or when they are necessary to implement or verify the requested result. Keep small tasks small, preserve "
-            "explicit output constraints, and state assumptions instead of inventing deliverables."
+            "Add tests, documentation, research, setup or structure only when requested or needed to "
+            "implement or verify the result. Keep small tasks small and respect explicit output constraints."
         )
 
     def has_completed_research(self) -> bool:

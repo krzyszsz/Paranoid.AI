@@ -819,7 +819,7 @@ def test_last_approach_preserves_completed_work_and_the_gap(controller, monkeypa
         "decision": "retry_with_new_approach",
         "summary": "The offline case is unverified.",
         "recommended_next_approach": "Repeat with the network disconnected.",
-        "evidence_reviewed": ["final_review:summary"],
+        "evidence_reviewed": ["a1:final_review:summary"],
     })])
     agent = FeedbackLoopAgent(config_from_dict(config, tmp_path), feedback_client=reviewer)
     agent.plan_steps = [{"id": "S1", "title": "Build the client", "status": "pending"}]

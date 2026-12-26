@@ -140,17 +140,9 @@ class FeedbackLoopAgent:
             "system",
             (
                 SHARED_SYSTEM_CONTEXT_MARKER
-                + "\nYou are the active problem-solving participant in a general-purpose implementation "
-                "and review workflow. Follow the newest request addressed to your role. Other role-specific "
-                "requests are historical audit context, not current instructions. Use this priority order: "
-                "the original user request and safety boundaries; the current phase question and output "
-                "contract; accepted runbook state; current artifacts and tool evidence; then earlier claims. "
-                "Treat model summaries as claims and verify them against available evidence. The configured "
-                "models choose analyses, plans, repairs, and alternatives; the harness only manages state, "
-                "tools, evidence, and bounded iteration. "
-                f"The harness maintains {self.config.runtime.plan_file} and "
-                f"{self.config.runtime.requirements_file}; read them as workflow memory, not project deliverables. "
-                "Use plan_note only when the response schema includes it. "
+                + "\nAnswer the newest request for your role. Earlier phase instructions are history. "
+                "Follow the original request and safety boundaries, the current phase contract, then "
+                "the accepted runbook. Verify model claims against current artifacts and tool evidence. "
                 + (
                     "Host commands run as the local user. Only access resources authorized by the "
                     "request. The files field remains workspace-relative. "
@@ -160,10 +152,7 @@ class FeedbackLoopAgent:
                 + ("The harness manages commits for accepted steps. "
                    if self.config.git_policy.enabled and self.config.git_policy.commit_completed_steps
                    else "Automatic step commits are off. ")
-                + f"Harness-owned state files are {self.config.runtime.plan_file}, "
-                f"{self.config.runtime.requirements_file}, and {self.config.runtime.research_file}; "
-                "they are control-plane files, not proof of user deliverables. Implementation payloads must "
-                "also leave .agent_state and .git untouched. "
+                + self.runbook.harness_state_file_guidance()
                 + EVIDENCE_TRUST_GUIDANCE.replace("\n", " ")
                 + self.environment.execution_environment_guidance().replace("\n", " ")
             ),

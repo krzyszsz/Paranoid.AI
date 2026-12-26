@@ -89,17 +89,13 @@ class StepReview(WorkflowComponent):
         )
         instruction = (
             "STEP_REVIEW_PHASE\n"
-            "Judge the proposed control request, not step completion. The disputed plan's validation "
-            "commands were intentionally not replayed; their absence is not failed evidence.\n"
+            "Judge the proposed control request, not step completion.\n"
             f"{JSON_OUTPUT_RULES}\n"
             + _review_payload_text(prompt, decision_gate)
         )
         raw = self.agent.model_turns.feedback_chat_with_compact_context(
             instruction,
-            context_note=(
-                "Use active recent turns, compacted durable memory, current runbook state, and this control-request "
-                "payload. No stale plan command was run merely to decide whether that plan should change."
-            ),
+            context_note="The disputed checks were not replayed. Missing results are not failed checks.",
             critical_reasoning=critical_reasoning,
         )
         review = self.agent.decisions.normalize_review(self.agent.response_repair.extract_json_or_retry(
@@ -115,10 +111,7 @@ class StepReview(WorkflowComponent):
             repair_raw = self.agent.model_turns.feedback_chat_with_compact_context(
                 "STEP_REVIEW_PHASE\n"
                 "STEP_CONTROL_REQUEST_REVIEW_STATUS_REPAIR\n"
-                f"Your response used status {self.agent.decisions.status(review)!r}, which does not answer the pending control "
-                "request. Answer the same contextual question again. Use exactly one of needs_rework, "
-                "needs_plan_change, needs_requirements_change, or cannot_resolve; do not claim step completion "
-                "before its disputed boundary is settled.\n"
+                "The status did not answer the control request. Choose one of the listed statuses.\n"
                 + _review_payload_text(prompt, decision_gate),
                 context_note="The original request, current runbook, control request, and current evidence remain authoritative.",
                 critical_reasoning=critical_reasoning,
@@ -287,10 +280,8 @@ class StepReview(WorkflowComponent):
         if _evidence_reassessment is not None:
             prompt["evidence_reassessment"] = _evidence_reassessment
         reassessment_instruction = (
-            "A validated plan or requirements change altered this step after evidence was collected. No new "
-            "implementation ran. Reassess the supplied prior implementation and reviewer-owned evidence against "
-            "the current step. Do not repeat work merely because evidence predates the boundary change; accept it "
-            "only when it still proves the current criteria.\n"
+            "The step changed since evidence was collected. No new implementation ran. "
+            "Accept prior evidence only if it still proves the current criteria.\n"
             if _evidence_reassessment is not None
             else ""
         )
@@ -304,12 +295,7 @@ class StepReview(WorkflowComponent):
             f"{REPAIR_REVIEW_CAUSAL_RECHECK_GUIDANCE if attempt > 1 else ''}\n"
             + _evidence_review_guidance(prompt["reviewer_validation_round"]["additional_round_available"])
             + _review_payload_text(prompt, EVIDENCE_REVIEW_PAYLOAD_DECISION_GATE),
-            context_note=(
-                "Use the active recent turns, compacted durable memory, this step-review payload, and "
-                "reviewer-owned validation reruns. Deterministic findings are authoritative. The append-only full "
-                "transcript is an audit artifact, not an unbounded prompt. "
-                "Do not request git add/commit."
-            ),
+            context_note="Judge current evidence for this step, not later steps.",
             critical_reasoning=critical_reasoning,
         )
         review = self.agent.decisions.normalize_review(self.agent.response_repair.extract_json_or_retry(

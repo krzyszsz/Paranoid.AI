@@ -7,11 +7,8 @@ from typing import Any
 from .bounds import attempt_numbers, clamp_text, reached
 from .component import WorkflowComponent
 from .prompts import (
-    ANTI_TUNNEL_VISION_GUIDANCE,
-    EVIDENCE_TRUST_GUIDANCE,
     IMPLEMENTATION_CONTRACT,
     REPAIR_CAUSAL_RECHECK_GUIDANCE,
-    SELF_CHECK_GUIDANCE,
 )
 from .protocol import (
     HARNESS_PROTOCOL_ERROR_STATUS,
@@ -465,9 +462,7 @@ class Implementation(WorkflowComponent):
         deterministic_note = ""
         if compact_review.get("deterministic_evidence_findings"):
             deterministic_note = (
-                "Deterministic findings are authoritative observations, not a diagnosis. Resolve each through "
-                "corrected work or evidence, or request a plan/requirements change when the validator or boundary is "
-                "wrong. Do not ignore a finding or assume it proves an implementation defect.\n"
+                "Deterministic findings are observations, not a diagnosis. Account for each one.\n"
             )
         progress_checkpoint = ""
         threshold = self.agent.config.resolution_policy.max_same_error_repeats
@@ -475,27 +470,17 @@ class Implementation(WorkflowComponent):
             progress_checkpoint = (
                 "REPAIR_PROGRESS_CHECKPOINT:\n"
                 f"The last {repeated_evidence_count} unresolved reviews had the same validation outcome and "
-                "deterministic findings. Before editing, reassess the blocker from the original request and current "
-                "evidence. Decide whether the remaining issue is an implementation defect, missing evidence, a "
-                "stale validator or plan, a requirements conflict, or an environment limit. Rewrite a file only "
-                "when a concrete defect remains. Otherwise use resolution_request to ask for a plan/requirements "
-                "change or report that the step cannot currently be resolved. Do not repeat a near-identical "
-                "command or edit merely to consume another attempt.\n"
+                "deterministic findings. What different check or approach would change the outcome?\n"
             )
         elif reached(repeated_artifact_count, threshold):
             progress_checkpoint = (
                 "ARTIFACT_PROGRESS_CHECKPOINT:\n"
                 f"The project artifact snapshot has stayed unchanged for {repeated_artifact_count} unresolved "
-                "reviews even though validation details changed. Determine whether the artifact has a concrete "
-                "remaining defect or whether the validator, evidence method, plan, assumption, or environment is "
-                "the real blocker. A new validator is useful only if it distinguishes the required behavior more "
-                "reliably; do not edit a correct artifact merely to make the attempt look different.\n"
+                "reviews. Change the artifact only for a demonstrated defect.\n"
             )
         instruction = (
-            "Check the review against the request, current evidence and repair history. Resolve supported gaps. "
-            "Choose the smallest useful checks when terminal execution is appropriate; otherwise provide a "
-            "concrete artifact that the reviewer can inspect under the accepted validation method. "
-            "A plan_note is not proof. If the plan no longer fits, request needs_plan_change.\n"
+            "Choose the next action from the request, review and current evidence. Verify the result. "
+            "If blocked, explain why and use resolution_request.\n"
             + deterministic_note
             + progress_checkpoint
         )
@@ -542,38 +527,20 @@ class Implementation(WorkflowComponent):
         repair_recheck = REPAIR_CAUSAL_RECHECK_GUIDANCE if attempt > 1 else ""
         prompt = (
             f"IMPLEMENT_PLAN_STEP_PHASE step_id={step['id']} attempt={attempt}\n"
-            "Work on this single plan step only. Do not silently jump ahead. If the step is impossible, "
-            "use resolution_request and explain why. Cross-check your edits against this step's acceptance "
-            "criteria. Request validation commands when terminal execution is an appropriate way to prove them; "
-            "otherwise preserve the plan's explicit non-command validation method.\n"
-            "You are responsible for choosing the repair strategy. Use the recorded analysis, review findings, "
-            "command evidence, and prior repair history to decide what to change; the harness provides evidence "
-            "and boundaries, not a predetermined solution.\n"
+            "Complete only the current step. Check its acceptance criteria using commands when appropriate "
+            "or the agreed non-command method. Choose your own repair from the evidence. "
+            "Explain changes to another step's declared paths in plan_note.\n"
             f"{repair_recheck}\n"
-            f"{SELF_CHECK_GUIDANCE}\n"
-            f"{ANTI_TUNNEL_VISION_GUIDANCE}\n"
-            f"{EVIDENCE_TRUST_GUIDANCE}\n"
-            "If using Git, only read-only commands are allowed.\n"
-            f"Harness-owned state files are read-only to this response: "
-            f"{', '.join(sorted(self.agent.runbook.harness_doc_names()))}. Put progress in plan_note; if their workflow "
-            "content must change, use the corresponding resolution_request so the harness can update it.\n"
-            "If the current plan step asks for one of those harness-owned files as a project deliverable, request "
-            "needs_plan_change instead of trying to satisfy that conflicting instruction.\n"
-            "Address all concrete review gaps that belong to this step. If a real constraint prevents "
-            "completion, identify the remainder and use resolution_request when its boundary must change. Do not "
-            "rewrite unrelated or already-correct project content. A necessary repair may update a path declared "
-            "by another accepted step; explain that dependency in plan_note.\n"
+            f"{self.agent.runbook.harness_state_file_guidance()}\n"
             f"Workflow state context:\n{self.agent.runbook.workflow_state_for_prompt(step)}\n"
-            f"Current step: {json.dumps(step)}\n\n{IMPLEMENTATION_CONTRACT}"
         )
         if self.agent.environment.has_completed_research():
             prompt += (
-                "\nWEB_RESEARCH_USAGE_REQUIREMENT:\n"
-                "Use this fetched evidence where it is relevant to the current step. Preserve source URLs in a "
-                "deliverable only when the request or accepted plan calls for sourced output; do not create an "
-                "extra citation artifact or treat a bounded excerpt as a complete source: "
+                "WEB_RESEARCH_USAGE_REQUIREMENT:\n"
+                "Use relevant excerpts as evidence. Include citations when requested or planned.\n"
                 f"{compact_research_for_prompt(self.agent.web_research_result)}\n"
             )
+        prompt += f"Current step: {json.dumps(step)}\n\n{IMPLEMENTATION_CONTRACT}"
         raw = self.agent.model_turns.implementation_chat(
             prompt,
             use_skill=True,

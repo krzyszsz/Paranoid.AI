@@ -1,30 +1,34 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .bounds import reached
 from .component import WorkflowComponent
 from .prompts import (
-    ANTI_TUNNEL_VISION_GUIDANCE,
     APPROACH_REVIEW_CONTRACT,
     EVIDENCE_REVIEW_PAYLOAD_DECISION_GATE,
-    EVIDENCE_TRUST_GUIDANCE,
     IMPLEMENTATION_CONTRACT,
     JSON_OUTPUT_RULES,
     ORIGINAL_REQUEST_FIT_CHECK_GUIDANCE,
-    SELF_CHECK_GUIDANCE,
+    REPAIR_CAUSAL_RECHECK_GUIDANCE,
     _evidence_review_guidance,
     _evidence_review_shape,
     _review_payload_text,
 )
-from .protocol import (
-    HARNESS_PROTOCOL_ERROR_STATUS,
-)
+from .protocol import HARNESS_PROTOCOL_ERROR_STATUS
+
+if TYPE_CHECKING:
+    from .agent import FeedbackLoopAgent
 
 
 class Completion(WorkflowComponent):
     """Final project verification, correction and approach selection."""
+
+    def __init__(self, agent: FeedbackLoopAgent) -> None:
+        super().__init__(agent)
+        # Keep provenance across compactions without copying old evidence into each prompt.
+        self._issued_evidence_ids: set[str] = set()
 
     def final_review_phase(self, step_results: list[dict[str, Any]]) -> dict:
         """Run whole-project review after individual plan steps complete."""
@@ -187,14 +191,10 @@ class Completion(WorkflowComponent):
         step_results: list[dict[str, Any]],
         final_review: dict[str, Any],
     ) -> dict[str, Any]:
-        """Ask whether the executed approach was the right response.
-
-        This is separate from correctness review. A project can pass its plan
-        but still reveal that another approach is needed, for example a
-        periodic monitoring task that must check again later or a plan that
-        satisfied narrow tests while missing the user's broader intent.
-        """
-        available_evidence = self.approach_review_evidence_catalog(step_results, final_review)
+        """Decide whether the outcome fits the request, including attempts blocked before execution."""
+        available_evidence = self.approach_review_evidence_catalog(approach_attempt, step_results, final_review)
+        current_ids = {entry["id"] for entry in available_evidence}
+        self._issued_evidence_ids.update(current_ids)
         limit = self.agent.config.loop.max_approach_reattempts
         retry_available = not reached(approach_attempt, limit)
         final_status = self.agent._final_status(step_results, final_review)
@@ -215,26 +215,27 @@ class Completion(WorkflowComponent):
             "remaining_approach_attempts": "unlimited" if limit is None else max(0, limit - approach_attempt),
             "retry_available": retry_available,
             "workflow_final_status": final_status,
+            "original_request": self.agent.context.original_request_for_prompt(1200),
             "available_evidence": available_evidence,
             "expected_json": {
                 "decision": choices[0] if len(choices) == 1 else "<" + " | ".join(choices) + ">",
                 "summary": "what the evidence confirms and what remains unresolved, if anything",
                 "recommended_next_approach": "specific alternative if retrying, otherwise empty" if retry_available else "",
-                "evidence_reviewed": ["available_evidence id"],
+                "evidence_reviewed": ["copy a current available_evidence ID"],
                 "runbook_updates": [],
             },
         }
+        if self.agent.approach_history:
+            prompt["previous_attempts"] = self.agent.context.prompt_excerpt(
+                self.agent.context.approach_history_summary_for_prompt(), 1200,
+            )
+        question = _review_payload_text(prompt, APPROACH_REVIEW_CONTRACT + " ".join(guidance))
         raw = self.agent.model_turns.feedback_chat_with_compact_context(
             "APPROACH_REVIEW_PHASE\n"
             f"{ORIGINAL_REQUEST_FIT_CHECK_GUIDANCE}\n"
-            f"{APPROACH_REVIEW_CONTRACT}\n"
-            f"{' '.join(guidance)}\n"
             f"{JSON_OUTPUT_RULES}\n"
-            + _review_payload_text(prompt),
-            context_note=(
-                "Use the active recent turns, compacted durable memory, and supplied evidence catalog. "
-                "This phase reviews approach adequacy, not implementation details already covered by final review."
-            ),
+            + question,
+            context_note="Judge whether this attempt answers the original request.",
             critical_reasoning=True,
         )
         review = self.agent.decisions.normalize_review(self.agent.response_repair.extract_json_or_retry(
@@ -259,7 +260,7 @@ class Completion(WorkflowComponent):
                 f"[approach review {approach_attempt}] protocol error: {review.get('summary', 'no summary')}"
             )
             return review
-        evidence_issue = self.approach_review_context_issue(review, available_evidence)
+        evidence_issue = self.approach_review_context_issue(review, current_ids)
         decision_conflict = final_status != "resolved" and review.get("decision") == "keep_result"
         if evidence_issue or decision_conflict:
             concerns = []
@@ -272,13 +273,9 @@ class Completion(WorkflowComponent):
                 )
             repair_raw = self.agent.model_turns.feedback_chat(
                 "APPROACH_REVIEW_CONTEXT_REPAIR\n"
-                "Your response followed the JSON shape but has a current-context issue:\n- "
-                + "\n- ".join(concerns)
-                + "\nAnswer the same approach-review question again. Use only IDs in available_evidence and make the "
-                "decision consistent with the evidence. Choose only a listed decision.\n\n"
-                + json.dumps(prompt, ensure_ascii=False)
-                + "\n\n"
-                + "Return only one JSON object matching expected_json. Respect retry_available.",
+                + " ".join(concerns)
+                + "\nReconsider the same decision. Copy IDs from this attempt's available_evidence.\n\n"
+                + question,
                 critical_reasoning=True,
             )
             review = self.agent.decisions.normalize_review(self.agent.response_repair.extract_json_or_retry(
@@ -297,7 +294,7 @@ class Completion(WorkflowComponent):
                 evidence_issue = "Approach-review protocol repair did not produce accepted control state."
                 decision_conflict = False
             else:
-                evidence_issue = self.approach_review_context_issue(review, available_evidence)
+                evidence_issue = self.approach_review_context_issue(review, current_ids)
                 decision_conflict = final_status != "resolved" and review.get("decision") == "keep_result"
             if evidence_issue or decision_conflict:
                 unresolved_context = evidence_issue or (
@@ -361,77 +358,60 @@ class Completion(WorkflowComponent):
         }
         return self.agent.context.clip_nested_for_transcript(payload, string_limit=800, list_limit=6)
 
-    @staticmethod
-    def approach_review_context_issue(
-        review: dict[str, Any],
-        available_evidence: list[dict[str, str]],
-    ) -> str:
-        allowed_ids = {str(item.get("id")) for item in available_evidence if item.get("id")}
-        cited_ids = review.get("evidence_reviewed")
-        if not isinstance(cited_ids, list) or not cited_ids:
-            return "evidence_reviewed must cite at least one supplied available_evidence ID"
-        unknown = [str(item) for item in cited_ids if str(item) not in allowed_ids]
-        if unknown:
-            return "evidence_reviewed contains IDs that were not supplied: " + ", ".join(unknown[:5])
+    def approach_review_context_issue(self, review: dict[str, Any], current_ids: set[str]) -> str:
+        cited = review.get("evidence_reviewed")
+        if not isinstance(cited, list) or not cited or any(
+            not isinstance(item, str) or item not in self._issued_evidence_ids for item in cited
+        ):
+            return "Use only evidence IDs supplied by the harness for this run."
+        if current_ids.isdisjoint(cited):
+            return "The decision needs evidence from the current attempt."
         return ""
 
     def approach_review_evidence_catalog(
         self,
+        approach_attempt: int,
         step_results: list[dict[str, Any]],
         final_review: dict[str, Any],
     ) -> list[dict[str, str]]:
-        evidence: list[dict[str, str]] = [
-            {
-                "id": "project_design:prompt",
-                "text": self.agent.context.original_request_for_prompt(1200),
-            },
-            {
-                "id": "analysis:summary",
-                "text": self.agent.context.prompt_excerpt(self.agent.context.analysis_summary_for_prompt(), 1200),
-            },
-            {
-                "id": "requirements:summary",
-                "text": self.agent.context.prompt_excerpt(self.agent.context.requirements_summary_for_prompt(), 1200),
-            },
-            {
-                "id": "plan:summary",
-                "text": self.agent.context.prompt_excerpt(json.dumps(self.agent.context.compact_plan_for_prompt(), ensure_ascii=False), 1200),
-            },
-        ]
+        context = self.agent.context
+        evidence: list[dict[str, str]] = []
+
+        def add(label: str, value: Any) -> None:
+            if not value:
+                return
+            text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+            evidence.append({"id": f"a{approach_attempt}:{label}", "text": context.prompt_excerpt(text, 1200)})
+
+        # A pre-execution blocker is not a step or a final review. The agent
+        # may still hold requirements and a plan from a previous attempt.
+        if step_results and "phase_result" in step_results[0]:
+            blocker = step_results[0]
+            phase = blocker["step_id"]
+            details = context.compact_phase_result_for_prompt(blocker["phase_result"])
+            add(f"{phase}:status", blocker["status"])
+            add(f"{phase}:summary", details["last_review_summary"] or final_review.get("summary"))
+            add(f"{phase}:required_changes", details["required_changes"])
+            add(f"{phase}:resolution", details["resolution_note"])
+            return evidence
+
+        add("analysis:summary", context.analysis_summary_for_prompt())
+        add("requirements:summary", context.requirements_summary_for_prompt())
+        add("plan:summary", context.compact_plan_for_prompt())
         compact_final = self.compact_final_review_for_approach(final_review)
         for key in ("status", "summary"):
-            value = compact_final.get(key)
-            if value:
-                evidence.append({
-                    "id": f"final_review:{key}",
-                    "text": self.agent.context.prompt_excerpt(str(value), 1200),
-                })
+            add(f"final_review:{key}", compact_final[key])
         for key in ("required_changes", "verification_evidence"):
-            values = compact_final.get(key)
-            if not isinstance(values, list):
-                continue
-            for index, value in enumerate(values[:8]):
-                evidence.append({
-                    "id": f"final_review:{key}:{index}",
-                    "text": self.agent.context.prompt_excerpt(str(value), 1200),
-                })
+            for index, value in enumerate(compact_final[key][:8]):
+                add(f"final_review:{key}:{index}", value)
         for index, result in enumerate(step_results[:8]):
             resolution = result.get("resolution") if isinstance(result.get("resolution"), dict) else {}
-            summary = {
+            add(f"step_result:{index}", {
                 "status": result.get("status"),
                 "step_id": result.get("step_id"),
                 "attempts": len(result.get("attempts", []) or []),
-                "resolution_note": self.agent.context.prompt_excerpt(str(resolution.get("note") or ""), 800),
+                "resolution_note": context.prompt_excerpt(str(resolution.get("note") or ""), 800),
                 "resolution_provenance": resolution.get("provenance"),
-            }
-            evidence.append({
-                "id": f"step_result:{index}",
-                "text": self.agent.context.prompt_excerpt(json.dumps(summary, ensure_ascii=False), 1200),
-            })
-        if self.agent.approach_history:
-            evidence.append({
-                "id": "approach_history:summary",
-                "text": self.agent.context.prompt_excerpt(self.agent.context.approach_history_summary_for_prompt(), 1200),
             })
         return evidence
 
@@ -543,7 +523,10 @@ class Completion(WorkflowComponent):
                     else None
                 ),
             },
-            "expected_json": _evidence_review_shape(),
+            "expected_json": {
+                **_evidence_review_shape(),
+                "summary": "answer the user with the verified outcome, supporting evidence and any gaps",
+            },
         }
         raw = self.agent.model_turns.feedback_chat_with_compact_context(
             "FINAL_PROJECT_REVIEW_PHASE\n"
@@ -551,11 +534,7 @@ class Completion(WorkflowComponent):
             "reviewer-owned validation, git state, and deterministic findings.\n"
             + _evidence_review_guidance(prompt["reviewer_validation_round"]["additional_round_available"])
             + _review_payload_text(prompt, EVIDENCE_REVIEW_PAYLOAD_DECISION_GATE),
-            context_note=(
-                "Use the active recent turns, compacted durable memory, this final-review payload, and "
-                "reviewer-owned validation reruns. Deterministic findings are authoritative. The append-only full "
-                "transcript remains an audit artifact. A recorded step is not proof that it passed."
-            ),
+            context_note="A recorded step is not proof that it passed.",
             critical_reasoning=True,
         )
         review = self.agent.decisions.normalize_review(self.agent.response_repair.extract_json_or_retry(
@@ -709,17 +688,10 @@ class Completion(WorkflowComponent):
     def final_correction_pass(self, attempt: int, review: dict[str, Any]) -> dict:
         prompt = (
             f"FINAL_PROJECT_CORRECTION_PHASE attempt={attempt}\n"
-            "Apply only the final review changes needed to make the whole project consistent with requirements. "
-            "Choose the repair strategy from the original request, current workspace, and concrete review evidence; "
-            "do not blindly implement an unsupported reviewer suggestion. If the requirements or plan boundary is "
-            "wrong, use resolution_request instead of forcing a patch. Request validation commands when terminal "
-            "execution is appropriate; otherwise leave concrete artifacts covered by the accepted validation "
-            "method for reviewer inspection.\n"
-            f"{SELF_CHECK_GUIDANCE}\n"
-            f"{ANTI_TUNNEL_VISION_GUIDANCE}\n"
-            f"{EVIDENCE_TRUST_GUIDANCE}\n"
-            f"Do not include harness-owned state files in the files payload: "
-            f"{', '.join(sorted(self.agent.runbook.harness_doc_names()))}. The harness creates and updates those files.\n"
+            "Resolve material gaps in the whole project. Check review suggestions against the original "
+            "request and current evidence. Choose the repair and verify it using the agreed method.\n"
+            f"{REPAIR_CAUSAL_RECHECK_GUIDANCE if attempt > 1 else ''}\n"
+            f"{self.agent.runbook.harness_state_file_guidance()}\n"
             f"Review: {json.dumps(self.agent.context.compact_review_for_correction(review))}\n\n"
             f"{IMPLEMENTATION_CONTRACT}"
         )

@@ -120,14 +120,16 @@ class ContextCompactionEvaluationTests(unittest.TestCase):
             source="user: validated failure evidence",
         )
 
-        self.assertIn("1. Pivotal", prompt)
-        self.assertIn("2. Contributory", prompt)
-        self.assertIn("3. Noise", prompt)
-        self.assertIn("separately preserves the original request", prompt)
+        self.assertLess(prompt.index("PIVOTAL HISTORY"), prompt.index("CONTRIBUTORY HISTORY"))
+        self.assertIn("OPEN RISKS / NEXT ACTIONS", prompt)
+        self.assertIn("Omit routine prompts", prompt)
+        self.assertIn("preserved separately", prompt)
         self.assertIn("reference only; it is pinned separately", prompt)
-        self.assertIn("does not prove that the command ran or succeeded", prompt)
-        self.assertIn("do not invent repairs, commands, facts, or decisions", prompt)
-        self.assertIn("Do not infer a current phase or next action", prompt)
+        self.assertIn("Model proposals are not user instructions or verified results", prompt)
+        self.assertIn("does not prove execution or success", prompt)
+        self.assertIn("only with a validated-decision or effective-review receipt", prompt)
+        self.assertIn("Never invent evidence", prompt)
+        self.assertIn("next action only if unresolved evidence", prompt)
         self.assertNotIn("Preserve the newest structured workflow status exactly", prompt)
 
     def test_extract_freezes_first_event_and_strips_visible_reasoning(self) -> None:

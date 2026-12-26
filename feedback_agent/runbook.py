@@ -34,13 +34,9 @@ class Runbook(WorkflowComponent):
         docs = ", ".join(sorted(self.harness_doc_names()))
         return (
             "HARNESS_STATE_FILES:\n"
-            f"The harness owns these root-level workflow/state files: {docs}. "
-            "They are readable context, but they are not project deliverables and implementation agents must not "
-            "create, overwrite, or validate them as proof of project work. If the request explicitly names one as "
-            "a project deliverable, preserve that conflict for requirements or plan resolution instead of silently "
-            "renaming or writing harness state. Otherwise choose a different project path with the requested role "
-            "and content. The .agent_state and "
-            ".git directories are also harness/repository control state and are not writable project targets."
+            f"Read-only workflow files: {docs}. They are context, not deliverables or proof of completion. "
+            "If the request explicitly names one as a project deliverable, flag the conflict for "
+            "requirements or plan resolution instead of silently renaming it. Leave .agent_state and .git untouched.\n"
         )
 
     def split_model_writable_files(self, files: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
