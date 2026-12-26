@@ -25,6 +25,7 @@ from feedback_agent.config import (
     DEFAULT_CONFIG,
     ModelConfig,
     _deep_merge,
+    automatic_reasoning_budget,
     derive_critical_reasoning_budget,
 )
 from feedback_agent.bounds import clamp_text, run_bounded_process
@@ -121,7 +122,7 @@ def benchmark_config(
     implementation_reasoning_budget = (
         reasoning_budget_tokens
         if reasoning_budget_tokens is not None
-        else impl.reasoning_budget_tokens
+        else automatic_reasoning_budget(implementation_max_tokens, impl.reasoning_budget_tokens)
     )
     implementation_critical_reasoning_budget = derive_critical_reasoning_budget(
         implementation_reasoning_budget,
@@ -192,7 +193,7 @@ def benchmark_config(
         feedback_reasoning_budget = (
             reasoning_budget_tokens
             if reasoning_budget_tokens is not None
-            else feedback.reasoning_budget_tokens
+            else automatic_reasoning_budget(feedback_max_tokens, feedback.reasoning_budget_tokens)
         )
         feedback_critical_reasoning_budget = derive_critical_reasoning_budget(
             feedback_reasoning_budget,
@@ -268,7 +269,7 @@ def direct_model_config(
     effective_reasoning_budget = (
         reasoning_budget_tokens
         if reasoning_budget_tokens is not None
-        else profile.reasoning_budget_tokens
+        else automatic_reasoning_budget(effective_max_tokens, profile.reasoning_budget_tokens)
     )
     effective_critical_reasoning_budget = derive_critical_reasoning_budget(
         effective_reasoning_budget,
@@ -1048,7 +1049,7 @@ def markdown_table(results: list[dict[str, Any]]) -> str:
                 verifier=display_reviewer(result),
                 budget=display_reasoning_budget(result.get("effective_reasoning_budget_tokens", result.get("reasoning_budget_tokens"))),
                 critical_budget=display_critical_reasoning_budget(
-                    result.get("critical_reasoning_budget_tokens"),
+                    result.get("effective_critical_reasoning_budget_tokens", result.get("critical_reasoning_budget_tokens")),
                     run_mode=result.get("run_mode", "harness"),
                 ),
                 grade=display_grade(result["grade"]),
@@ -1068,7 +1069,7 @@ def summary_table(results: list[dict[str, Any]]) -> str:
             result["implementation_profile"],
             display_reviewer(result),
             result.get("effective_reasoning_budget_tokens", result.get("reasoning_budget_tokens")),
-            result.get("critical_reasoning_budget_tokens"),
+            result.get("effective_critical_reasoning_budget_tokens", result.get("critical_reasoning_budget_tokens")),
             result.get("requested_max_tokens", result.get("max_tokens")),
             result.get("feedback_response_max_tokens"),
         )
@@ -1114,7 +1115,7 @@ def _main() -> int:
     parser.add_argument(
         "--critical-reasoning-budget-tokens",
         type=int,
-        help="Escalated harness reasoning allowance; omit for bounded 4x automatic sizing.",
+        help="Critical Harness allowance; omit for up to twice the normal budget.",
     )
     parser.add_argument("--max-tokens", type=int, default=131072)
     parser.add_argument("--feedback-response-max-tokens", type=int, default=2048)
@@ -1322,7 +1323,8 @@ def _main() -> int:
             "max_tokens": args.max_tokens,
             "context_window": profile.context_window,
             "effective_reasoning_budget_tokens": (
-                profile.reasoning_budget_tokens if args.reasoning_budget_tokens is None else args.reasoning_budget_tokens
+                automatic_reasoning_budget(args.max_tokens, profile.reasoning_budget_tokens)
+                if args.reasoning_budget_tokens is None else args.reasoning_budget_tokens
             ),
             "requested_max_tokens": requested_max_tokens,
             "feedback_response_max_tokens": args.feedback_response_max_tokens,
@@ -1335,6 +1337,9 @@ def _main() -> int:
             "post_validation": grade["validation_results"],
         }
         if args.mode == "harness":
+            result["effective_critical_reasoning_budget_tokens"] = derive_critical_reasoning_budget(
+                result["effective_reasoning_budget_tokens"], args.max_tokens, run_critical_reasoning_budget
+            )
             result["summary"] = summarize_result(result)
         else:
             result["summary"] = {

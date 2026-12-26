@@ -293,7 +293,7 @@ def test_all_model_controls_have_accessible_help(service, page, monkeypatch):
         "context": "prompt",
         "temperature": "predictable",
         "budget": "Zero",
-        "critical": "four times",
+        "critical": "twice",
         "top_k": "Zero",
         "top_p": "probability",
         "batch": "memory",
@@ -356,7 +356,7 @@ def test_all_model_controls_have_accessible_help(service, page, monkeypatch):
     check_help(".tools .help button", "Direct")
     page.click("#settings")
     check_help("label[for='retries'] + .help button", "what remains")
-    check_help("label[for='critical'] + .help button", "four times")
+    check_help("label[for='critical'] + .help button", "twice")
     page.click("#manage")
     check_help("label:has(#repo) .help button", "owner")
     check_help("label:has(#remote) .help button", "subfolder")
@@ -473,7 +473,7 @@ def test_valid_drafts_stay_private_escape_cancels_and_related_limits_are_checked
     sent = app.runtime.data
     assert sent["temperature"] == 0.25 and sent["repeat_limit"] is None
     assert (sent["pushbacks"], sent["compromises"]) == (0, 4)
-    assert (sent["critical"], sent["budget"], sent["context"]) == (24000, 4096, 262144)
+    assert (sent["critical"], sent["budget"], sent["context"]) == (24000, 8192, 262144)
 
 
 def test_unlimited_retry_controls_fit_and_round_trip_without_losing_zero(service, page):
@@ -1289,7 +1289,9 @@ def test_thinking_depth_follows_preset_and_syncs_only_the_portable_choice(page, 
     depth = page.locator("#thinking")
     for key, preset in PRESETS.items():
         page.select_option("#preset", key)
-        expect(depth).to_have_value("high")
+        expect(depth).to_have_value("xhigh" if "xhigh" in preset["thinking_levels"] else "high")
+        expect(page.locator("#budget")).to_have_value("8192")
+        expect(page.locator("#critical")).to_have_value("0")
         assert depth.locator("option").evaluate_all("opts=>opts.map(o=>o.value)") == list(preset["thinking_levels"])
     page.select_option("#preset", "Gemma")
     expect(depth.locator("option:checked")).to_have_text("High (on)")
@@ -1298,7 +1300,7 @@ def test_thinking_depth_follows_preset_and_syncs_only_the_portable_choice(page, 
     expect(page.locator("#budget")).to_be_disabled()
     expect(page.locator("#critical")).to_be_disabled()
     page.select_option("#preset", "Qwen38")
-    expect(depth.locator("option:checked")).to_have_text("High (xhigh)")
+    expect(depth.locator("option:checked")).to_have_text("Extra high")
     expect(page.locator("label[for=budget]")).not_to_contain_text("inactive")
     depth.select_option("medium")
     page.once("dialog", lambda dialog: dialog.accept("careful"))
@@ -1714,7 +1716,7 @@ def test_changes_in_another_tab_disable_stale_edits_and_restore_preferences(serv
     page.fill("#budget", "5000")
     other.select_option("#thinking", "off")
     expect(page.locator("#budget")).to_be_disabled()
-    expect(page.locator("#budget")).to_have_value("4096")
+    expect(page.locator("#budget")).to_have_value("8192")
     page.click("label[for=budget] + .help button")
     expect(page.locator(".explanation:popover-open")).to_contain_text("Thinking is off")
     page.keyboard.press("Escape")
@@ -2240,6 +2242,8 @@ def test_first_edit_from_a_tab_joining_a_cli_task_is_not_a_conflict(service):
             tab.goto(url + "/#" + app.key)
             expect(tab.locator("#project")).to_have_value("cli")
             tab.click("aside > details > summary")
+            expect(tab.locator("#thinking")).to_have_value("xhigh")
+            expect(tab.locator("#budget")).to_have_value("8192")
             tab.fill("#temperature", "0.33")
             tab.press("#temperature", "Enter")
             tab.fill("#prompt", "queued")

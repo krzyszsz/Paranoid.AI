@@ -115,7 +115,7 @@ manual Gemma or Glimmer import include the matching MTP or DFlash draft file.
 
 **Smaller systems:** choose `ultra-small-simple` for fast, simple tasks on
 Gemma 4 E4B. For 16 GiB of shared memory, `Gemma12` pairs Gemma 4 12B QAT
-with its MTP drafter and a larger thinking budget.
+with its MTP drafter.
 
 The Qwen4 `8`, `12` and `16` presets target dedicated GPU memory,
 not total RAM. All three share one 4-bit download and need about 33 GB of
@@ -177,20 +177,20 @@ to limit the notes available during analysis. Only Harness consults skills.
 
 ### Thinking depth
 
-**Advanced > Thinking depth** defaults to **High** on every built-in preset.
-Use `"thinking": "high"` in CLI settings. Depth asks for a reasoning style;
-`budget` and `critical` control the token allowances separately. Choosing
-**Off** keeps the budgets for later. If you change the context or budget
-and an inactive limit no longer fits, the editor tells you and resets it to automatic.
+**Advanced > Thinking depth** defaults to **Extra high** (`"thinking": "xhigh"`
+in CLI settings) on [Qwen4](https://huggingface.co/Qwen/Qwen4-35B-A3B),
+[Qwen3.8](https://huggingface.co/Qwen/Qwen3.8-27B/blob/main/chat_template.jinja)
+and [Glimmer](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-INT4).
+[Nano](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview)
+defaults to **High**. [Gemma](https://huggingface.co/google/gemma-4-31B-it)
+has an on/off switch, enabled by default. The app doesn't guess levels for
+unknown GGUF files or external APIs.
 
-The menu shows only supported levels. High uses `high` on
-[Qwen4](https://huggingface.co/Qwen/Qwen4-35B-A3B),
-[Glimmer](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-INT4) and
-[Nano](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview),
-`xhigh` on [Qwen3.8](https://huggingface.co/Qwen/Qwen3.8-27B/blob/main/chat_template.jinja)
-and enables thinking on [Gemma](https://huggingface.co/google/gemma-4-31B-it),
-which has an on/off switch. The app doesn't guess the vocabulary of an unknown
-GGUF or an external endpoint.
+Depth is separate from the token allowance. Built-in presets request 8,192
+thinking tokens (`budget`). For critical reviews and repairs, Harness uses up to
+twice that amount (16,384 by default) unless you set `critical` above zero.
+Short requests may have smaller limits to leave room for the answer.
+Choosing **Off** keeps your budgets for later.
 
 ### Harness retries
 

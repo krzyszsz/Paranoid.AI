@@ -52,7 +52,7 @@ const fields = {
   ],
   critical: [
     "Critical thinking tokens",
-    "Harness can spend more on difficult reviews and repairs. Zero automatically uses up to four times the normal budget. To set this manually, enable Thinking tokens and use at least that amount.",
+    "For difficult reviews and repairs, zero means automatic: up to twice the normal budget (16,384 tokens by default). A manual limit must be at least the normal budget.",
     0,
     1048576,
   ],
@@ -631,7 +631,7 @@ function ThinkingDepth({ levels, value, change }) {
       />
       <select
         id="thinking"
-        value={value ?? "high"}
+        value={value}
         onChange={(e) => change("thinking", e.target.value)}
       >
         {Object.entries(levels).map(([key, native]) => (
@@ -1000,7 +1000,11 @@ function Settings({
         {card?.thinking_levels && (
           <ThinkingDepth
             levels={card.thinking_levels}
-            value={options.thinking}
+            value={
+              Object.hasOwn(card.thinking_levels, options.thinking)
+                ? options.thinking
+                : card.default_thinking
+            }
             change={set}
           />
         )}

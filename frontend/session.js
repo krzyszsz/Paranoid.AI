@@ -347,6 +347,7 @@ export const retryDefaults = {
 // Engine metadata comes from the built-in card, never the editable tab state.
 export function profile({
   thinking_levels,
+  default_thinking,
   description,
   draft_file,
   projector,
@@ -358,7 +359,7 @@ export function profile({
   ...settings
 }) {
   return {
-    ...(thinking_levels && { thinking: "high" }),
+    ...(thinking_levels && { thinking: default_thinking ?? "high" }),
     top_k: 20,
     top_p: 0.95,
     ...retryDefaults,

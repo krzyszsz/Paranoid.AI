@@ -63,7 +63,8 @@ test("renamed presets use the original model safety and never broadcast engine i
     file: "replacement.gguf",
     isolated: true,
     description: "Sensitive",
-    thinking_levels: { high: "xhigh", low: "low" },
+    thinking_levels: { xhigh: "xhigh", low: "low" },
+    default_thinking: "xhigh",
     placement: { cpu_moe: 2 },
     tensor_override: "example=CPU",
     drafts: 9,
@@ -84,10 +85,11 @@ test("renamed presets use the original model safety and never broadcast engine i
   assert.equal(state.permissions.access, false);
   assert.equal(state.permissions.internet, false);
   const settings = profile(builtIn);
-  assert.equal(settings.thinking, "high");
+  assert.equal(settings.thinking, "xhigh");
   assert.equal(profile({ ...builtIn, thinking: "low" }).thinking, "low");
   for (const key of [
     "thinking_levels",
+    "default_thinking",
     "placement",
     "description",
     "image_context",

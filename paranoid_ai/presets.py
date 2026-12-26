@@ -1,5 +1,7 @@
 """Trusted model definitions shared by the UI, CLI, runtime and measurements."""
 
+from feedback_agent.config import DEFAULT_REASONING_BUDGET
+
 DEFAULT_PRESET = "48"
 SWIFT = "Swift-Qwen4-35B-A3B-QUASAR-Q4_K_XL-00001-of-00002.gguf"
 ORIGINAL = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
@@ -33,7 +35,6 @@ PRESETS = {
         repo="QUASAR-QAT/Swift-Qwen4-35B-A3B-GGUF",
         context=262144,
         lazy=True,
-        budget=4096,
         mtp=True,
         temperature=1,
         cache=1024,
@@ -49,7 +50,6 @@ PRESETS = {
         folder="UD-Q4_K_XL/",
         context=262144,
         lazy=True,
-        budget=4096,
         mtp=True,
         temperature=1,
         cache=1024,
@@ -77,7 +77,6 @@ PRESETS.update(
             draft_file="MTP/mtp-gemma-4-31B-it-Q4_0.gguf",
             repo="unsloth/gemma-4-31B-it-qat-GGUF",
             context=262144,
-            budget=4096,
             mtp=True,
             temperature=1,
             top_k=64,
@@ -93,7 +92,6 @@ PRESETS.update(
             file=SWIFT.replace("Q4_K_XL", "Q3_K_XL"),
             lazy=True,
             context=98304,
-            budget=2048,
             cache=256,
             batch=256,
         ),
@@ -108,7 +106,6 @@ PRESETS.update(
             drafts=15,
             repo="meta-models/Muse-Glimmer-1.5-30B-GGUF",
             context=1048576,
-            budget=4096,
             mtp=False,
             dflash=True,
             temperature=1,
@@ -119,14 +116,13 @@ PRESETS.update(
         ),
         "Qwen38": dict(
             label="Qwen3.8 27B",
-            thinking_levels={"off": "off", "low": "low", "medium": "medium", "high": "xhigh"},
+            thinking_levels={"off": "off", "low": "low", "medium": "medium", "xhigh": "xhigh"},
             memory=40,
             file=QWEN38,
-            description="Dense Qwen3.8 with a larger thinking budget for complex tasks.",
+            description="Dense Qwen3.8 for complex tasks.",
             drafts=2,
             repo="unsloth/Qwen3.8-27B-GGUF",
             context=262144,
-            budget=8192,
             mtp=True,
             temperature=1,
             cache=1024,
@@ -142,7 +138,6 @@ PRESETS.update(
             image_context=65536,
             repo="unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF",
             context=524288,
-            budget=8192,
             mtp=False,
             temperature=1,
             top_p=1,
@@ -165,7 +160,6 @@ for vram in HYBRID_TIERS:
         memory=28,
         lazy=True,
         context=114688 if vram == 8 else 131072,
-        budget=2048,
         cache=512,
         batch=256,
     )
@@ -175,11 +169,10 @@ PRESETS["Gemma12"] = dict(
     label="Gemma 4 12B QAT",
     memory=16,
     file=GEMMA12,
-    description="Long context and a larger thinking budget for coding and analysis on 16 GiB systems.",
+    description="Long context for coding and analysis on 16 GiB systems.",
     draft_file="MTP/mtp-gemma-4-12B-it-Q4_0.gguf",
     drafts=4,
     repo="unsloth/gemma-4-12B-it-qat-GGUF",
-    budget=8192,
     top_p=0.95,
     cache=512,
     batch=256,
@@ -195,8 +188,11 @@ PRESETS["ultra-small-simple"] = dict(
     image_context=65536,
     repo="unsloth/gemma-4-E4B-it-qat-GGUF",
     context=131072,
-    budget=1024,
     top_p=0.95,
     cache=256,
     batch=256,
 )
+
+for preset in PRESETS.values():
+    preset.setdefault("budget", DEFAULT_REASONING_BUDGET)
+    preset["default_thinking"] = "xhigh" if "xhigh" in preset["thinking_levels"] else "high"

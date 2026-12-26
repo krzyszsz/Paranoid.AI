@@ -24,14 +24,23 @@ def image_context(file, context):
     return min(context, preset_for(file).get("image_context", context))
 
 
-def thinking_level(data):
-    levels = preset_for(data["file"]).get("thinking_levels")
+def thinking_choice(data):
+    preset = preset_for(data["file"])
+    levels = preset.get("thinking_levels")
     if not levels and "thinking" not in data:
         return None
-    level = data.get("thinking", "high")
+    level = data.get("thinking", preset.get("default_thinking"))
+    # Older settings used "high" as an alias on templates with only xhigh.
+    if level == "high" and levels and "high" not in levels and "xhigh" in levels:
+        return "xhigh"
     if not levels or not isinstance(level, str) or level not in levels:
         raise ValueError("Unsupported thinking depth for the selected model.")
-    return levels[level]
+    return level
+
+
+def thinking_level(data):
+    choice = thinking_choice(data)
+    return preset_for(data["file"])["thinking_levels"][choice] if choice else None
 
 
 def effort_args(level):

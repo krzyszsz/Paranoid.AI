@@ -9,6 +9,8 @@ from typing import Any
 
 from .skills import skill_allowlist
 
+DEFAULT_REASONING_BUDGET = 8192
+
 
 @dataclass(frozen=True)
 class ModelConfig:
@@ -202,7 +204,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "retry_sleep_seconds": 30,
         "request_heartbeat_seconds": 30,
         "preserve_reasoning": True,
-        "reasoning_budget_tokens": 4096,
+        "reasoning_budget_tokens": DEFAULT_REASONING_BUDGET,
         "critical_reasoning_budget_tokens": None,
         "send_reasoning_budget": True,
         "request_json_object": True,
@@ -314,18 +316,18 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
     return merged
 
 
+def automatic_reasoning_budget(max_tokens: int, preferred: int = DEFAULT_REASONING_BUDGET) -> int:
+    """Keep room for an answer when sizing an implicit thinking budget."""
+    answer_reserve = min(2048, max(1, max_tokens // 4))
+    return min(preferred, max(0, max_tokens - answer_reserve))
+
+
 def derive_critical_reasoning_budget(
     reasoning_budget_tokens: int | None,
     max_tokens: int,
     configured_critical_budget_tokens: int | None = None,
 ) -> int | None:
-    """Return an explicit critical budget or a bounded four-times default.
-
-    The response ceiling includes reasoning and final output for the local
-    models used here. Automatic escalation therefore leaves a proportional
-    answer reserve when a small custom ``max_tokens`` value cannot fit the full
-    four-times budget. Normal publication settings fit the full 4x default.
-    """
+    """Return an explicit critical budget or up to twice the normal allowance."""
     if configured_critical_budget_tokens is not None:
         return int(configured_critical_budget_tokens)
     if reasoning_budget_tokens is None:
@@ -333,9 +335,7 @@ def derive_critical_reasoning_budget(
     normal = int(reasoning_budget_tokens)
     if normal <= 0:
         return normal
-    answer_reserve = min(2048, max(1, int(max_tokens) // 4))
-    largest_usable_budget = max(0, int(max_tokens) - answer_reserve)
-    return max(normal, min(normal * 4, largest_usable_budget))
+    return max(normal, automatic_reasoning_budget(int(max_tokens), normal * 2))
 
 
 def _model(data: dict[str, Any], *, base_url_override: str | None = None) -> ModelConfig:
@@ -343,7 +343,7 @@ def _model(data: dict[str, Any], *, base_url_override: str | None = None) -> Mod
     reasoning_budget = (
         None
         if data.get("reasoning_budget_tokens") is None
-        else int(data.get("reasoning_budget_tokens", 4096))
+        else int(data["reasoning_budget_tokens"])
     )
     critical_reasoning_budget = derive_critical_reasoning_budget(
         reasoning_budget,
@@ -718,11 +718,17 @@ def config_from_dict(raw_data: dict, repo_root: Path) -> AgentConfig:
     implementation = data["implementation_model"]
     if "max_tokens" not in raw_data.get("implementation_model", {}):
         implementation["max_tokens"] = min(131072, int(implementation["context_window"]) // 2)
+    if "reasoning_budget_tokens" not in raw_data.get("implementation_model", {}):
+        implementation["reasoning_budget_tokens"] = automatic_reasoning_budget(int(implementation["max_tokens"]))
     feedback = data.get("feedback_model")
     if feedback:
         feedback = _deep_merge(implementation, feedback)
         if "max_tokens" not in raw_data["feedback_model"]:
             feedback["max_tokens"] = min(int(feedback["max_tokens"]), int(feedback["context_window"]) // 2)
+        if "reasoning_budget_tokens" not in raw_data["feedback_model"] and feedback["reasoning_budget_tokens"] is not None:
+            feedback["reasoning_budget_tokens"] = automatic_reasoning_budget(
+                int(feedback["max_tokens"]), int(feedback["reasoning_budget_tokens"])
+            )
     runtime_data = data["runtime"]
     workspace_override = os.getenv("AGENT_WORKSPACE")
     workspace = Path(workspace_override or runtime_data["workspace"])

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shlex
 
+from feedback_agent.config import DEFAULT_REASONING_BUDGET
 from paranoid_ai.catalog import (
     DRAFT_FILES, PRESETS, cache_type, drafts, effort_args, image_context, min_p, projector, thinking_level,
 )
@@ -123,7 +124,7 @@ MODEL_PROFILES.update({
         top_k=64,
         reasoning_mode="on",
         reasoning_format="deepseek",
-        reasoning_budget_tokens=4096,
+        reasoning_budget_tokens=DEFAULT_REASONING_BUDGET,
         spec_type="draft-mtp",
         spec_draft_n_max=4,
         notes="Fast MoE Gemma 4 QAT target with local MTP draft head.",

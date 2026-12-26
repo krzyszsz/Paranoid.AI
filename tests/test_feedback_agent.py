@@ -589,6 +589,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assertTrue(cfg["web_research"]["enabled"])
             self.assertTrue(cfg["mcp_tools"]["web_scraping"])
             self.assertEqual(cfg["implementation_model"]["max_tokens"], 8192)
+            self.assertEqual(cfg["implementation_model"]["reasoning_budget_tokens"], 6144)
             self.assertEqual(cfg["implementation_model"]["temperature"], 1.0)
             self.assertEqual(cfg["implementation_model"]["top_p"], 0.95)
             self.assertEqual(cfg["implementation_model"]["top_k"], 64)
@@ -650,7 +651,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
                     reasoning_budget_tokens=4096,
                     max_tokens=32768,
                 ).critical_reasoning_budget_tokens,
-                16384,
+                8192,
             )
 
     def test_benchmark_config_rejects_reasoning_budget_that_consumes_output(self) -> None:
@@ -716,11 +717,14 @@ class FeedbackLoopAgentTests(unittest.TestCase):
         table = run_benchmarks.summary_table([
             {**base, "reasoning_budget_tokens": 0, "critical_reasoning_budget_tokens": 0},
             {**base, "reasoning_budget_tokens": 4096, "critical_reasoning_budget_tokens": 6144},
+            {**base, "max_tokens": 32768, "effective_reasoning_budget_tokens": 8192,
+             "critical_reasoning_budget_tokens": None, "effective_critical_reasoning_budget_tokens": 16384},
         ])
 
         self.assertIn("| 0 | 0 | 8192 | 4096 | 1 |", table)
         self.assertIn("| 4096 | 6144 | 8192 | 4096 | 1 |", table)
-        self.assertEqual(table.count("| harness | gemma4-26b-qat-xl |"), 2)
+        self.assertIn("| 8192 | 16384 | 32768 | 4096 | 1 |", table)
+        self.assertEqual(table.count("| harness | gemma4-26b-qat-xl |"), 3)
 
     def test_benchmark_image_builder_uses_current_repository_source(self) -> None:
         captured: dict[str, Any] = {}
@@ -5130,12 +5134,13 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assertEqual(cfg.loop.max_approach_reattempts, 5)
             self.assertEqual(cfg.phases.analysis.max_iterations, 2)
             self.assertTrue(cfg.quality_policy.assume_code_quality_when_unspecified)
-            self.assertEqual(cfg.implementation_model.reasoning_budget_tokens, 4096)
+            self.assertEqual(cfg.implementation_model.reasoning_budget_tokens, 8192)
             self.assertEqual(cfg.implementation_model.critical_reasoning_budget_tokens, 16384)
 
-    def test_critical_reasoning_budget_derivation_is_four_times_and_bounded(self) -> None:
-        self.assertEqual(derive_critical_reasoning_budget(4096, 32768), 16384)
-        self.assertEqual(derive_critical_reasoning_budget(128, 512), 384)
+    def test_critical_reasoning_budget_doubles_with_room_for_an_answer(self) -> None:
+        self.assertEqual(derive_critical_reasoning_budget(8192, 32768), 16384)
+        self.assertEqual(derive_critical_reasoning_budget(8192, 16384), 14336)
+        self.assertEqual(derive_critical_reasoning_budget(256, 512), 384)
         self.assertEqual(derive_critical_reasoning_budget(4096, 32768, 12000), 12000)
         self.assertIsNone(derive_critical_reasoning_budget(None, 32768))
 
@@ -9070,11 +9075,11 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assertEqual(result["status"], "resolved")
             self.assertEqual(
                 [call["reasoning_budget_tokens"] for call in implementation.calls],
-                [128, 384],
+                [128, 256],
             )
             self.assertEqual(
                 [call["reasoning_budget_tokens"] for call in feedback.calls],
-                [128, 384],
+                [128, 256],
             )
             self.assertNotIn("/critical", implementation.calls[0]["request_label"])
             self.assertTrue(implementation.calls[1]["request_label"].endswith("/critical"))
@@ -9143,11 +9148,11 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             self.assertEqual(result["status"], "resolved")
             self.assertEqual(
                 [call["reasoning_budget_tokens"] for call in implementation.calls],
-                [128, 384],
+                [128, 256],
             )
             self.assertEqual(
                 [call["reasoning_budget_tokens"] for call in feedback.calls],
-                [128, 384, 384],
+                [128, 256, 256],
             )
             self.assertNotIn("/critical", implementation.calls[0]["request_label"])
             self.assertTrue(implementation.calls[1]["request_label"].endswith("/critical"))
@@ -9556,7 +9561,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
 
             self.assertTrue(agent.completion.approach_review_requests_retry(review))
             self.assertEqual(review["recommended_next_approach"], "Watch the log again from the last checkpoint.")
-            self.assertEqual(agent.feedback_client.calls[0]["reasoning_budget_tokens"], 384)
+            self.assertEqual(agent.feedback_client.calls[0]["reasoning_budget_tokens"], 256)
             self.assertTrue(agent.feedback_client.calls[0]["request_label"].endswith("/critical"))
 
     def test_approach_review_requires_evidence_ids_not_prose(self) -> None:
@@ -12236,7 +12241,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             )
 
             calls = agent.feedback_client.calls
-            self.assertEqual([call["reasoning_budget_tokens"] for call in calls], [128, 384])
+            self.assertEqual([call["reasoning_budget_tokens"] for call in calls], [128, 256])
             self.assertNotIn("/critical", calls[0]["request_label"])
             self.assertTrue(calls[1]["request_label"].endswith("/critical"))
 
@@ -12304,7 +12309,7 @@ class FeedbackLoopAgentTests(unittest.TestCase):
             )
 
             self.assertEqual(review["status"], "approved")
-            self.assertEqual(agent.feedback_client.calls[-1]["reasoning_budget_tokens"], 384)
+            self.assertEqual(agent.feedback_client.calls[-1]["reasoning_budget_tokens"], 256)
             self.assertTrue(agent.feedback_client.calls[-1]["request_label"].endswith("/critical"))
 
 
@@ -14879,9 +14884,9 @@ assert "ok" in stdout
             policy = agent._model_reasoning_policy_summary()
 
             self.assertEqual(policy["implementation"]["normal_budget_tokens"], 128)
-            self.assertEqual(policy["implementation"]["critical_budget_tokens"], 384)
+            self.assertEqual(policy["implementation"]["critical_budget_tokens"], 256)
             self.assertEqual(policy["feedback"]["normal_budget_tokens"], 128)
-            self.assertEqual(policy["feedback"]["critical_budget_tokens"], 384)
+            self.assertEqual(policy["feedback"]["critical_budget_tokens"], 256)
             self.assertEqual(policy["critical_request_label_suffix"], "/critical")
 
 

@@ -73,7 +73,9 @@ def test_preflight_rejects_broken_worker(monkeypatch):
         benchmark_preflight.main()
 
 
-def test_matrix_checks_every_file_and_context(tmp_path, monkeypatch):
+@pytest.mark.parametrize("part", ["text", "vision"])
+def test_matrix_checks_every_file_and_context(tmp_path, monkeypatch, part):
+    monkeypatch.setenv("BENCHMARK_PART", part)
     monkeypatch.setenv("BENCHMARK_PRIVATE_NETWORK", "test")
     manifest = json.loads(Path("benchmarks/weights.json").read_text())
     assert list(manifest) == list(PUBLICATION)
@@ -88,7 +90,10 @@ def test_matrix_checks_every_file_and_context(tmp_path, monkeypatch):
         assert set(pinned["files"]) == set(filter(None, [*shards(profile.model_file),
                                                           profile.mmproj_file, profile.draft_file]))
         assert all(len(file["sha256"]) == 64 for file in pinned["files"].values())
-        assert profile.context_window == preset["context"]
+        expected = preset["context"]
+        if part == "vision":
+            expected = image_context(preset["file"], expected)
+        assert profile.context_window == expected
         cfg = bench.benchmark_config(
             TASKS[0], repo_root=tmp_path, workspace=tmp_path, docker_isolation=True,
             implementation_profile=name, feedback_profile=None, reasoning_budget_tokens=None,
@@ -104,8 +109,9 @@ def test_matrix_checks_every_file_and_context(tmp_path, monkeypatch):
         for model in (impl, direct):
             assert model.retry_attempts == 4
             assert model.count_input_tokens
-            assert model.max_tokens == generation_limit(preset["context"])
-            assert model.reasoning_budget_tokens == preset["budget"]
+            assert model.max_tokens == generation_limit(expected)
+            assert model.reasoning_budget_tokens == preset["budget"] == 8192
+            assert model.critical_reasoning_budget_tokens == 16384
             assert model.temperature == preset["temperature"]
             assert model.min_p == profile.min_p
 
@@ -186,6 +192,14 @@ def test_worker_cleanup_failure_blocks_the_next_submission(monkeypatch):
 def test_generation_limit_reserves_room_for_input(window, limit):
     assert generation_limit(window) == limit
     assert limit <= window * 2 // 3
+
+
+def test_only_implicit_budgets_shrink_with_the_response_limit():
+    name = next(iter(PUBLICATION))
+    model = bench.direct_model_config(name, reasoning_budget_tokens=None, max_tokens=8192)
+    assert model.reasoning_budget_tokens == model.critical_reasoning_budget_tokens == 6144
+    with pytest.raises(ValueError, match="smaller than max_tokens"):
+        bench.direct_model_config(name, reasoning_budget_tokens=8192, max_tokens=8192)
 
 
 def test_vision_profile_never_enlarges_a_custom_context_or_changes_text_settings(monkeypatch):

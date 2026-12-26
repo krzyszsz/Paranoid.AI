@@ -128,14 +128,14 @@ def test_thinking_defaults_survive_settings_and_use_native_model_spelling(contro
     runner, cancel, _ = controller
     data = options(**PRESETS[key])
     settings = runtime.model_settings(data)
-    assert settings["thinking"] == "high"
+    expected = "high" if key in {"Nano", "Gemma", "Gemma12", "ultra-small-simple"} else "xhigh"
+    assert settings["thinking"] == expected
+    assert "default_thinking" not in settings
     assert "thinking_levels" not in settings
     runner.run(data, Mock(), cancel)
     args = next(c.args for c in runtime.docker.call_args_list if c.args[0] == "create")
     assert args[args.index("--reasoning") + 1] == "on"
-    native = {
-        "Qwen38": "xhigh", "Gemma": None, "Gemma12": None, "ultra-small-simple": None,
-    }.get(key, "high")
+    native = None if key in {"Gemma", "Gemma12", "ultra-small-simple"} else expected
     if native:
         assert args[args.index("--reasoning-effort") + 1] == native
     else:
@@ -159,7 +159,14 @@ def test_gemma12_keeps_its_memory_target_and_drafter_after_settings_round_trip(c
     model = json.loads(proc.stdin.write.call_args.args[0])["config"]["implementation_model"]
     assert model["context_window"] == 262144
     assert model["reasoning_budget_tokens"] == 8192
-    assert model["critical_reasoning_budget_tokens"] == 32768
+    assert model["critical_reasoning_budget_tokens"] == 16384
+
+
+def test_saved_high_depth_is_only_an_alias_when_high_is_not_a_native_level():
+    for key, expected in (("Qwen38", "xhigh"), ("Glimmer", "high"), ("Original", "high")):
+        saved = runtime.model_settings({**PRESETS[key], "thinking": "high", "budget": 2048, "critical": 7000})
+        assert (saved["thinking"], saved["budget"], saved["critical"]) == (expected, 2048, 7000)
+        assert runtime.thinking_level(saved) == expected
 
 
 @pytest.mark.parametrize("key,level", [
@@ -185,7 +192,7 @@ def test_custom_depth_applies_to_server_without_changing_saved_budgets(controlle
 
 @pytest.mark.parametrize("key,invalid", [
     ("Gemma", "low"), ("48", "medium"), ("Nano", "off"), ("Glimmer", "max"),
-    ("Qwen38", "xhigh"), ("48", []), ("Gemma", None),
+    ("Qwen38", "max"), ("Gemma", "xhigh"), ("Nano", "xhigh"), ("48", []), ("Gemma", None),
 ])
 def test_invalid_or_spoofed_depth_is_rejected(key, invalid):
     with pytest.raises(ValueError, match="thinking depth"):
@@ -947,6 +954,10 @@ def test_service_cli_forwards_presets_and_permissions(monkeypatch, mode):
     )
     assert job["mode"] == mode
     assert job["access"] == job["internet"] == (not extra)
+    assert runtime.thinking_level(job) == "xhigh"
+    configured = runtime.configure(job, "http://inference/v1")["config"]["implementation_model"]
+    assert configured["reasoning_budget_tokens"] == 8192
+    assert configured["critical_reasoning_budget_tokens"] == 16384
 
 
 def test_trusted_capabilities_follow_new_weights_not_a_model_name(monkeypatch):

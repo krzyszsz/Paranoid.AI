@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
 
+from feedback_agent.config import derive_critical_reasoning_budget
 from feedback_agent.skills import skill_allowlist
 
 from .catalog import (
@@ -20,6 +21,7 @@ from .catalog import (
     drafts,
     effort_args,
     generation_limit,
+    thinking_choice,
     thinking_level,
     min_p,
     preset_for,
@@ -194,8 +196,8 @@ def model_settings(data):
         raise ValueError("This preset does not support native MTP.")
     if type(settings.get("lazy", False)) is not bool:
         raise ValueError("Expected a boolean for on-demand loading")
-    if thinking_level(settings) is not None:
-        settings.setdefault("thinking", "high")
+    if choice := thinking_choice(settings):
+        settings["thinking"] = choice
     integer(settings, "batch", 32, 2048)
     integer(settings, "cache", 0, 8192)
     integer({"layers": 999, **settings}, "layers", 0, 999)
@@ -245,7 +247,7 @@ def configure(data, endpoint):
     budget = integer(data, "budget", 0, context - 2049)
     limit = generation_limit(context) if not data.get("external") else min(context // 2, 131072)
     maximum = min(context - 1024, max(limit, budget + 1024))
-    critical = integer(data, "critical", 0, maximum - 1) or min(maximum - 1, 4 * budget)
+    critical = integer(data, "critical", 0, maximum - 1) or derive_critical_reasoning_budget(budget, maximum)
     if critical < budget:
         raise ValueError(
             "Critical budget cannot be smaller than normal thinking budget"

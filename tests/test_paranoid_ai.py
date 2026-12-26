@@ -309,9 +309,13 @@ def test_restart_after_last_byte_rechecks_hash_without_fetching_again(
 
 
 @pytest.mark.parametrize("preset", PRESETS.values())
-def test_config(preset, tmp_path):
+@pytest.mark.parametrize("vision", [False, True])
+def test_config(preset, vision, tmp_path):
     from feedback_agent.config import load_config
+    from paranoid_ai.catalog import image_context
 
+    if vision:
+        preset = dict(preset, context=image_context(preset["file"], preset["context"]))
     job = configure(
         dict(
             **{"top_k": 20, **preset},
@@ -328,7 +332,9 @@ def test_config(preset, tmp_path):
     path.write_text(json.dumps(job["config"]))
     config = load_config(path, repo_root=tmp_path)
     assert not config.git_policy.enabled
-    assert config.implementation_model.reasoning_budget_tokens == preset["budget"]
+    assert config.implementation_model.reasoning_budget_tokens == preset["budget"] == 8192
+    assert config.implementation_model.critical_reasoning_budget_tokens == 16384
+    assert config.implementation_model.max_tokens > 16384
     assert config.implementation_model.top_k == preset.get("top_k", 20)
 
 

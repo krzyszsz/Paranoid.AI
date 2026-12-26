@@ -132,12 +132,13 @@ profiles. [Qwen4](https://huggingface.co/Qwen/Qwen4-35B-A3B) and
 and [Glimmer](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF)
 use top-k 64. Glimmer uses DFlash-2 instead of MTP. Sampling follows the
 model families; local reasoning allowances are engineering choices, not
-claims of an optimum.
+claims of an optimum. Both modes request 8,192 thinking tokens. Critical
+Harness turns can use 16,384. Qwen4, Qwen3.8 and Glimmer use `xhigh`;
+Gemma uses its on/off switch with thinking on.
 
 [Gemma 4 12B QAT](https://huggingface.co/unsloth/gemma-4-12B-it-qat-GGUF)
 uses the UD-Q4_K_XL weights and the [Q4_0 MTP drafter](https://huggingface.co/unsloth/gemma-4-12B-it-qat-GGUF/blob/main/MTP/README.md)
-with up to four draft tokens. The `Gemma12` preset allows 8,192 thinking
-tokens normally and up to 32,768 on critical Harness turns.
+with up to four draft tokens.
 Both text and screenshot checks used the full 262,144-token window under a
 16 GiB Docker limit. The largest observed GPU delta was 10,054 MiB for text
 and 10,556 MiB for vision. The server also counted a 200,016-token input;
