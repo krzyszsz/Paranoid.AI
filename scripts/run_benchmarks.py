@@ -1075,7 +1075,7 @@ def summary_table(results: list[dict[str, Any]]) -> str:
         )
         groups.setdefault(key, []).append(result)
     lines = [
-        "| Mode | Model | Workflow reviewer | Base Budget | Critical Budget | Max Out | Review Out | Tasks | Pass | Fail | Pending | Avg Seconds | Points so far | Generated | Decode tok/s |",
+        "| Mode | Model | Workflow reviewer | Base Budget | Critical Budget | Max Out | Review JSON | Tasks | Pass | Fail | Pending | Avg Seconds | Points so far | Generated | Decode tok/s |",
         "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for (mode, model, verifier, budget, critical_budget, max_tokens, feedback_tokens), items in sorted(
@@ -1118,7 +1118,10 @@ def _main() -> int:
         help="Critical Harness allowance; omit for up to twice the normal budget.",
     )
     parser.add_argument("--max-tokens", type=int, default=131072)
-    parser.add_argument("--feedback-response-max-tokens", type=int, default=2048)
+    parser.add_argument(
+        "--feedback-response-max-tokens", type=int, default=2048,
+        help="Review metadata allowance, excluding thinking and the final user answer. Zero uses the model ceiling.",
+    )
     parser.add_argument("--task-id", action="append", default=[])
     parser.add_argument("--limit", type=int)
     parser.add_argument("--output-dir", default="")

@@ -189,8 +189,15 @@ unknown GGUF files or external APIs.
 Depth is separate from the token allowance. Built-in presets request 8,192
 thinking tokens (`budget`). For critical reviews and repairs, Harness uses up to
 twice that amount (16,384 by default) unless you set `critical` above zero.
-Short requests may have smaller limits to leave room for the answer.
 Choosing **Off** keeps your budgets for later.
+
+Thinking and the answer share an output limit, not a fixed split. For example,
+a 131,072-token text window allows 65,536 tokens of Direct output. Using all
+8,192 thinking tokens still leaves 57,344 for the answer. Harness budgets
+32,768 tokens for the final answer in windows up to 131,072, or 49,152 in
+larger windows, in addition to thinking and review metadata. These are
+allowances, not required lengths. Smaller image windows, long inputs and
+custom output limits can reduce them.
 
 ### Harness retries
 

@@ -5,7 +5,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from feedback_agent import llm, worker
+from feedback_agent import cli, llm, worker
+from feedback_agent.agent import FeedbackLoopAgent
 from feedback_agent.compaction import COMPACTION_AUDIT_RECEIPT_MARKER
 from feedback_agent.config import config_from_dict
 from feedback_agent.conversation import Conversation
@@ -17,6 +18,65 @@ def configuration(tmp_path, **overrides):
         "count_input_tokens": True, "context_window": 16384,
         "reasoning_budget_tokens": 4096, **overrides,
     }}, tmp_path)
+
+
+@pytest.mark.parametrize("window,room,thinking", [
+    (131072, 40960, 8192),
+    (262144, 57344, 8192),
+    (131072, 12288, 2048),
+    (131072, 1536, 512),
+])
+def test_dense_prompts_preserve_long_answers_when_possible(monkeypatch, window, room, thinking):
+    used = window - room - llm.TEMPLATE_MARGIN
+    monkeypatch.setattr(llm, "count_input", Mock(return_value=used))
+    payload = {"max_tokens": 65536, "reasoning_budget_tokens": 16384}
+    llm.fit_request(payload, window, "unused", {})
+    assert payload == {"max_tokens": room, "reasoning_budget_tokens": thinking}
+
+
+def recording_agent(tmp_path, monkeypatch, window, replies):
+    cfg = config_from_dict({
+        "implementation_model": {"context_window": window, "count_input_tokens": True, "retry_attempts": 1},
+        "git_policy": {"enabled": False},
+        "runtime": {"print_transcript": False, "workspace": str(tmp_path / "workspace")},
+    }, tmp_path)
+    sent = []
+    responses = iter(replies)
+
+    def respond(request, timeout):
+        if request.full_url.endswith("/input_tokens"):
+            return io.BytesIO(b'{"input_tokens":1000}')
+        sent.append(json.loads(request.data))
+        choice = {"finish_reason": "stop", "message": {"content": next(responses)}}
+        return io.BytesIO(json.dumps({"choices": [choice]}).encode())
+
+    monkeypatch.setattr(llm.urllib.request, "urlopen", respond)
+    agent = FeedbackLoopAgent(cfg)
+    agent.initialize()
+    return agent, sent
+
+
+@pytest.mark.parametrize("window,answer", [(131072, 32768), (262144, 49152)])
+def test_final_review_and_both_json_repairs_leave_room_for_the_answer(tmp_path, monkeypatch, window, answer):
+    text = "\n".join(f"Finding {i}: evidence verified." for i in range(3500))
+    result = json.dumps({"status": "resolved", "summary": text, "required_changes": [],
+                         "validation_commands": [], "verification_evidence": ["checked"]})
+    agent, sent = recording_agent(tmp_path, monkeypatch, window, ["{", "not JSON", result])
+    review = agent.completion.final_project_review(1, [], _feedback_tool_evidence={})
+    assert cli._final_answer({"final_review": {"iterations": [{"review": review}]}}) == text
+    assert [p["reasoning_budget_tokens"] for p in sent] == [16384, 512, 512]
+    assert all(p["max_tokens"] - p["reasoning_budget_tokens"] == answer + 2048 for p in sent)
+
+
+@pytest.mark.parametrize("phase", ["IMPLEMENT_PLAN_STEP_PHASE", "FINAL_PROJECT_CORRECTION_PHASE"])
+def test_full_file_delivery_can_be_repaired_without_a_small_retry_limit(tmp_path, monkeypatch, phase):
+    files = [{"path": "report.txt", "content": "evidence\n" * 10000}]
+    result = json.dumps({"files": files, "commands": [], "plan_note": "Done", "resolution_request": "none"})
+    agent, sent = recording_agent(tmp_path, monkeypatch, 131072, [result])
+    repaired = agent.response_repair.extract_json_or_retry("{", phase=phase, contract="Return the files as JSON.")
+    assert repaired["files"] == files
+    request, = sent
+    assert request["max_tokens"] - request["reasoning_budget_tokens"] >= 32768
 
 
 def test_output_is_bounded_by_count_and_reserves_answer_room(tmp_path, monkeypatch, capsys):

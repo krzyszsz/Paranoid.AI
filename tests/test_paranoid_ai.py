@@ -312,6 +312,7 @@ def test_restart_after_last_byte_rechecks_hash_without_fetching_again(
 @pytest.mark.parametrize("vision", [False, True])
 def test_config(preset, vision, tmp_path):
     from feedback_agent.config import load_config
+    from feedback_agent.model_turns import ModelTurns
     from paranoid_ai.catalog import image_context
 
     if vision:
@@ -336,6 +337,15 @@ def test_config(preset, vision, tmp_path):
     assert config.implementation_model.critical_reasoning_budget_tokens == 16384
     assert config.implementation_model.max_tokens > 16384
     assert config.implementation_model.top_k == preset.get("top_k", 20)
+    model = config.implementation_model
+    target = 32768 if model.context_window <= 131072 else 49152
+    final_limit = ModelTurns(Mock(config=config)).feedback_response_tokens(
+        model, phase="FINAL_PROJECT_REVIEW_PHASE", critical_reasoning=True
+    )
+    assert final_limit == min(model.max_tokens, target + 2048 + 16384)
+    if not vision:
+        assert final_limit - 2048 - 16384 >= target
+        assert model.max_tokens - 8192 >= target
 
 
 def test_gemma_bundle_does_not_publish_head_as_a_model(service, monkeypatch):

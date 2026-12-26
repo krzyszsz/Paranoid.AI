@@ -316,6 +316,11 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
     return merged
 
 
+def answer_token_target(context_window: int) -> int:
+    """Room for user-facing text, before reasoning and protocol overhead."""
+    return 49152 if context_window > 131072 else 32768
+
+
 def automatic_reasoning_budget(max_tokens: int, preferred: int = DEFAULT_REASONING_BUDGET) -> int:
     """Keep room for an answer when sizing an implicit thinking budget."""
     answer_reserve = min(2048, max(1, max_tokens // 4))

@@ -10,6 +10,7 @@ import pytest
 from benchmarks import fixtures, metrics, validators
 from feedback_agent.config import DEFAULT_CONFIG, config_from_dict
 from feedback_agent.model_profiles import PUBLICATION, resolve_profile
+from feedback_agent.model_turns import ModelTurns
 from feedback_agent.workspace import write_files
 from paranoid_ai.catalog import PRESETS, generation_limit, image_context, shards
 from scripts import benchmark_preflight, review_results
@@ -106,6 +107,17 @@ def test_matrix_checks_every_file_and_context(tmp_path, monkeypatch, part):
         assert harness.review_policy.final_review_iterations == 3
         impl = harness.implementation_model
         direct = bench.direct_model_config(name, reasoning_budget_tokens=None, max_tokens=131072)
+        turns = ModelTurns(Mock(config=harness))
+        answer = 32768 if expected <= 131072 else 49152
+        assert turns.feedback_response_tokens(
+            impl, phase="STEP_REVIEW_PHASE", critical_reasoning=True
+        ) == 2048 + 16384
+        assert turns.feedback_response_tokens(
+            impl, phase="FINAL_PROJECT_REVIEW_PHASE", critical_reasoning=True
+        ) == min(impl.max_tokens, answer + 2048 + 16384)
+        if part == "text":
+            assert direct.max_tokens - 8192 >= answer
+            assert turns.implementation_payload_tokens(critical_reasoning=True) - 16384 >= answer
         for model in (impl, direct):
             assert model.retry_attempts == 4
             assert model.count_input_tokens

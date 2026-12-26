@@ -114,7 +114,11 @@ Leave additional headroom for other applications and reduce context if needed.
 The output limit includes reasoning. Generation stops earlier on a normal
 answer. Implementation and zero-shot calls normally allow half the context,
 with a 65,536-token allowance from 98,304 tokens up and a ceiling of 131,072.
-Protocol and review calls keep shorter limits.
+Routine reviews allow 2,048 tokens beyond thinking for the decision JSON.
+The final review also returns the user-facing answer, so it adds 32,768
+tokens for windows up to 131,072 or 49,152 for larger windows. Retries
+that regenerate an answer or complete files include the same extra room.
+All calls respect the model's output ceiling and the space left after input.
 Managed requests measure the rendered input before generation, reduce
 output and thinking limits together, and never use silent context shift.
 History compaction preserves the first request and recent evidence.

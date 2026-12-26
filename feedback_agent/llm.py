@@ -12,7 +12,7 @@ from typing import TextIO
 
 from . import telemetry
 from .bounds import attempt_numbers, reached
-from .config import ModelConfig
+from .config import ModelConfig, answer_token_target
 
 MIN_MODEL_RESPONSE_BYTES = 1_000_000
 MAX_MODEL_RESPONSE_BYTES = 64 * 1024 * 1024
@@ -47,10 +47,16 @@ def fit_request(payload: dict, window: int, url: str, headers: dict, timeout: in
             f"Not enough answer space in a {window}-token context. "
             "Shorten the prompt or history, remove an image or increase context."
         )
-    payload["max_tokens"] = min(payload["max_tokens"], remaining)
+    requested = payload["max_tokens"]
+    payload["max_tokens"] = min(requested, remaining)
     budget = payload.get("reasoning_budget_tokens")
     if budget is not None:
         reserve = min(2048, max(1, payload["max_tokens"] // 3))
+        # If a long prompt squeezes a large delivery, keep most of the
+        # remaining space for the answer. Short control calls stay independent.
+        target = answer_token_target(window)
+        if requested >= target + budget and remaining < requested:
+            reserve = min(target, remaining - min(2048, remaining // 3))
         payload["reasoning_budget_tokens"] = min(budget, payload["max_tokens"] - reserve)
     return used
 

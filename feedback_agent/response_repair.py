@@ -7,10 +7,12 @@ from typing import Any
 
 from .bounds import clamp_text
 from .component import WorkflowComponent
+from .config import answer_token_target
 from .prompts import (
     PROTOCOL_REPAIR_REASONING_BUDGET_CAP,
 )
 from .protocol import (
+    FILE_RESPONSE_PHASES,
     HARNESS_PROTOCOL_ERROR_STATUS,
     HARNESS_RESPONSE_OMISSION_MARKER,
 )
@@ -106,16 +108,22 @@ class ResponseRepair(WorkflowComponent):
             if feedback:
                 repaired = self.agent.model_turns.feedback_chat(
                     repair_prompt,
+                    phase=phase,
                     critical_reasoning=False,
                     progress_review_timeout_seconds=progress_review_timeout_seconds,
                     reasoning_budget_cap_tokens=PROTOCOL_REPAIR_REASONING_BUDGET_CAP,
                 )
             else:
+                model = self.agent.config.implementation_model
+                # A rejected file delivery must be regenerated as a complete object.
+                repair_tokens = 6144
+                if phase in FILE_RESPONSE_PHASES:
+                    repair_tokens += answer_token_target(model.context_window)
                 repaired = self.agent.model_turns.implementation_chat(
                     repair_prompt,
                     max_tokens=self.agent.model_turns.tokens_with_reasoning_room(
-                        self.agent.config.implementation_model,
-                        6144,
+                        model,
+                        repair_tokens,
                         minimum=2048,
                         critical_reasoning=False,
                         reasoning_budget_cap_tokens=PROTOCOL_REPAIR_REASONING_BUDGET_CAP,
@@ -148,7 +156,7 @@ class ResponseRepair(WorkflowComponent):
                         )
                     except Exception as final_repair_exc:
                         return self.malformed_feedback_fallback(phase, exc, repair_exc, final_repair_exc)
-                if phase in {"IMPLEMENT_PLAN_STEP_PHASE", "FINAL_PROJECT_CORRECTION_PHASE"}:
+                if phase in FILE_RESPONSE_PHASES:
                     return self.malformed_implementation_fallback(phase, exc, repair_exc)
                 last_chance_prompt = (
                     f"{phase}_MINIMAL_JSON_REPAIR\n"
@@ -380,7 +388,7 @@ class ResponseRepair(WorkflowComponent):
         critical_reasoning: bool = False,
         progress_review_timeout_seconds: int | None = None,
     ) -> dict[str, Any]:
-        """Give review phases one final, small protocol-only retry."""
+        """Retry the same review with a minimal protocol reminder."""
         del critical_reasoning, parse_error
         protocol_shape = self.protocol_shape_for_repair(contract)
         prompt = (
@@ -400,6 +408,7 @@ class ResponseRepair(WorkflowComponent):
         )
         repaired = self.agent.model_turns.feedback_chat(
             prompt,
+            phase=phase,
             critical_reasoning=False,
             progress_review_timeout_seconds=progress_review_timeout_seconds,
             reasoning_budget_cap_tokens=PROTOCOL_REPAIR_REASONING_BUDGET_CAP,

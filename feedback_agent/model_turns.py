@@ -8,6 +8,7 @@ from . import skills
 from .bounds import clamp_text, estimate_tokens
 from .compaction import COMPACTED_MEMORY_TURN_PREFIXES, input_threshold, maybe_compact
 from .component import WorkflowComponent
+from .config import answer_token_target
 from .llm import TEMPLATE_MARGIN, task_images
 from .prompts import FEEDBACK_SYSTEM_PROMPT
 from .protocol import (
@@ -222,6 +223,7 @@ class ModelTurns(WorkflowComponent):
         self,
         prompt: str,
         *,
+        phase: str | None = None,
         temperature: float | None = None,
         progress_review_timeout_seconds: int | None = None,
         critical_reasoning: bool = False,
@@ -241,6 +243,7 @@ class ModelTurns(WorkflowComponent):
         else:
             response_tokens = self.feedback_response_tokens(
                 feedback_cfg,
+                phase=phase,
                 critical_reasoning=critical_reasoning,
                 reasoning_budget_cap_tokens=reasoning_budget_cap_tokens,
             )
@@ -296,6 +299,7 @@ class ModelTurns(WorkflowComponent):
             + context_note
             + "\n\n"
             + body,
+            phase=phase_line.strip(),
             temperature=temperature,
             critical_reasoning=critical_reasoning,
         )
@@ -435,19 +439,16 @@ class ModelTurns(WorkflowComponent):
         self,
         feedback_cfg,
         *,
+        phase: str | None = None,
         critical_reasoning: bool = False,
         reasoning_budget_cap_tokens: int | None = None,
     ) -> int:
-        """Keep reviewer JSON bounded even when implementation output can be large.
-
-        The implementation model may need a high ceiling for generated files,
-        but feedback turns should normally be structured review JSON, not generated project content. Without a separate
-        cap, a local model can spend many minutes filling the full implementation
-        ceiling after it has already said enough for review.
-        """
+        """Only the final review also carries the answer returned to the user."""
         configured = self.agent.config.runtime.feedback_response_max_tokens
         if configured <= 0:
             return feedback_cfg.max_tokens
+        if phase == "FINAL_PROJECT_REVIEW_PHASE":
+            configured += answer_token_target(feedback_cfg.context_window)
         return self.tokens_with_reasoning_room(
             feedback_cfg,
             configured,
