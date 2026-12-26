@@ -174,6 +174,108 @@ section {
   flex-direction: column;
   min-height: 0;
 }
+.sessionSettings {
+  display: contents;
+}
+fieldset.composer {
+  min-width: 0;
+  margin: 0;
+}
+#browseSessions {
+  color: var(--accent);
+  background: var(--muted);
+  min-width: 0;
+  max-width: 32%;
+  gap: 6px;
+}
+#browseSessions span,
+.openSession strong,
+.openSession small {
+  display: block;
+  min-width: 0;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+#browseSessions svg:last-child {
+  width: 14px;
+}
+#sessions {
+  width: min(460px, 95%);
+  max-height: 85dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+#sessions p,
+.openSession small {
+  color: var(--sub);
+}
+.sessionRow,
+.findSession,
+#connecting,
+#restoreModel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+#connecting, .sessionRow[role=status] {
+  justify-content: center;
+  color: var(--sub);
+}
+#restoreModel {
+  flex-wrap: wrap;
+  border-top: 1px solid var(--line);
+  padding: 12px 0;
+  overflow-wrap: anywhere;
+}
+.findSession, #sessions .findSession input {
+  flex: 1;
+  margin: 0;
+  min-width: 0;
+}
+.sessionItem {
+  border-top: 1px solid var(--line);
+  margin-top: 8px;
+  padding-top: 8px;
+}
+.openSession {
+  flex: 1;
+  text-align: left;
+  min-width: 0;
+  justify-content: start;
+}
+.openSession span {
+  min-width: 0;
+}
+.openSession[aria-current] {
+  opacity: 1;
+  color: var(--accent);
+}
+.deleteSession {
+  color: white;
+  background: #b52a34;
+}
+#sessions [role=alert] {
+  color: var(--think);
+}
+@media (max-width: 520px), (741px <= width <= 830px) {
+  nav #browseSessions {
+    flex-shrink: 0;
+    max-width: 25%;
+  }
+  #browseSessions svg:last-child {
+    display: none;
+  }
+  #sessions {
+    padding: 14px;
+  }
+}
+@media (max-width: 380px) {
+  #browseSessions span {
+    display: none;
+  }
+}
 nav {
   padding: 12px 24px;
   color: var(--sub);
@@ -666,6 +768,8 @@ dialog::backdrop {
 #status[data-status="Error"]:before {
   background: #ed665d;
 }
+#status[data-status="Connecting"]:before,
+#status[data-status="Switching"]:before,
 #status[data-status="Running"]:before,
 #status[data-status="Starting"]:before,
 #status[data-status="Pausing"]:before,

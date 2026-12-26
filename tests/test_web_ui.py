@@ -19,8 +19,11 @@ from paranoid_ai.server import Controller
 
 
 @pytest.fixture
-def page(service):
+def page(service, request):
     app, url = service
+    if getattr(request, "param", None) == "empty-library":
+        for p in app.catalog.models.glob("*.gguf"):
+            p.unlink()
     errors = []
     with sync_playwright() as p:
         browser = p.chromium.launch(args=["--no-sandbox"])
@@ -248,7 +251,9 @@ def test_preset_project_and_tab_have_distinct_lifetimes(service, page):
     for field, value in {**values, "temperature": "1.6"}.items():
         expect(page.locator("#" + field)).to_have_value(value)
     restarted = Controller(app.root, Fake())
-    assert not restarted.workspace.state
+    restored = restarted.workspace.state
+    assert restored == app.workspace.state
+    assert restored["prompt"] == unsent and restored["options"]["temperature"] == 1.6
     assert restarted.info()["projects"] == ["case-42"]
     assert (
         next((restarted.projects / "case-42").glob("*.gif")).read_bytes()
@@ -412,7 +417,8 @@ def test_invalid_edits_are_local_and_restore_on_blur_across_all_settings(service
     assert {key: str(saved.get(key, "")) for key in fields} == {
         key: snapshot[key] for key in fields
     }
-    assert page.evaluate("JSON.parse(sessionStorage['paranoid.workspace']).project") == "sandbox"
+    assert app.sessions.get(app.sessions.current.id).state["project"] == "sandbox"
+    assert page.evaluate("sessionStorage.getItem('paranoid.workspace')") is None
 
 
 def test_validation_feedback_fits_and_leaves_restored_value_visible_on_mobile(page):
@@ -814,14 +820,13 @@ def test_stop_download_run_chat_resume_and_restart(
 
 
 @pytest.mark.parametrize("stop", [False, True])
+@pytest.mark.parametrize("page", ["empty-library"], indirect=True)
 def test_first_prompt_download_owned_across_tabs_and_disconnection(
     service, page, monkeypatch, stop
 ):
     from test_downloads import Hub
 
     app, url = service
-    for model in app.catalog.models.glob("*.gguf"):
-        model.unlink()
     app.runtime.run = Mock(return_value="done")
     release = threading.Event()
 
@@ -986,7 +991,15 @@ def test_bad_upload_can_be_corrected_and_split_model_completed(service, page):
     assert not list(app.catalog.models.glob("local-*"))
     page.reload()
     expect(page.locator("#prompt")).to_have_value("Keep the request even if the uploaded model is removed")
-    expect(page.locator("#preset")).to_have_value("48")
+    expect(page.locator("#preset")).to_have_value("")
+    expect(page.locator("#send")).to_be_disabled()
+    expect(page.locator("#restoreModel")).to_contain_text("missing")
+    page.click("#restoreModel button")
+    upload.set_input_files([part(1), part(2)])
+    expect(page.locator("#notice")).to_have_text("Installed")
+    page.keyboard.press("Escape")
+    expect(page.locator("#send")).to_be_enabled()
+    expect(page.locator("#file")).to_have_value(part(1)["name"])
 
 
 def test_file_access_denied_reopens_custom_download_without_leaking_credentials(
@@ -1069,11 +1082,14 @@ def test_anonymous_rejection_prompts_once_and_reuses_token(
     page.fill("#token", "hf_privateTestValue")
 
     def download_and_check_selection():
+        previous = page.input_value("#history")
+        restoring = bool(app.info()["session"]["missing"])
         with page.expect_response("**/download") as request:
             page.click("#download")
         ident = request.value.json()["id"]
         expect(page.locator("#models")).not_to_be_visible()
-        expect(page.locator("#history")).to_have_value(ident)
+        # A reinstall restores the session without replacing its selected task.
+        expect(page.locator("#history")).to_have_value(previous if restoring else ident)
         expect(page.locator("#output")).to_contain_text("Installed " + file)
         expect(page.locator("#status")).to_have_text("Finished")
         expect(page.locator("#file")).to_have_value(file)
@@ -1515,10 +1531,9 @@ def test_api_context_is_independent_of_hidden_local_budgets(service, page):
     expect(page.locator("#budget")).to_have_value(str(PRESETS["Qwen38"]["budget"]))
 
 
+@pytest.mark.parametrize("page", ["empty-library"], indirect=True)
 def test_external_api_small_screen_no_local_models(page, service):
     app, _ = service
-    for p in app.catalog.models.glob("*.gguf"):
-        p.unlink()
     page.set_viewport_size({"width": 320, "height": 568})
     page.reload()
     page.click("#settings")

@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState, useLayoutEffect } from "preact/hooks";
 import {
-  History,
+  Folders,
+  ChevronDown,
   BookOpen,
   SquarePen,
   Download,
@@ -143,6 +144,7 @@ export function Chat({
   project,
   start,
   session,
+  browse,
   open,
   act,
   error,
@@ -160,6 +162,7 @@ export function Chat({
 }) {
   const [uploading, setUploading] = useState(false);
   const text = session.text;
+  const missing = info.session.missing;
   const { external, needsInstall } = choice;
   const paused = info.status === "Paused";
   const pausing = info.status === "Pausing";
@@ -230,9 +233,19 @@ export function Chat({
   return (
     <section>
       <nav>
-        <History />
+        <button
+          id="browseSessions"
+          aria-label="Sessions"
+          title={"Sessions: " + info.session.name}
+          onClick={browse}
+        >
+          <Folders />
+          <span>{info.session.name}</span>
+          <ChevronDown />
+        </button>
         <select
           id="history"
+          disabled={missing}
           aria-label="Conversation"
           value={session.id}
           onChange={(e) => open(e.target.value)}
@@ -246,6 +259,7 @@ export function Chat({
         </select>
         <button
           id="markdown"
+          disabled={missing}
           aria-label="Markdown preview"
           aria-pressed={markdown}
           title={markdown ? "Show plain text" : "Show Markdown preview"}
@@ -256,7 +270,7 @@ export function Chat({
         <button
           id="new"
           title="New task"
-          disabled={!!otherDraft}
+          disabled={missing || !!otherDraft}
           onClick={() => {
             open("");
             writeDraft({ prompt: "", attachments: [] });
@@ -268,14 +282,16 @@ export function Chat({
         <button
           id="export"
           title="Export conversation"
-          disabled={!text || !session.complete || info.active === session.id}
+          disabled={
+            missing || !text || !session.complete || info.active === session.id
+          }
           onClick={save}
         >
           <Download />
         </button>
         <button
           id="import"
-          disabled={blocked}
+          disabled={missing || blocked}
           title="Import conversation"
           onClick={() => document.querySelector("#archive").click()}
         >
@@ -312,7 +328,7 @@ export function Chat({
           })}
         />
       </nav>
-      {stats && (
+      {stats && !missing && (
         <RunStats
           key={session.id}
           data={stats}
@@ -328,7 +344,7 @@ export function Chat({
         </div>
       )}
       <footer>
-        {session.resumable && !info.active && (
+        {session.resumable && !info.active && !missing && (
           <button
             id="continue"
             aria-pressed={!!parent}
@@ -397,7 +413,18 @@ export function Chat({
               info.error || info.warning
             ))}
         </div>
-        {otherDraft && (
+        {missing && !info.active && (
+          <div id="restoreModel" role="status">
+            <span>
+              <strong>{choice.name} is missing.</strong> Restore it to resume,
+              or open another session.
+            </span>
+            <button class="primary" disabled={blocked} onClick={manage}>
+              <Download /> Restore model
+            </button>
+          </div>
+        )}
+        {otherDraft && !missing && (
           <div id="draftConflict">
             <span role="alert">
               <TriangleAlert /> Another tab edited this draft.
@@ -410,9 +437,10 @@ export function Chat({
             </div>
           </div>
         )}
-        <div class="composer">
+        <fieldset class="composer" disabled={missing && !info.active}>
           <textarea
             id="prompt"
+            disabled={missing}
             aria-label="Prompt"
             placeholder={
               parent
@@ -446,7 +474,11 @@ export function Chat({
               }
               id="attach"
               disabled={
-                uploading || !permissions.access || !task.images || blocked
+                missing ||
+                uploading ||
+                !permissions.access ||
+                !task.images ||
+                blocked
               }
               onClick={() => document.querySelector("#image").click()}
             >
@@ -473,6 +505,7 @@ export function Chat({
                 <label key={key} title={title}>
                   <input
                     type="radio"
+                    disabled={missing}
                     name="mode"
                     value={key}
                     checked={mode === key}
@@ -499,6 +532,7 @@ export function Chat({
                 title={needsInstall ? "Install model first" : "Run task"}
                 disabled={
                   uploading ||
+                  missing ||
                   blocked ||
                   !!otherDraft ||
                   !!task.error ||
@@ -510,14 +544,15 @@ export function Chat({
               </button>
             )}
           </div>
-        </div>
+        </fieldset>
         <div id="meta">
           <span id="modelLabel" title={external ? choice.name : options.file}>
             {operation ? "Next · " : ""}
             {choice.name}
             {options.mtp && !external ? " · MTP" : ""}
             {options.dflash && !external ? " · DFlash2" : ""}
-            {!external &&
+            {!missing &&
+              !external &&
               !operation &&
               !info.recovery_required &&
               " · " + choice.status}

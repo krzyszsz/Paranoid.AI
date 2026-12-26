@@ -13,6 +13,7 @@ npm --prefix frontend ci
 npm --prefix frontend test
 npm --prefix frontend run build
 docker compose build
+mkdir -p runs
 docker run --rm --init --network none --security-opt label=disable \
   --user 1000:1000 -e HOME=/tmp --cap-drop ALL --entrypoint env \
   -v "$PWD:/src:ro" --tmpfs /src/runs --tmpfs /src/data \
@@ -26,6 +27,9 @@ The controller image builds the same JS bundle
 and runs the frontend unit tests. The local build makes the bundle available to
 Playwright when running tests directly from the checkout.
 
+- [Session tests](../tests/test_sessions.py) exercise controller restarts,
+  simultaneous CLI submissions, interrupted edits, missing model recovery
+  and the same session in two browser tabs.
 - [Playwright tests](../tests/test_web_ui.py) use the real HTTP controller and
   temporary storage, with inference and Hugging Face responses simulated.
   The two-tab scenario closes a live WebSocket, checks the replacement

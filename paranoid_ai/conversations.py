@@ -1,8 +1,18 @@
 """Only controller-written, role-preserving records can seed a new task."""
 
+import hashlib
 import json
 
 from .catalog import name
+
+
+def destination(data):
+    """An automatic continuation must never send local history to a new server."""
+    if not data.get("external"):
+        return "local"
+    api = data.get("external_api", {})
+    endpoint = api.get("base_url", data.get("_endpoint", ""))
+    return hashlib.sha256(str(endpoint).rstrip("/").encode()).hexdigest()
 
 
 class Conversations:
@@ -16,6 +26,7 @@ class Conversations:
         dest = self.path(ident)
         record = dict(
             project=data.get("project"),
+            destination=destination(data),
             prompt=data["prompt"],
             history=data.get("history", []),
             status=status,
@@ -53,8 +64,14 @@ class Conversations:
                 "No saved result for this task. Check the transcript or start a new task."
             ) from None
 
-    def prior_turns(self, ident, data):
+    def prior_turns(self, ident, data, *, automatic=False):
         record = self.read(ident)
+        if automatic and (
+            record.get("destination") != destination(data)
+            or record.get("project") != data["project"]
+            or record["status"] not in ("Finished", "Partial")
+        ):
+            return []
         if data.get("project") != record.get("project"):
             raise ValueError(
                 "Choose the original project to continue or start a new task."

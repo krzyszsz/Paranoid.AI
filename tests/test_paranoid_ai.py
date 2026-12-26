@@ -64,23 +64,21 @@ def test_first_launch_and_restart(tmp_path, install, selected):
     ],
 )
 def test_uncensored_cli_needs_explicit_project_and_stays_offline(
-    args, access, monkeypatch
+    args, access, monkeypatch, tmp_path
 ):
-    state = dict(
-        presets=PRESETS, custom={}, default="Heretic", active="", status="Finished"
-    )
-    api = Mock(
-        side_effect=[
-            state,
-            {"id": "task"},
-            state,
-            {"text": "", "size": 0, "more": False},
-        ]
-    )
+    app = Controller(tmp_path, Fake())
+    app.default = "Heretic"
+    app.start = Mock(return_value={"id": "task"})
+    def api(route, data=None):
+        if route == "info":
+            return {"active": "", "status": "Finished"}
+        if route.startswith("events?"):
+            return {"text": "", "size": 0, "more": False}
+        return app.action(route, data)
     monkeypatch.setattr(sys, "argv", ["paranoid_ai", "--harness", *args, "Inspect"])
     monkeypatch.setattr(cli, "call", api)
     assert cli.main() == 0
-    route, data = api.call_args_list[1].args
+    route, data = app.start.call_args.args
     assert route == "run"
     assert not data["internet"]
     assert data["access"] is access
@@ -186,6 +184,7 @@ def test_revoked_saved_token_requires_replacement_not_restart(tmp_path, verified
     verified_hub.side_effect = HTTPError(
         "https://huggingface.co/api/whoami-v2", 401, "invalid", {}, None
     )
+    app.sessions.save(app.sessions.current, task="rejected")
     app.execute("download", PRESETS["8"], "rejected")
     assert app.info()["download_issue"]["access"] and not app.info()["token_saved"]
     assert (
@@ -197,7 +196,7 @@ def test_revoked_saved_token_requires_replacement_not_restart(tmp_path, verified
 
 
 def test_cli_download_uses_preset_without_sending_a_prompt_or_secret(monkeypatch):
-    state = dict(presets=PRESETS, custom={}, default="48", models=[])
+    state = dict(presets=PRESETS, custom={}, default="48", models=[], session={"scope": "active"})
     call = Mock(
         side_effect=[
             state,
@@ -214,7 +213,8 @@ def test_cli_download_uses_preset_without_sending_a_prompt_or_secret(monkeypatch
     original = PRESETS["Original"]
     assert call.call_args_list[1].args == (
         "download",
-        {"repo": original["repo"], "file": original["folder"] + original["file"]},
+        {"repo": original["repo"], "file": original["folder"] + original["file"],
+         "scope": "active", "keep_conversation": True},
     )
 
 

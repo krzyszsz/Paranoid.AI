@@ -216,8 +216,8 @@ def model_settings(data):
     return settings
 
 
-def configure(data, endpoint):
-    data = {
+def tuning_defaults():
+    return {
         "critical": 0,
         "top_k": 20,
         "analysis_attempts": 2,
@@ -233,8 +233,19 @@ def configure(data, endpoint):
         "pushbacks": 3,
         "compromises": 4,
         "tool_limit": 12,
-        **data,
     }
+
+
+def editor_settings(data):
+    settings = model_settings(data)
+    return {
+        **tuning_defaults(), "top_p": 0.95, "lazy": False, **settings,
+        "memory": min(settings.get("memory", 46), 46),
+    }
+
+
+def configure(data, endpoint):
+    data = {**tuning_defaults(), **data}
     if "external_api" in data:
         # Local loading and thinking settings must not constrain a remote backend.
         data.update(budget=0, critical=0, top_k=0)

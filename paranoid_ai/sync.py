@@ -3,8 +3,10 @@
 import json
 import secrets
 import select
+import sqlite3
 import threading
 import time
+from dataclasses import replace
 from urllib.parse import urlsplit
 
 from wsproto import ConnectionType, WSConnection
@@ -18,13 +20,34 @@ from .runtime import MODEL_FIELDS, MODES, model_settings
 
 
 class Workspace:
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.state = {}
+    def __init__(self, sessions=None, lock=None, catalog=None):
+        self.lock = lock or threading.RLock()
+        self.sessions = sessions
+        self.catalog = catalog
+        self.state = sessions.current.state if sessions else {}
         self.clients = 0
         self.running = {}
         self.revision = 0
-        self.draft_id = ""
+        self.draft_id = sessions.current.draft if sessions else ""
+
+    def check_scope(self, scope):
+        if self.sessions and scope != self.sessions.scope:
+            raise ValueError("The session changed. Check the current session and try again.")
+
+    def record_install(self, file):
+        current = self.sessions.current
+        if (not current.installed and file and file == self.state.get("options", {}).get("file")
+                and file in self.catalog.installed()):
+            self.sessions.save(replace(current, installed=file))
+
+    def activate(self, session, *, task=None, running=None):
+        """Publish a snapshot only after its durable write succeeds."""
+        if session.id != self.sessions.current.id:
+            self.record_install(self.state.get("options", {}).get("file"))
+        self.sessions.save(session, task)
+        self.state, self.draft_id = session.state, session.draft
+        self.running = running or {}
+        self.revision += 1
 
     def update(self, patch, *, running=None, base=None, draft_base=None, draft_id=None):
         # Never copy HF credentials, host grants or modal state between tabs.
@@ -45,18 +68,29 @@ class Workspace:
             if conflict:
                 patch.pop("prompt")
                 patch.pop("attachments")
-            elif draft_id is not None:
-                self.draft_id = draft_id
-            self.state.update(patch)
+            next_id = self.draft_id if conflict or draft_id is None else draft_id
+            if patch:
+                state = {**self.state, **patch}
+                if self.sessions:
+                    current = self.sessions.current
+                    file = state.get("options", {}).get("file")
+                    installed = current.installed if file == current.installed else ""
+                    # Check once on selection or first edit, never per keystroke.
+                    if (file and not installed and self.catalog and "options" in patch
+                            and file in self.catalog.installed()):
+                        installed = file
+                    self.sessions.save(replace(current, state=state, draft=next_id, installed=installed))
+                self.state, self.draft_id = state, next_id
             if running is not None:
                 self.running = running
             self.revision += 1
             return stale and bool(base), conflict
 
-    def publish(self, message):
+    def publish(self, message, *, socket=False):
         data = json.loads(message)
         if not isinstance(data, dict):
             raise ValueError
+        scope = data.pop("scope", None)
         base = data.pop("base", None)
         if base is not None and (not isinstance(base, dict) or "options" not in data):
             raise ValueError
@@ -115,19 +149,16 @@ class Workspace:
         preset = PRESETS.get(data.get("preset"))
         if preset and any(preset.get(k) != data["options"].get(k) for k in ("file", "vram")):
             raise ValueError("Preset and model do not match")
-        return self.update(data, base=base, draft_base=draft_base, draft_id=draft_id)
+        with self.lock:
+            if socket or scope is not None:
+                self.check_scope(scope)
+            if self.sessions:
+                for field in ("history", "parent"):
+                    if data.get(field) and not self.sessions.owns(data[field]):
+                        raise ValueError("That task is not part of this session.")
+            return self.update(data, base=base, draft_base=draft_base, draft_id=draft_id)
 
-    def reopen(self, catalog):
-        if self.running:
-            self.state = {**self.running, **self.state}
-        elif self.state.get("preset") == "":
-            # An uploaded model with no preset cannot be reinstalled on send.
-            # Let the browser seed its default if the file has been removed.
-            file = self.state["options"]["file"]
-            if not preset_for(file) and file not in catalog.installed():
-                del self.state["preset"], self.state["options"]
-
-    def serve(self, api, key, catalog):
+    def serve(self, api, key):
         headers = api.headers
         protocols = [
             s.strip() for s in headers.get("Sec-WebSocket-Protocol", "").split(",")
@@ -152,8 +183,12 @@ class Workspace:
                 return
             sock.sendall(ws.send(AcceptConnection(subprotocol="paranoid")))
             with self.lock:
-                if not self.clients:
-                    self.reopen(catalog)
+                if not self.state.get("options"):
+                    try:
+                        self.update({**api.server.app.initial_state(), **self.state})
+                    except (OSError, sqlite3.Error):
+                        sock.sendall(ws.send(CloseConnection(code=1011, reason="Cannot save session. Check disk space and data permissions.")))
+                        return
                 self.clients += 1
             try:
                 self.listen(ws, sock)
@@ -164,31 +199,40 @@ class Workspace:
                         # The workspace belongs to this controller, not to a
                         # socket. Never carry external or isolated-model grants
                         # into a new browser session.
-                        permissions = self.state.get("permissions")
+                        permissions = self.state.get("permissions", {}).copy()
                         if permissions:
                             permissions["external"] = False
                             file = self.state.get("options", {}).get("file")
                             if preset_for(file).get("isolated"):
                                 permissions.update(access=False, internet=False)
-        except (OSError, ProtocolError, ValueError, StopIteration):
+                            if permissions != self.state["permissions"]:
+                                self.update({"permissions": permissions})
+        except (OSError, sqlite3.Error, ProtocolError, ValueError, StopIteration):
             return
 
     def listen(self, ws, sock):
         sent, last_seen, ping = -1, time.monotonic(), time.monotonic()
-        message, ack = "", 0
+        message, ack, error = "", 0, ""
         conflict = draft_conflict = False
         while True:
             with self.lock:
                 revision = self.revision
                 frame = None
-                if revision != sent:
+                if revision != sent or error:
                     frame = dict(
+                        scope=self.sessions.scope,
+                        session=self.sessions.current.id,
+                        listing=self.sessions.revision,
+                        installed=self.sessions.current.installed,
+                        title=self.sessions.current.name,
+                        error=error,
                         state={"prompt": "", "attachments": [], **self.running, **self.state},
                         ack=ack, conflict=conflict,
                         draftId=self.draft_id, draftConflict=draft_conflict,
                     )
             if frame is not None:
                 sock.sendall(ws.send(TextMessage(data=json.dumps(frame))))
+                error = ""
                 conflict = draft_conflict = False
                 sent = revision
             now = time.monotonic()
@@ -215,8 +259,11 @@ class Workspace:
                         sock.sendall(ws.send(CloseConnection(code=1009)))
                         return
                     if event.message_finished:
-                        stale, rejected = self.publish(message)
-                        conflict |= stale
-                        draft_conflict |= rejected
+                        try:
+                            stale, rejected = self.publish(message, socket=True)
+                            conflict |= stale
+                            draft_conflict |= rejected
+                        except (ValueError, TypeError, KeyError, OSError, sqlite3.Error) as exc:
+                            error = f"Edit not saved: {exc or 'invalid settings'}. Check settings and storage."
                         ack += 1
                         message = ""

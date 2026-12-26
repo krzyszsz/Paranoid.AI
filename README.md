@@ -61,7 +61,9 @@ which you can pause and resume.
 > identical files with different names and different files with the same name.
 > Show me the test results, but don't delete any files.
 
-Models, projects and chat history live in `./data` beside `compose.yaml`.
+Open **[Sessions](docs/setup.md#sessions)** beside the task list to switch between
+chats. Each remembers its draft, project, model and settings across restarts.
+Sessions, models and projects live in `./data` beside `compose.yaml`.
 To change that location, prefix the Compose command with `PARANOID_DATA=/path/to/data`.
 
 To work on your own code, copy it into `data/projects/myproject` and enter
@@ -72,11 +74,11 @@ default the worker can edit project files and use the Internet.
 ## Run without a browser
 
 With Compose running, open a second terminal in the app folder. The CLI
-defaults to Direct. Add `--direct-tools` for terminal access or `--harness`
-for the full workflow:
+continues the active session. Use `--session` to open or create a named
+session in every tab:
 
 ```bash
-docker compose exec app python -m paranoid_ai --harness --project myproject --offline "Run the tests and investigate failures"
+docker compose exec app python -m paranoid_ai --session "Test review" --harness --project myproject --offline "Run the tests and investigate failures"
 ```
 
 For cron, save [your settings](docs/setup.md#scheduled-jobs) in `data/daily.json`
@@ -84,7 +86,7 @@ and use `-T` to run without an interactive terminal. This command prints
 only the final answer to stdout:
 
 ```bash
-docker compose exec -T app python -m paranoid_ai --settings /data/daily.json "Check the build"
+docker compose exec -T app python -m paranoid_ai --session Daily --settings /data/daily.json "Check the build"
 ```
 
 ## Reality check

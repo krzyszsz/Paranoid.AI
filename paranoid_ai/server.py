@@ -6,23 +6,29 @@ import os
 import secrets
 import signal
 import shutil
+import sqlite3
 import tempfile
 import threading
 import time
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from feedback_agent.skills import SKILLS
 
-from .catalog import HEAD_OWNERS, PRESETS, Catalog, check, image_context, model_files, name
+from .catalog import HEAD_OWNERS, PRESETS, Catalog, check, image_context, model_files, name, preset_for
 from .handoff import prepare
 from .hub_token import HubAccessError
 from .presets import DEFAULT_PRESET
-from .runtime import CleanupError, PartialResult, Runtime, model_settings, MODEL_FIELDS, TOOL_MODES
+from .runtime import (
+    MODEL_FIELDS, TOOL_MODES, TUNING_FIELDS, CleanupError, PartialResult, Runtime,
+    editor_settings, model_settings,
+)
 from .stats import RunStats
 from .transfers import Transfer
 from .sync import Workspace
+from .sessions import Session, Sessions
 from .conversations import Conversations
 from . import attachments
 
@@ -52,7 +58,9 @@ class Controller:
             os.chown(self.projects, owner.st_uid or 1000, owner.st_gid or 1000)
         self.presets = root / "presets.json"
         self.conversations = Conversations(self.history)
-        self.workspace = Workspace()
+        self.lock = threading.RLock()
+        self.sessions = Sessions(root, self.history)
+        self.workspace = Workspace(self.sessions, self.lock, self.catalog)
         self.interrupting = None
         self.finishing = False
         self.pause_generation = 0
@@ -60,7 +68,6 @@ class Controller:
         self.reason = ""
         self.latest = ""
         self.key = secrets.token_urlsafe(32)
-        self.lock = threading.Lock()
         self.cancel = threading.Event()
         self.transfer = None
         self.active = ""
@@ -74,6 +81,60 @@ class Controller:
         self.download_issue = self.interrupted_download()
         self.stats = None
 
+    def initial_state(self, *, named=False):
+        preset = (os.getenv("PARANOID_PRESET") or "Gemma12") if named else self.default
+        options = editor_settings(PRESETS[preset])
+        if not named and self.initial_file:
+            preset = ""
+            options = editor_settings(dict(
+                file=self.initial_file, context=options["context"],
+                temperature=options["temperature"], batch=options["batch"],
+                cache=options["cache"], budget=0, mtp=False,
+            ))
+        isolated = preset_for(options["file"]).get("isolated", False)
+        return dict(
+            project="sandbox", options=options, preset=preset, mode="harness",
+            permissions=dict(access=not isolated, internet=not isolated, external=False),
+            prompt="", attachments=[], history="", parent="",
+        )
+
+    def session_action(self, kind, data):
+        with self.lock:
+            self.require_idle()
+            self.workspace.check_scope(data.get("scope"))
+            sessions = self.sessions
+            if kind == "session-rename":
+                sessions.rename(data["id"], data["name"])
+                self.workspace.update({})
+            elif kind == "session-delete":
+                complete = sessions.delete(data["id"], data.get("confirm"))
+                self.workspace.update({})
+                if not complete:
+                    return dict(scope=sessions.scope, warning=(
+                        "Session deleted. Some transcript files could not be removed. "
+                        "Check data/history permissions and restart to retry cleanup."
+                    ))
+            else:
+                if kind == "session-new":
+                    if sessions.find(data["name"]):
+                        raise ValueError("That session name is already in use.")
+                    target = Session.new(data["name"], self.initial_state(named=True))
+                else:
+                    target = sessions.get(data["id"])
+                    if target.id == sessions.current.id:
+                        return dict(scope=sessions.scope)
+                self.workspace.activate(self.ready_session(target))
+                self.status, self.latest, self.error = "Ready", "", ""
+            return dict(scope=sessions.scope)
+
+    def ready_session(self, session):
+        state = session.state
+        if "options" not in state:
+            state = {**self.initial_state(), **state}
+        file = state["options"]["file"]
+        installed = file if file in self.catalog.installed() else session.installed
+        return replace(session, state=state, installed=installed if installed == file else "")
+
     def recover(self):
         if not self.pending_task.is_file():
             return
@@ -86,9 +147,12 @@ class Controller:
                 self.status, self.latest = "Stopped", ident
                 with (self.history / (ident + ".log")).open("a") as stream:
                     print("\n===== Stopped =====\n" + self.error, file=stream)
-                self.workspace.update({"history": ident})
+                self.workspace.activate(
+                    replace(self.sessions.current, state=dict(self.workspace.state, history=ident, parent="")),
+                    task=None if self.sessions.owns(ident) else ident,
+                )
             self.pending_task.unlink()
-        except (OSError, ValueError, RuntimeError) as exc:
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
             self.status = "Error"
             self.error = f"Check Docker and data/.active-task before restarting: {exc}"
 
@@ -177,7 +241,11 @@ class Controller:
             uploading = self.uploading
             can_pause = self.can_pause()
             recovery_required = not active and self.pending_task.exists()
-        history = sorted(self.history.glob("*.log"), reverse=True)
+            current = self.sessions.current
+            scope = self.sessions.scope
+            history = [self.history / (ident + ".log") for ident in self.sessions.tasks()]
+            if issue and not self.sessions.owns(issue["id"]):
+                issue = None
         warning = ""
         try:
             saved = self.saved()
@@ -197,7 +265,10 @@ class Controller:
                 return file.stem
 
         installed = self.catalog.installed()
+        file = current.state.get("options", {}).get("file")
+        missing = current.installed and current.installed not in installed
         return dict(
+            session=dict(id=current.id, name=current.name, scope=scope, missing=file if missing else ""),
             models=installed,
             token_saved=self.catalog.token.saved(),
             token_present=self.catalog.token.path.exists()
@@ -235,9 +306,17 @@ class Controller:
         if self.pending_task.exists():
             raise ValueError("Restart the controller to recover the interrupted task first.")
 
-    def start(self, kind, data):
+    def start(self, kind, data, *, target=None, editor=None):
         with self.lock:
             self.require_idle()
+            target = target or self.sessions.current
+            state = dict(target.state)
+            if editor:
+                state.update(editor)
+            elif kind == "run" and "options" not in state and data.get("file") and not data.get("external"):
+                state = {**self.initial_state(), **state}
+                state.update(preset="", options=model_settings(data), project=data["project"], mode=data["mode"])
+            target = self.ready_session(replace(target, state=state))
             download = (
                 data
                 if kind == "download"
@@ -257,34 +336,40 @@ class Controller:
             self.error = ""
             self.status = "Downloading" if download else "Running"
             self.cancel.clear()
+            # Reserve a worker before changing the active session. A thread
+            # startup failure must not commit a switch or a phantom transcript.
+            def run_if_committed():
+                with self.lock:
+                    if self.active != ident:
+                        return
+                self.execute(kind, data, ident, download)
+
             try:
                 if kind == "run":
                     data["_task_id"] = ident
+                    if data.get("external"):
+                        data["_endpoint"] = self.runtime.external
                     pending = self.pending_task.with_suffix(".tmp")
                     pending.unlink(missing_ok=True)
                     pending.write_text(ident)
                     pending.replace(self.pending_task)
-                threading.Thread(
-                    target=self.execute, args=(kind, data, ident, download), daemon=True
-                ).start()
-            except (RuntimeError, OSError):
+                running = dict(history=ident)
+                if kind == "run" and "file" in data and not data.get("external"):
+                    running.update(project=data["project"], mode=data["mode"],
+                                   options={k: data[k] for k in MODEL_FIELDS if k in data})
+                if kind != "download" or not data.get("keep_conversation"):
+                    target = replace(target, state=dict(target.state, history=ident, parent=""))
+                threading.Thread(target=run_if_committed, daemon=True).start()
+                self.workspace.activate(target, task=ident, running=running)
+            except (RuntimeError, OSError, sqlite3.Error, ValueError):
                 self.active, self.status = "", "Error"
                 self.transfer = None
+                self.workspace.update({}, running={})
                 if kind == "run":
                     self.pending_task.unlink(missing_ok=True)
+                (self.history / (ident + ".log")).unlink(missing_ok=True)
                 raise
             self.latest = ident
-            running = dict(history=ident)
-            if kind == "run" and "file" in data and not data.get("external"):
-                running.update(
-                    preset="",  # CLI tasks may have no corresponding saved preset.
-                    project=data["project"],
-                    mode=data["mode"],
-                    options={k: data[k] for k in MODEL_FIELDS if k in data},
-                )
-            # Manual installation is not a new turn in a pending follow-up.
-            preserve = kind == "download" and data.get("keep_conversation") is True
-            self.workspace.update({} if preserve else dict(history=ident, parent=""), running=running)
             return dict(id=ident)
 
     def stop(self, ident=None, reason=""):
@@ -338,6 +423,7 @@ class Controller:
             with self.lock:
                 if self.transfer.paused or self.cancel.is_set():
                     continue
+                self.workspace.record_install(Path(download["file"]).name)
                 self.pending_download.unlink(missing_ok=True)
                 if self.transfer.snapshot()["queued"]:
                     self.status = "Running"
@@ -510,6 +596,75 @@ class Controller:
     def action(self, kind, data):
         if not isinstance(data, dict):
             raise ValueError("Expected a JSON object")
+        if kind in ("session-new", "session-open", "session-rename", "session-delete"):
+            return self.session_action(kind, data)
+        if kind in ("run", "cli-run", "download", "import", "remove", "host-request", "preset"):
+            with self.lock:
+                if "scope" in data:
+                    self.workspace.check_scope(data.pop("scope"))
+                return self.dispatch(kind, data)
+        return self.dispatch(kind, data)
+
+    def cli_run(self, request):
+        self.require_idle()
+        target = self.sessions.current
+        if "session" in request:
+            title = request["session"]
+            target = self.sessions.find(title) or Session.new(title, self.initial_state(named=True))
+        settings = request.get("settings", {})
+        allowed = TUNING_FIELDS | {"preset", "mode", "project", "access", "internet", "external", "external_api"}
+        if not isinstance(settings, dict) or settings.keys() - allowed:
+            raise ValueError("Unknown CLI settings")
+        state = target.state
+        fresh = "options" not in state
+        if fresh:
+            state = {**self.initial_state(), **state}
+        preset = state["preset"]
+        options = state["options"]
+        if "preset" in settings:
+            preset = settings["preset"]
+            profiles = PRESETS if isinstance(preset, str) and preset in PRESETS else self.saved()
+            if not isinstance(preset, str) or preset not in profiles:
+                raise ValueError("Choose an existing preset.")
+            options = editor_settings(profiles[preset])
+        isolated = preset_for(options["file"]).get("isolated")
+        permissions = state["permissions"]
+        project = settings.get("project", state["project"])
+        mode = settings.get("mode", "direct" if fresh else state["mode"])
+        remote = settings.get("external", "external_api" in settings)
+        access = settings.get("access", permissions["access"])
+        internet = settings.get("internet", permissions["internet"])
+        if isolated and not remote:
+            internet = False
+            access = "project" in settings and settings.get("access", True)
+        data = dict(options, **settings)
+        data.update(prompt=request["prompt"], mode=mode, project=project,
+                    external=remote, access=access, internet=internet)
+        self.runtime.validate(data)
+        editor = dict(project=project, mode=mode)
+        if not remote:
+            if data.get("vram") != options.get("vram"):
+                preset = next(
+                    (key for key, p in PRESETS.items()
+                     if p["file"] == data["file"] and p.get("vram") == data["vram"]),
+                    "",
+                )
+            editor.update(preset=preset, options=editor_settings(data),
+                          permissions=dict(access=access, internet=internet, external=False))
+        elif not settings.get("external_api"):
+            editor.update(permissions=dict(access=access, internet=internet, external=True))
+        if remote:
+            data["_endpoint"] = self.runtime.external
+        parent = state.get("history")
+        if parent and self.sessions.owns(parent, target) and self.conversations.path(parent).is_file():
+            turns = self.conversations.prior_turns(parent, data, automatic=True)
+            if turns:
+                data["history"] = turns
+        return self.start("run", data, target=replace(target, state=state), editor=editor)
+
+    def dispatch(self, kind, data):
+        if kind == "cli-run":
+            return self.cli_run(data)
         if kind == "host-request":
             with self.lock:
                 self.require_idle()
@@ -549,6 +704,8 @@ class Controller:
                                 ) from exc
                             data = dict(data, context=limit)
                 if parent := data.get("parent"):
+                    if not self.sessions.owns(parent):
+                        raise ValueError("That task is not part of this session.")
                     data["history"] = self.conversations.prior_turns(parent, data)
             else:
                 if not isinstance(data.get("repo"), str) or not isinstance(
@@ -600,6 +757,7 @@ class Controller:
         elif kind == "remove":
             with self.lock:
                 self.require_idle()
+                self.workspace.record_install(data["file"])
                 for file in model_files(data["file"]):
                     path = self.catalog.models / file
                     path.unlink(missing_ok=True)
@@ -622,6 +780,7 @@ class Controller:
                 pending.write_text(json.dumps(saved))
                 pending.replace(self.presets)
         elif kind == "import":
+            self.require_idle()
             if (
                 type(data.get("version")) is not int
                 or data["version"] != 1
@@ -630,7 +789,17 @@ class Controller:
             ):
                 raise ValueError("Expected a non-empty version 1 conversation file")
             ident = "import-" + secrets.token_hex(6)
-            (self.history / (ident + ".log")).write_text(data["text"])
+            transcript = self.history / (ident + ".log")
+            with transcript.open("x") as stream:
+                try:
+                    stream.write(data["text"])
+                    stream.flush()
+                    self.workspace.activate(replace(
+                        self.sessions.current, state=dict(self.workspace.state, history=ident, parent="")
+                    ), task=ident)
+                except (OSError, ValueError, sqlite3.Error):
+                    transcript.unlink(missing_ok=True)
+                    raise
             return dict(id=ident)
         else:
             raise ValueError("Unknown action")
@@ -639,6 +808,8 @@ class Controller:
     def upload(self, params, stream, size):
         with self.lock:
             self.require_idle()
+            if "scope" in params:
+                self.workspace.check_scope(params["scope"][0])
             self.uploading = True
         try:
             return self.save_upload(params, stream, size)
@@ -693,7 +864,11 @@ class Controller:
             if archived:
                 archived.unlink(missing_ok=True)
             tmp.unlink(missing_ok=True)
-        return dict(file=HEAD_OWNERS.get(file, file))
+        model = HEAD_OWNERS.get(file, file)
+        if "project" not in params:
+            with self.lock:
+                self.workspace.record_install(model)
+        return dict(file=model)
 
 
 class API(BaseHTTPRequestHandler):
@@ -719,7 +894,7 @@ class API(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         params = parse_qs(url.query)
         if self.command == "GET" and url.path == "/sync":
-            return app.workspace.serve(self, app.key, app.catalog)
+            return app.workspace.serve(self, app.key)
         if self.command == "GET" and url.path.startswith("/watch/"):
             return self.player(url.path[7:] or "index.html")
         assets = {
@@ -746,6 +921,10 @@ class API(BaseHTTPRequestHandler):
         if self.command == "GET":
             if url.path == "/info":
                 return self.reply(app.info())
+            if url.path == "/sessions":
+                with app.lock:
+                    items = app.sessions.listing()
+                return self.reply(items)
             if url.path == "/skills":
                 return self.reply(SKILLS)
             if url.path == "/result":
@@ -836,6 +1015,8 @@ class API(BaseHTTPRequestHandler):
             self.route()
         except (ConnectionResetError, BrokenPipeError):
             return
+        except sqlite3.Error:
+            self.reply(dict(error="Session storage failed. Check data/sessions.sqlite3, permissions and free space, then retry."), 500)
         except OSError as exc:
             self.reply(dict(error=storage_error(exc)), 500)
         except (ValueError, KeyError, TypeError, OverflowError, RuntimeError) as exc:
@@ -909,7 +1090,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, RuntimeError) as exc:
+    except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
         raise SystemExit(
             f"Paranoid.AI could not start. Check Docker and the data mount: {exc}"
         ) from None

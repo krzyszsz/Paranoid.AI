@@ -155,7 +155,7 @@ Leave Compose running (add `-d` to your startup command). Here's an example
 Run this from the app folder. For cron, set the working directory first.
 
 ```bash
-docker compose exec -T app python -m paranoid_ai --settings /data/daily.json "Run the tests and report failures"
+docker compose exec -T app python -m paranoid_ai --session Daily --settings /data/daily.json "Run the tests and report failures"
 ```
 
 For terminal access without Harness review, use
@@ -220,12 +220,48 @@ reviews never reach compromise, and an unlimited repeat threshold disables the
 stalled-progress check. Zero skips an optional stage, not its limit. Omit a JSON
 key to keep the preset value or use **Restore all retry defaults** in the UI.
 
+## Sessions
+
+Use the folder button beside the task list to find, create or rename a
+session. All tabs and the CLI share one active session. Finish or stop the
+current operation before switching. **New task** clears the current conversation
+context, not your session history or project files. **Follow up** includes
+earlier requests and answers in the next browser task.
+
+```bash
+docker compose exec app python -m paranoid_ai --session "Release notes" --direct "Draft a short announcement"
+docker compose exec app python -m paranoid_ai "Make the opening more concise"
+```
+
+Without `--session`, the CLI uses whichever session is active when the
+controller accepts the request. Specify the name in scripts to avoid using
+someone else's open conversation. Names are case-insensitive. A new named
+session starts with Harness and Gemma 4 12B unless `PARANOID_PRESET` overrides
+the preset. The first CLI task in an untouched Main session uses Direct.
+Use `--direct`, `--direct-tools` or `--harness` to change modes. Local settings
+you override are saved for that session.
+
+The CLI carries a bounded selection of previous requests and answers from the
+selected task into follow-ups on the same project and inference destination.
+It never runs an imported transcript as instructions. Full transcripts stay
+available in the task list. If a previously installed model is missing, restore
+it from the Hub or upload its GGUF files, or switch to another session.
+
 ## Storage and recovery
 
 The [Docker export](https://docs.docker.com/build/exporters/local-tar/) creates
 an app folder, not a Git checkout. No host Git, Python or Node installation
 is needed for normal use. The app stores projects, models, history and saved
 settings under `data/`. Set `PARANOID_DATA` to change that location.
+
+The controller stores session IDs, names, local settings, drafts and task
+ownership in `data/sessions.sqlite3`. Transcripts and results stay in
+`data/history/`. Existing transcripts appear in **Main** on first upgrade.
+Sessions don't expire. For a backup, stop Compose and copy the **whole**
+data directory, including attachments and any SQLite sidecar files. Keep it
+private: it can contain prompts, project files and a saved Hugging Face token.
+Deleting an inactive session requires confirmation and removes its history,
+not shared models, attachments or project files.
 
 - Reserve `PLAN.md`, `REQUIREMENTS.md`, `RESEARCH.md` and `.agent_state/` in
   the project root for the workflow. **Stop** does not roll back edits.
@@ -245,9 +281,9 @@ settings under `data/`. Set `PARANOID_DATA` to change that location.
 
 The controller has [Docker administration access](https://docs.docker.com/engine/security/);
 the model and task worker do not. Only install trusted code on a machine
-you control. Tabs using the private link share one workspace. Closing all
-tabs keeps the synced draft and unsaved local model settings in memory until
-the controller restarts. If two drafts conflict, compare them and choose
+you control. The private link gives access to all sessions; they are not
+separate accounts. An external API key or host execution grant is never
+restored from a session. If two drafts conflict, compare them and choose
 **Keep mine** or **Use shared** before sending. The controller accepts one
 task at a time, including CLI jobs.
 

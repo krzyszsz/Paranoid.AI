@@ -863,7 +863,7 @@ def test_last_approach_preserves_completed_work_and_the_gap(controller, monkeypa
     assert report in (app.history / "last.log").read_text()
     assert app.conversations.prior_turns("last", data)[-1]["content"] == report
     monkeypatch.setattr(client, "call", Mock(side_effect=[
-        dict(presets=PRESETS, custom={}, default="48"), {"id": "last"},
+        {"id": "last"},
         {"active": "", "status": "Partial"}, result,
     ]))
     monkeypatch.setattr(sys, "argv", ["paranoid_ai", "--harness", "--answer-only", "check"])
@@ -932,12 +932,10 @@ def test_conflicting_cli_modes_cannot_dispatch(monkeypatch):
 
 
 @pytest.mark.parametrize("mode", ["direct", "harness", "direct-tools"])
-def test_service_cli_forwards_presets_and_permissions(monkeypatch, mode):
+def test_service_cli_forwards_presets_and_permissions(monkeypatch, mode, controller):
     extra = [] if mode == "direct" else ["--" + mode, "--scratch", "--offline"]
-    state = dict(presets=PRESETS, custom={}, default="48")
     service = Mock(
         side_effect=[
-            state,
             {"id": "job"},
             {"active": None, "status": "Finished"},
             {"text": "response", "size": 8, "more": False},
@@ -946,7 +944,10 @@ def test_service_cli_forwards_presets_and_permissions(monkeypatch, mode):
     monkeypatch.setattr(client, "call", service)
     monkeypatch.setattr(sys, "argv", ["paranoid_ai", "request", *extra])
     assert client.main() == 0
-    route, job = service.call_args_list[1].args
+    app = Controller(controller[0].root, controller[0])
+    app.start = Mock()
+    app.action(*service.call_args_list[0].args)
+    route, job = app.start.call_args.args
     assert (route, job["file"], job["prompt"]) == (
         "run",
         PRESETS["48"]["file"],
@@ -979,17 +980,20 @@ def test_trusted_capabilities_follow_new_weights_not_a_model_name(monkeypatch):
         runtime.model_settings(dict(saved, vram=12, placement={"cpu_moe": 3}))
 
 
-def test_cli_applies_builtin_isolation_to_saved_alias_and_sends_skill_ids(monkeypatch):
+def test_cli_applies_builtin_isolation_to_saved_alias_and_sends_skill_ids(monkeypatch, controller):
+    controller = Controller(controller[0].root, controller[0])
     preset = dict(PRESETS["48"], file="restricted.gguf", isolated=True)
     monkeypatch.setitem(PRESETS, "restricted", preset)
-    state = dict(presets=PRESETS, custom={"alias": runtime.model_settings(preset)}, default="alias")
-    service = Mock(side_effect=[state, {"id": "job"}, {"active": None, "status": "Finished"},
+    controller.action("preset", {"name": "alias", "settings": preset})
+    service = Mock(side_effect=[{"id": "job"}, {"active": None, "status": "Finished"},
                                 {"answer": "ok", "status": "Finished"}])
     monkeypatch.setattr(client, "call", service)
-    monkeypatch.setattr(sys, "argv", ["paranoid_ai", "test", "--harness", "--settings", "-"])
+    monkeypatch.setattr(sys, "argv", ["paranoid_ai", "test", "--harness", "--preset", "alias", "--settings", "-"])
     monkeypatch.setattr(sys, "stdin", io.StringIO('{"skills": ["test-dotnet"], "thinking": "low"}'))
     assert client.main() == 0
-    job = service.call_args_list[1].args[1]
+    controller.start = Mock()
+    controller.action(*service.call_args_list[0].args)
+    job = controller.start.call_args.args[1]
     assert not job["access"] and not job["internet"]
     assert job["skills"] == ["test-dotnet"]
     assert job["thinking"] == "low"

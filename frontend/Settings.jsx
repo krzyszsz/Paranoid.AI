@@ -1,4 +1,4 @@
-import { createContext } from "preact";
+import { createContext, Fragment } from "preact";
 import {
   useContext,
   useEffect,
@@ -691,6 +691,7 @@ function Settings({
   openHost,
 }) {
   const profiles = { ...info.presets, ...info.custom };
+  const Fields = info.session.missing ? "fieldset" : Fragment;
   const knownPreset = Object.hasOwn(profiles, preset);
   const { card, active, tools, images, network } = task;
   const endpoint = choice.external && !externalApi;
@@ -730,6 +731,7 @@ function Settings({
   });
   return (
     <aside class={visible ? "show" : ""}>
+      <Fields class="sessionSettings" disabled={info.session.missing}>
       {operation && (
         <div id="staged" role="status">
           {operation.phase === "Paused" ? (
@@ -879,6 +881,7 @@ function Settings({
         <div id="modelState">
           {info.recovery_required
             ? "Restart controller to recover"
+            : info.session.missing ? "Missing · Restore to resume"
             : (choice.installed ? "Installed" : "Not installed") +
               " · " +
               choice.status}
@@ -1108,6 +1111,7 @@ function Settings({
         <Terminal />
         Host execution
       </button>
+      </Fields>
     </aside>
   );
 }
@@ -1165,7 +1169,10 @@ export function Library({
       throw Error(
         "Model incomplete. Add the remaining GGUF parts, or remove the incomplete model and start again.",
       );
-    if (previous === selection()) selectFile(first, state);
+    if (info.session.missing) {
+      if (!state.models.includes(options.file))
+        throw Error("To resume this session, restore " + options.file);
+    } else if (previous === selection()) selectFile(first, state);
     report("Installed");
   });
   return (
@@ -1178,7 +1185,8 @@ export function Library({
       }}
     >
       <Close />
-      <h2 id="libraryTitle">{retry ? "Retry download" : "Model library"}</h2>
+      <h2 id="libraryTitle">{retry ? "Retry download" : info.session.missing ? "Restore model" : "Model library"}</h2>
+      {info.session.missing && <p>Download or upload the same GGUF to keep your saved settings.</p>}
       {info.active && (
         <p role="status">
           Close this window to see progress or stop the current task before
@@ -1288,6 +1296,7 @@ export function Library({
             required
             id="remote"
             name="file"
+            readOnly={!!info.session.missing}
             defaultValue={retry?.file ?? (options.folder || "") + options.file}
           />
         </label>

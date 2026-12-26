@@ -102,7 +102,7 @@ Controller  --------> model library, presets, history
 
 | Area | Responsibility |
 |---|---|
-| `frontend/main.jsx`, `session.js`, `paranoid_ai/sync.py` | Authenticated WebSocket, workspace state, polling fallback, transcript paging and export |
+| `frontend/main.jsx`, `session.js`, `Sessions.jsx`, `paranoid_ai/sync.py`, `sessions.py` | Authenticated WebSocket, named sessions, transcript paging and export |
 | `paranoid_ai/conversations.py`, `attachments.py` | Per-run results, role-preserving follow-ups and bounded image input |
 | `frontend/Chat.jsx`, `Settings.jsx` | Transcript, prompt, attachments, modes, model library and settings |
 | `feedback_agent/telemetry.py`, `paranoid_ai/stats.py`, `frontend/RunStats.jsx` | Engine measurements, per-task totals and live display |
@@ -146,8 +146,15 @@ needed. If there is too little room to answer, the worker reports the limit
 instead of silently shifting away the start. External endpoints use estimates;
 their templates, tokenizers and actual limits may differ.
 
-The controller keeps the shared draft, attachment references, mode, project
-and validated local settings in memory even with no tabs open. Each draft
+The controller stores each [session](setup.md#sessions) and its task IDs
+in SQLite. One row is active. Renaming never changes the ID. Switching
+changes the active row and rotates a separate edit token, so delayed edits
+cannot cross a switch, even when returning to the same session. Task admission,
+uploads, switching and CLI name resolution use the same controller lock.
+Model work runs outside that lock. Closing a browser doesn't stop a task.
+
+The shared draft, attachment references, mode, project and validated local
+settings are restored before the browser enables editing. Each draft
 edit names its predecessor, so typing never waits for an acknowledgement.
 The controller accepts text and attachment references together only if the
 predecessor is still current. On a conflict, the editing tab keeps its
@@ -155,7 +162,8 @@ version locally and shows the shared draft for comparison. Reconnecting
 never resubmits commands. Polling retrieves per-ID logs and counters even
 during reconnection. Neither host grants nor credentials are synced.
 Closing the last tab resets external inference and isolated-model permissions.
-Restarting the controller clears unsaved changes, not named presets.
+These grants are never restored from disk. Confirmed session deletion commits
+before transcript cleanup; interrupted file removal retries on startup.
 
 The runtime adapter deals with process startup and connectivity; the worker
 speaks an OpenAI-compatible chat protocol. A managed GPU backend can change

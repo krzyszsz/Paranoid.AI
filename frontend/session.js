@@ -1,8 +1,7 @@
-import { projectName } from "./validation.js";
-
 export class LocalApi {
-  constructor(key) {
+  constructor(key, scope) {
     this.key = key;
+    this.scope = scope;
   }
   async request(route, data) {
     let response;
@@ -13,12 +12,18 @@ export class LocalApi {
         // A dead connection must not hold the polling loop forever.
         signal:
           !data ||
+          route.startsWith("session-") ||
           ["pause", "resume", "pause-task", "resume-task", "stop"].includes(
             route,
           )
             ? AbortSignal.timeout(15000)
             : undefined,
-        body: data instanceof File ? data : JSON.stringify(data),
+        body:
+          data instanceof File
+            ? data
+            : JSON.stringify(
+                this.scope && data ? { ...data, scope: this.scope } : data,
+              ),
       });
     } catch {
       throw Error(
@@ -41,6 +46,7 @@ export class LocalApi {
       file: project ? "image." + file.type.split("/")[1] : file.name,
     });
     if (project) params.set("project", project);
+    if (this.scope) params.set("scope", this.scope);
     return (await this.request("upload?" + params, file)).file;
   }
 }
@@ -57,6 +63,7 @@ export class WorkspaceLink {
     this.writer = crypto.getRandomValues(new Uint32Array(4)).join("-") + ":";
     this.sequence = 0;
     this.draftId = "";
+    this.interrupted = new Map();
   }
   // Chain edits locally, without waiting for a round trip per keystroke.
   // Only the latest snapshot needs to survive a broken connection.
@@ -125,6 +132,29 @@ export class WorkspaceLink {
     let sent = 0,
       first = true;
     const waiting = new Map();
+    let barrier;
+    // Typing never waits for a reply. Only a deliberate session switch
+    // needs to wait for edits already in flight.
+    this.flush = () => {
+      if (barrier) throw Error("An edit is still being saved.");
+      if (first || socket.readyState !== WebSocket.OPEN)
+        throw Error("Reconnecting. Wait for the session to sync and retry.");
+      if (this.otherDraft || this.unsynced?.prompt.length > 262144)
+        throw Error("Resolve the unsaved draft before switching sessions.");
+      if (!waiting.size) return;
+      return new Promise((resolve, reject) => {
+        const timeout = setTimeout(
+          () => barrier?.("Edits not confirmed. Retry when connected."),
+          5000,
+        );
+        barrier = (error) => {
+          clearTimeout(timeout);
+          barrier = null;
+          if (error) reject(Error(error));
+          else resolve();
+        };
+      });
+    };
     this.send = (patch) => {
       if (first || socket.readyState !== WebSocket.OPEN) {
         if (patch.base && "base" in this.pending)
@@ -133,39 +163,81 @@ export class WorkspaceLink {
         return;
       }
       for (const key of Object.keys(patch)) waiting.set(key, sent + 1);
-      socket.send(JSON.stringify(patch));
+      socket.send(JSON.stringify({ ...patch, scope: this.scope }));
       sent++;
     };
     socket.onmessage = (event) => {
       if (socket !== this.socket || socket.readyState !== WebSocket.OPEN)
         return;
       this.connected = true;
-      const { state, ack, conflict, draftId, draftConflict } = JSON.parse(
-        event.data,
-      );
+      const frame = JSON.parse(event.data);
+      const {
+        state,
+        ack,
+        conflict,
+        draftId,
+        draftConflict,
+        scope,
+        session,
+        error,
+      } = frame;
       this.delay = 300;
       const opening = first;
+      const changed = this.scope && this.scope !== scope;
+      if (changed) {
+        barrier?.("The session has changed.");
+        if (this.unsynced || this.otherDraft) {
+          const { prompt, attachments } = this.snapshot();
+          this.interrupted.set(this.session, { prompt, attachments });
+        }
+        this.pending = {};
+        waiting.clear();
+        this.unsynced = this.otherDraft = null;
+      }
+      this.scope = scope;
+      this.session = session;
       if (first) {
         first = false;
-        const initial = this.snapshot();
-        const missing = Object.fromEntries(
-          Object.entries(initial).filter(([key]) => !(key in state)),
-        );
-        const update = { ...missing, ...this.pending };
-        // An initial snapshot only seeds an empty workspace. A simultaneous
-        // connection may already have selected a preset by the time it lands.
-        if (update.options && !("base" in update)) update.base = {};
+        const update = this.pending;
         this.pending = {};
         if (Object.keys(update).length) this.send(update);
       }
       for (const [key, n] of waiting) if (n <= ack) waiting.delete(key);
-      this.syncDraft(state, draftId, draftConflict, opening, waiting);
+      this.syncDraft(
+        state,
+        draftId,
+        !changed && (draftConflict || !!(error && this.unsynced)),
+        opening,
+        waiting,
+      );
+      const saved = this.interrupted.get(session);
+      if (saved) {
+        this.interrupted.delete(session);
+        if (
+          saved.prompt !== state.prompt ||
+          JSON.stringify(saved.attachments) !==
+            JSON.stringify(state.attachments)
+        ) {
+          this.otherDraft = {
+            prompt: state.prompt,
+            attachments: state.attachments,
+          };
+          Object.assign(state, saved, { otherDraft: this.otherDraft });
+        }
+      }
       for (const key of waiting.keys()) delete state[key];
-      this.receive(state, conflict);
+      this.receive(state, conflict, frame);
+      if (!waiting.size)
+        barrier?.(
+          error || (this.otherDraft && "Resolve the draft conflict first."),
+        );
     };
-    socket.onclose = () => {
+    socket.onclose = (event) => {
       if (socket !== this.socket) return;
+      barrier?.("Connection lost. Check your edits and retry.");
       this.connected = false;
+      if (event.code === 1011)
+        this.receive({}, false, { error: event.reason, disconnected: true });
       this.retry = setTimeout(this.connect, this.delay);
       this.delay = Math.min(5000, 2 * this.delay);
     };
@@ -213,67 +285,6 @@ export class Session {
 
 export const modelCard = (info, file) =>
   Object.values(info.presets).find((p) => p.file === file);
-
-// Keep only navigation and access choices in this tab. Named presets and
-// transcripts are authoritative on the server and may have been removed.
-export function restoreWorkspace(info, saved) {
-  const profiles = { ...info.presets, ...info.custom };
-  let preset =
-    typeof saved?.preset === "string" && Object.hasOwn(profiles, saved.preset)
-      ? saved.preset
-      : Object.hasOwn(profiles, info.default)
-        ? info.default
-        : Object.keys(info.presets)[0];
-  let selected = profile(profiles[preset]);
-  const choice = saved?.file ?? info.initial_file;
-  if (!saved?.preset && info.models.includes(choice))
-    [preset, selected] = chooseModel(profiles, selected, choice);
-  const isolated = modelCard(info, selected.file)?.isolated;
-  return {
-    preset,
-    options: selected,
-    mode:
-      typeof saved?.mode === "string" && Object.hasOwn(modeLabels, saved.mode)
-        ? saved.mode
-        : "harness",
-    project:
-      typeof saved?.project === "string" && !projectName(saved.project).error
-        ? saved.project
-        : "sandbox",
-    permissions: {
-      access: !isolated && saved?.access !== false,
-      internet: !isolated && saved?.internet !== false,
-      external: false,
-    },
-    session: new Session(
-      info.active ||
-        (info.history.includes(saved?.history)
-          ? saved.history
-          : saved
-            ? ""
-            : info.download_issue?.id),
-    ),
-  };
-}
-
-export function rememberWorkspace({
-  preset,
-  mode,
-  project,
-  options,
-  permissions,
-  session,
-}) {
-  return JSON.stringify({
-    preset,
-    mode,
-    project,
-    file: options.file,
-    access: permissions.access,
-    internet: permissions.internet,
-    history: session.id,
-  });
-}
 
 export function transcript(text) {
   const parts = text.split(/(^===== .*? =====$)/gm);

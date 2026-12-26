@@ -9,7 +9,6 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from .catalog import preset_for
 from .runtime import TUNING_FIELDS
 
 
@@ -57,6 +56,10 @@ def main():
     )
     parser.add_argument("prompt", nargs="?", help="Question or task, in quotes")
     parser.add_argument(
+        "--session", metavar="NAME",
+        help="Open or create a shared session in every tab. Omit to continue the active session.",
+    )
+    parser.add_argument(
         "--settings",
         metavar="FILE",
         help="Read task settings from JSON (- for stdin); print only the final answer",
@@ -74,13 +77,17 @@ def main():
     parser.add_argument(
         "--project",
         default=None,
-        help="Folder under data/projects (default: sandbox)",
+        help="Folder under data/projects (defaults to the current session project)",
     )
     parser.add_argument(
         "--preset",
         help="Built-in or saved preset. Missing built-in models download on first use.",
     )
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--direct", dest="mode", action="store_const", const="direct",
+        help="Get one response without tools",
+    )
     modes.add_argument(
         "--harness",
         dest="mode", action="store_const", const="harness",
@@ -110,6 +117,8 @@ def main():
             or args.scratch
             or args.settings
             or args.answer_only
+            or args.session is not None
+            or args.project
         ):
             parser.error(
                 "Use --download with just --preset NAME, without a task or execution options."
@@ -139,43 +148,13 @@ def main():
             parser.error("Expected a JSON object for settings")
         if unknown := settings.keys() - allowed:
             parser.error("Unknown settings: " + ", ".join(sorted(unknown)))
-    state = call("info")
-    profiles = state["presets"] | state["custom"]
-    implicit = not args.preset and "preset" not in settings
-    selected = settings.pop("preset", state["default"])
-    chosen = args.preset or selected
-    if not isinstance(chosen, str) or chosen not in profiles:
-        parser.error("Choose a preset: " + ", ".join(profiles))
-    preset = profiles[chosen]
-    if implicit and state.get("initial_file") and not args.download:
-        preset = dict(
-            preset,
-            file=state["initial_file"],
-            repo="",
-            folder="",
-            mtp=False,
-            lazy=False,
-            budget=0,
-        )
-    isolated = preset_for(preset["file"]).get("isolated", False)
-    options = dict(top_k=20, retries=1)
-    options.update(preset)
-    options.update(settings)
-    if "external_api" in settings:
-        options.setdefault("external", True)
-    project = args.project or settings.get("project")
-    options.update(
-        project=project or "sandbox",
-        prompt=args.prompt,
-        mode=args.mode or settings.get("mode", "direct"),
-        internet=not args.offline
-        and (not isolated or "external_api" in settings)
-        and settings.get("internet", True),
-        access=not args.scratch
-        and (not isolated or bool(project))
-        and settings.get("access", True),
-    )
     if args.download:
+        state = call("info")
+        profiles = state["presets"] | state["custom"]
+        chosen = args.preset or state["default"]
+        if chosen not in profiles:
+            parser.error("Choose a preset: " + ", ".join(profiles))
+        preset = profiles[chosen]
         if preset["file"] in state["models"]:
             print("Already installed:", preset["file"])
             return 0
@@ -188,10 +167,22 @@ def main():
             {
                 "repo": preset["repo"],
                 "file": preset.get("folder", "") + preset["file"],
+                "scope": state["session"]["scope"],
+                "keep_conversation": True,
             },
         )["id"]
     else:
-        ident = call("run", options)["id"]
+        for key in ("preset", "mode", "project"):
+            if getattr(args, key) is not None:
+                settings[key] = getattr(args, key)
+        if args.offline:
+            settings["internet"] = False
+        if args.scratch:
+            settings["access"] = False
+        request = dict(prompt=args.prompt, settings=settings)
+        if args.session is not None:
+            request["session"] = args.session
+        ident = call("cli-run", request)["id"]
 
     def poll():
         previous = None

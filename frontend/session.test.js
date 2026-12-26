@@ -7,8 +7,8 @@ import {
   profile,
   chooseModel,
   transcript,
-  restoreWorkspace,
-  rememberWorkspace,
+  LocalApi,
+  modelCard,
 } from "./session.js";
 
 test("installed files never imply loaded models; the live model belongs to the task", () => {
@@ -72,18 +72,11 @@ test("renamed presets use the original model safety and never broadcast engine i
     image_context: 4096,
     projector: "other.gguf",
   };
-  const state = restoreWorkspace(
-    {
-      presets: { Example: builtIn },
-      custom: { mine: { file: builtIn.file } },
-      default: "Example",
-      models: [],
-      history: [],
-    },
-    { preset: "mine", access: true, internet: true },
-  );
-  assert.equal(state.permissions.access, false);
-  assert.equal(state.permissions.internet, false);
+  const info = {
+    presets: { Example: builtIn },
+    custom: { mine: { file: builtIn.file } },
+  };
+  assert.equal(modelCard(info, info.custom.mine.file).isolated, true);
   const settings = profile(builtIn);
   assert.equal(settings.thinking, "xhigh");
   assert.equal(profile({ ...builtIn, thinking: "low" }).thinking, "low");
@@ -155,7 +148,10 @@ test("tool commands and failures are visible but successful output is expandable
     "===== Terminal command =====\n$ cat report\n===== Terminal output (exit 0) =====\nstdout | ok\n" +
       "===== Terminal output (exit 1) =====\nstderr | failed\n===== Assistant =====\nPartial result",
   );
-  assert.deepEqual(turns.map((turn) => turn.fold), [false, true, false, false]);
+  assert.deepEqual(
+    turns.map((turn) => turn.fold),
+    [false, true, false, false],
+  );
   assert.equal(turns[1].markdown, false);
   assert.equal(turns[3].markdown, true);
 });
@@ -172,74 +168,23 @@ test("small presets retain memory caps, including zero-valued overrides", () => 
   assert.equal(profile({ layers: 0 }).layers, 0);
 });
 
-test("tab state excludes drafts, credentials, transient settings and external or host consent", () => {
-  const stored = JSON.parse(
-    rememberWorkspace({
-      preset: "mine",
-      mode: "direct",
-      project: "test",
-      options: { file: "a", temperature: 0.4, token: "private" },
-      permissions: { access: false, internet: true, external: true },
-      hostOpen: true,
-      prompt: "draft",
-      session: { id: "123", text: "conversation" },
-    }),
+test("scoped actions carry the original session, not a later selection", async (t) => {
+  const sent = [];
+  t.mock.method(globalThis, "fetch", async (path, init) => {
+    sent.push([path, init]);
+    return { ok: true, json: async () => ({ file: "image.png" }) };
+  });
+  const tab = new LocalApi("private", "first");
+  await tab.request("preset", { name: "original" });
+  await tab.upload(
+    new File(["img"], "a.png", { type: "image/png" }),
+    "project",
   );
-  assert.deepEqual(stored, {
-    preset: "mine",
-    mode: "direct",
-    project: "test",
-    file: "a",
-    access: false,
-    internet: true,
-    history: "123",
-  });
-});
-
-test("deleted choices fall back to server defaults without switching permissions or inventing a run", () => {
-  const info = {
-    presets: { 8: { file: "small", memory: 8 } },
-    custom: {},
-    models: ["small"],
-    history: [],
-    default: "8",
-  };
-  const restored = restoreWorkspace(info, {
-    preset: "deleted",
-    file: "gone",
-    project: "../x",
-    access: false,
-    internet: false,
-    external: true,
-    history: "missing",
-  });
-  assert.equal(restored.options.file, "small");
-  assert.equal(restoreWorkspace(info, null).mode, "harness");
-  assert.equal(restoreWorkspace(info, { mode: "direct" }).mode, "direct");
-  assert.equal(restoreWorkspace(info, { mode: "direct-tools" }).mode, "direct-tools");
-  assert.equal(restoreWorkspace(info, { mode: "invalid" }).mode, "harness");
-  assert.equal(restored.project, "sandbox");
-  assert.equal(restored.session.id, "");
-  assert.deepEqual(restored.permissions, {
-    access: false,
-    internet: false,
-    external: false,
-  });
-  assert.equal(restoreWorkspace(info, { preset: "constructor" }).preset, "8");
+  await new LocalApi("private").request("session-open", { scope: "second" });
+  assert.equal(JSON.parse(sent[0][1].body).scope, "first");
   assert.equal(
-    restoreWorkspace({ ...info, active: "live" }, null).session.id,
-    "live",
+    new URL(sent[1][0], "http://local").searchParams.get("scope"),
+    "first",
   );
-});
-test("first visit surfaces failed setup, but an explicit new task stays blank", () => {
-  const info = {
-    presets: { 48: { file: "model" } },
-    custom: {},
-    default: "48",
-    models: [],
-    history: ["failed"],
-    download_issue: { id: "failed" },
-  };
-  assert.equal(restoreWorkspace(info, null).session.id, "failed");
-  assert.equal(restoreWorkspace(info, { history: "" }).session.id, "");
+  assert.equal(JSON.parse(sent[2][1].body).scope, "second");
 });

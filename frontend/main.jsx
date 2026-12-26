@@ -2,6 +2,7 @@ import { render, Component } from "preact";
 import { flushSync } from "preact/compat";
 import {
   ScanEye,
+  LoaderCircle,
   TriangleAlert,
   Play,
   SunMoon,
@@ -17,12 +18,11 @@ import {
   modelChoice,
   activity,
   modelCard,
-  rememberWorkspace,
-  restoreWorkspace,
   profile,
 } from "./session.js";
 import { Sidebar, Library, Host } from "./Settings.jsx";
 import { Chat } from "./Chat.jsx";
+import { Sessions } from "./Sessions.jsx";
 import { taskSettings } from "./settings.js";
 
 class Workspace extends Component {
@@ -33,6 +33,7 @@ class Workspace extends Component {
     markdown: localStorage.markdown !== "false",
     error: "",
     connection: "",
+    scope: "",
     prompt: "",
     mode: "harness",
     attachments: [],
@@ -81,30 +82,75 @@ class Workspace extends Component {
   resume = (e) => {
     if (e.persisted) this.link?.connect();
   };
-  snapshot = () => {
-    const {
-      project,
-      options,
-      permissions,
-      preset,
-      session,
-      prompt,
-      mode,
-      parent,
-    } = this.state;
-    return {
-      project,
-      options,
-      permissions,
-      preset,
-      history: session.id,
-      prompt,
-      mode,
-      parent,
-      attachments: this.state.attachments,
-    };
-  };
-  receive = ({ history, ...patch }, conflict) => {
+  snapshot = () => ({
+    prompt: this.state.prompt,
+    attachments: this.state.attachments,
+  });
+  receive = ({ history, ...patch }, conflict, frame) => {
+    if (frame?.disconnected) {
+      this.setState({ syncError: frame.error });
+      return;
+    }
+    if (frame) patch.listing = frame.listing;
+    if (frame && frame.scope !== this.state.scope) {
+      // The socket owns the editor. Never pair its new snapshot with
+      // a poll, dialog, or API credentials from a previous session.
+      this.applied = ++this.revision;
+      this.install = null;
+      this.latest = undefined;
+      const info = this.state.info;
+      const synced = info.session.scope === frame.scope;
+      this.setState(
+        {
+          scope: frame.scope,
+          sessionsOpen: false,
+          switching: false,
+          syncError: "",
+          hostOpen: false,
+          retry: null,
+          visible: false,
+          externalApi: null,
+          apiOptions: null,
+          apiPermissions: null,
+          notice: "",
+          validationError: "",
+          error: "",
+          otherDraft: null,
+          info: synced
+            ? info
+            : {
+                ...info,
+                session: {
+                  id: frame.session,
+                  name: frame.title,
+                  scope: frame.scope,
+                  missing: info.models.includes(frame.installed)
+                    ? ""
+                    : frame.installed,
+                },
+                history: [],
+                active: "",
+                latest: "",
+                status: "Switching",
+                stats: null,
+                error: "",
+                transfer: null,
+                download_issue: null,
+                can_pause: false,
+              },
+          session: new Session(history),
+          ...patch,
+        },
+        this.poll,
+      );
+      return;
+    }
+    if (frame?.error) patch.syncError = frame.error;
+    else if (frame) patch.syncError = "";
+    if (frame && frame.title !== this.state.info.session.name) {
+      const { info } = this.state;
+      patch.info = { ...info, session: { ...info.session, name: frame.title } };
+    }
     if (conflict)
       this.notify(
         "Settings changed in another tab. Your earlier edit was not applied.",
@@ -113,20 +159,6 @@ class Workspace extends Component {
       patch.session = new Session(history);
     this.setState(patch, patch.session ? this.poll : undefined);
   };
-  componentDidUpdate(_, previous) {
-    const state = this.state;
-    if (
-      state.options &&
-      (previous.preset !== state.preset ||
-        previous.mode !== state.mode ||
-        previous.options?.file !== state.options.file ||
-        previous.project !== state.project ||
-        previous.permissions !== state.permissions ||
-        previous.session.id !== state.session.id)
-    ) {
-      sessionStorage.setItem("paranoid.workspace", rememberWorkspace(state));
-    }
-  }
   syncDisplay = (event) => {
     if (event.storageArea !== localStorage) return;
     if (event.key === "dark") this.setTheme(event.newValue !== "false", false);
@@ -144,11 +176,12 @@ class Workspace extends Component {
     this.setState({ dark });
   };
   act = (fn) => async (e) => {
+    const scope = this.state.scope;
     this.setState({ error: "", validationError: "" });
     try {
       await fn(e);
     } catch (err) {
-      this.setState({ error: err.message });
+      if (scope === this.state.scope) this.setState({ error: err.message });
     }
   };
   refresh = async () => {
@@ -164,14 +197,9 @@ class Workspace extends Component {
     if (revision < this.applied) return this.state.info;
     this.applied = revision;
     let initial = {};
-    if (!this.state.options) {
-      let saved;
-      try {
-        saved = JSON.parse(sessionStorage.getItem("paranoid.workspace"));
-      } catch {
-        sessionStorage.removeItem("paranoid.workspace");
-      }
-      initial = restoreWorkspace(info, saved);
+    if (this.state.scope && info.session.scope !== this.state.scope) {
+      this.setState({ connection: "Session changed. Reconnecting…" });
+      return this.state.info;
     }
     if (
       !this.link?.connected &&
@@ -184,27 +212,40 @@ class Workspace extends Component {
       initial.parent = "";
     }
     this.latest = info.latest;
-    this.setState({ info, connection: "", ...initial }, () => {
-      if (!this.link) {
-        this.link = new WorkspaceLink(
-          this.props.api.key,
-          this.snapshot,
-          this.receive,
-        );
-        this.link.connect();
-      }
-      const issue = info.download_issue;
-      if (
-        issue?.access &&
-        !info.active &&
-        issue.id === info.latest &&
-        issue.id !== sessionStorage.getItem("paranoid.accessIssue") &&
-        !document.querySelector("dialog[open]")
-      ) {
-        sessionStorage.setItem("paranoid.accessIssue", issue.id);
-        this.retryDownload();
-      }
-    });
+    const lockEditor =
+      info.session.missing === this.state.options?.file &&
+      !this.state.externalApi &&
+      !this.state.permissions.external;
+    this.setState(
+      {
+        info,
+        connection: "",
+        ...initial,
+        ...(lockEditor && { visible: false, hostOpen: false }),
+      },
+      () => {
+        if (!this.link) {
+          this.link = new WorkspaceLink(
+            this.props.api.key,
+            this.snapshot,
+            this.receive,
+          );
+          this.link.connect();
+        }
+        const issue = info.download_issue;
+        if (
+          this.state.scope &&
+          issue?.access &&
+          !info.active &&
+          issue.id === info.latest &&
+          issue.id !== sessionStorage.getItem("paranoid.accessIssue") &&
+          !document.querySelector("dialog[open]")
+        ) {
+          sessionStorage.setItem("paranoid.accessIssue", issue.id);
+          this.retryDownload();
+        }
+      },
+    );
     if (this.install && !info.active) {
       const { id, file, previous, source } = this.install;
       this.install = null;
@@ -255,25 +296,56 @@ class Workspace extends Component {
     );
   };
   selection = () => {
-    return JSON.stringify([this.currentSelection(), !!this.state.externalApi]);
+    return JSON.stringify([
+      this.state.scope,
+      this.currentSelection(),
+      !!this.state.externalApi,
+    ]);
   };
-  start = async (route, data) => {
+  changeSession = async (action, data) => {
+    const { scope } = this.state;
+    if (this.blocked())
+      throw Error("Finish or stop the current operation first.");
+    this.setState({ switching: true });
+    try {
+      await this.link.flush();
+      const result = await this.props.api.request("session-" + action, {
+        ...data,
+        scope,
+      });
+      this.poll();
+      return result;
+    } finally {
+      if (this.state.scope === scope) this.setState({ switching: false });
+    }
+  };
+  start = async (route, data, scope) => {
+    if (scope !== this.state.scope)
+      throw Error("Session changed. Check the current session.");
     if (this.launching || this.blocked())
       throw Error("Wait for the current operation to finish.");
     const previous = this.selection();
-    const keepConversation = route === "download" && !!this.state.parent;
+    const keepConversation =
+      route === "download" &&
+      !!(
+        this.state.parent ||
+        (this.state.info.session.missing &&
+          this.state.info.session.missing === data.file.split("/").at(-1))
+      );
     this.launching = true;
     this.setState({ submitting: true });
     let result;
     try {
-      result = await this.props.api.request(
-        route,
-        keepConversation ? { ...data, keep_conversation: true } : data,
-      );
+      result = await this.props.api.request(route, {
+        ...data,
+        scope,
+        ...(keepConversation && { keep_conversation: true }),
+      });
     } finally {
       this.launching = false;
       this.setState({ submitting: false }, this.poll);
     }
+    if (scope !== this.state.scope) return;
     if (route === "download") {
       this.install = {
         id: result.id,
@@ -314,6 +386,8 @@ class Workspace extends Component {
     const { info, connection, submitting } = this.state;
     return !!(
       submitting ||
+      this.state.switching ||
+      info.status === "Switching" ||
       connection ||
       info.active ||
       info.uploading ||
@@ -449,7 +523,15 @@ class Workspace extends Component {
       () => this.share([key]),
     );
   render({ api }, state) {
-    const { info, dark, visible, connection } = state;
+    const { dark, visible, connection } = state;
+    let info = state.info;
+    if (
+      info?.session.missing &&
+      (info.session.missing !== state.options?.file ||
+        state.externalApi ||
+        state.permissions.external)
+    )
+      info = { ...info, session: { ...info.session, missing: "" } };
     // A CLI task may omit default options. Keep the exact wire snapshot
     // for conflict detection and only supply defaults to the editor.
     const options = state.options && profile(state.options);
@@ -457,28 +539,31 @@ class Workspace extends Component {
       options: state.apiOptions ?? options,
       permissions: state.apiPermissions ?? state.permissions,
     };
-    const status = connection ? "Offline" : info?.status || "Connecting";
+    const status = connection || (!state.scope && state.syncError)
+      ? "Offline"
+      : state.scope ? info.status : "Connecting";
     const command = state.command?.id === info?.active && state.command?.action;
     const props = {
       ...state,
-      error: state.validationError || state.error,
+      info,
+      error: state.syncError || state.validationError || state.error,
       ...editor,
-      task: info && taskSettings({ ...state, ...editor }),
+      task: options && taskSettings({ ...state, ...editor }),
       selection: this.selection,
       notify: this.notify,
       choice:
-        info &&
+        options &&
         modelChoice(info, options, state.externalApi, state.permissions),
       operation: info && activity(info),
       blocked: info && this.blocked(),
       control: (action) => this.control(action, info.active),
       controlling: !!command,
       stopping: command === "stop" || info?.status === "Stopping",
-      api,
+      api: new LocalApi(api.key, state.scope),
       act: this.act,
       manage: this.manage,
       retryDownload: this.retryDownload,
-      start: this.start,
+      start: (route, data) => this.start(route, data, state.scope),
     };
     return (
       <>
@@ -490,6 +575,7 @@ class Workspace extends Component {
             </span>
           </strong>
           <span id="status" role="status" data-status={status}>
+            {status === "Switching" && <LoaderCircle class="spin" />}
             {status}
           </span>
           {info?.active && visible && (
@@ -521,6 +607,7 @@ class Workspace extends Component {
           </button>
           <button
             id="settings"
+            disabled={!state.scope || !!info?.session.missing}
             title="Settings"
             aria-expanded={visible}
             onClick={() => this.setState({ visible: !visible })}
@@ -528,12 +615,13 @@ class Workspace extends Component {
             {visible ? <X /> : <SlidersHorizontal />}
           </button>
         </header>
-        {info ? (
+        {info && state.scope ? (
           <main
             onPointerDownCapture={this.checkDraft}
             onClickCapture={this.checkAction}
           >
             <Sidebar
+              key={"settings" + state.scope}
               {...props}
               localOptions={options}
               setExternalApi={this.setExternalApi}
@@ -548,21 +636,35 @@ class Workspace extends Component {
               }
             />
             <Chat
+              key={"chat" + state.scope}
               {...props}
+              browse={() => this.setState({ sessionsOpen: true })}
               toggleMarkdown={this.toggleMarkdown}
               open={this.open}
-              writeDraft={this.writeDraft}
+              writeDraft={(edit) =>
+                state.scope === this.state.scope && this.writeDraft(edit)
+              }
               resolveDraft={this.link?.resolveDraft}
               setMode={this.set("mode")}
               setParent={this.set("parent")}
             />
             <Library
-              key={state.retry?.id || options.file}
+              key={state.scope + (state.retry?.id || options.file)}
               {...props}
               selectFile={this.selectFile}
               refresh={this.refresh}
               installed={info.models.includes(options.file)}
             />
+            {state.sessionsOpen && (
+              <Sessions
+                api={api}
+                current={info.session}
+                revision={state.listing}
+                blocked={props.blocked}
+                change={this.changeSession}
+                close={() => this.setState({ sessionsOpen: false })}
+              />
+            )}
             {state.notice && (
               <div
                 id="settingNotice"
@@ -581,7 +683,13 @@ class Workspace extends Component {
             )}
           </main>
         ) : (
-          <p role="alert">{connection}</p>
+          <p id="connecting" role="status">
+            {connection || state.syncError || (
+              <>
+                <LoaderCircle class="spin" /> Opening session…
+              </>
+            )}
+          </p>
         )}
       </>
     );
