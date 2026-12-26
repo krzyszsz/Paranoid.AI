@@ -12,7 +12,7 @@ from feedback_agent.config import DEFAULT_CONFIG, config_from_dict
 from feedback_agent.model_profiles import PUBLICATION, resolve_profile
 from feedback_agent.workspace import write_files
 from paranoid_ai.catalog import PRESETS, generation_limit, image_context, shards
-from scripts import review_results
+from scripts import benchmark_preflight, review_results
 from scripts import run_benchmarks as bench
 
 
@@ -29,6 +29,48 @@ def probe(workspace, task):
     command = task["post_validation_commands"][-1]
     return subprocess.run(command["cmd"] if isinstance(command, dict) else command, cwd=workspace,
                           text=True, capture_output=True, timeout=30)
+
+
+def test_preflight_reproduces_missing_vendor_dependency_before_inference(tmp_path, monkeypatch):
+    task = next(t for t in TASKS if t.get("fixture") == "scene")
+    monkeypatch.setattr(fixtures, "ROOT", tmp_path / "fresh-checkout")
+    with pytest.raises(RuntimeError, match=task["id"]) as failure:
+        benchmark_preflight.check_inputs([task], tmp_path)
+    assert "three.module.js" in str(failure.value)
+    assert not list(tmp_path.iterdir())
+
+
+def test_preflight_validates_image_and_protected_inputs(tmp_path, monkeypatch):
+    monkeypatch.setattr(fixtures, "ROOT", tmp_path)
+    (tmp_path / "bad.png").write_bytes(b"not a PNG")
+    with pytest.raises(RuntimeError, match="Invalid PNG"):
+        benchmark_preflight.check_inputs([{"id": "image", "image": "bad.png"}], tmp_path)
+    with pytest.raises(RuntimeError, match="Missing protected input"):
+        benchmark_preflight.check_inputs([{"id": "missing", "preserve": ["data/*.txt"]}], tmp_path)
+
+
+def test_preflight_stages_all_tasks_without_running_or_grading_them(tmp_path, monkeypatch):
+    monkeypatch.setattr(bench, "grade_task", lambda *a, **kw: pytest.fail("unexpected grading"))
+    monkeypatch.setattr(bench, "run_harness", lambda *a, **kw: pytest.fail("unexpected inference"))
+    monkeypatch.setattr(bench, "run_single_shot", lambda *a, **kw: pytest.fail("unexpected inference"))
+    tools = benchmark_preflight.check_inputs(TASKS, tmp_path)
+    assert {"bash", "python"} <= tools
+    assert not list(tmp_path.iterdir())
+
+
+def test_preflight_rejects_broken_worker(monkeypatch):
+    monkeypatch.setenv("AGENT_IMAGE", "check-only-worker")
+    monkeypatch.setattr(benchmark_preflight, "check_inputs", lambda tasks, root: {"bash"})
+
+    def failed_worker(root, scratch, commands, *, image, timeout_seconds):
+        assert image == "check-only-worker"
+        assert not list(scratch.iterdir())
+        assert "bash" in commands[0]
+        return [{"timed_out": False, "returncode": 1, "stderr": "Browser unavailable"}]
+
+    monkeypatch.setattr(bench, "run_docker_post_validation_commands", failed_worker)
+    with pytest.raises(SystemExit, match="Browser unavailable"):
+        benchmark_preflight.main()
 
 
 def test_matrix_checks_every_file_and_context(tmp_path, monkeypatch):

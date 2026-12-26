@@ -22,6 +22,7 @@ fingerprint() {
   sha256sum feedback_agent/*.py feedback_agent/skills.json paranoid_ai/*.py benchmarks/*.{py,json,md,png} scripts/*.sh scripts/*.py Dockerfile docker/llama-cpp* compose.yaml .dockerignore | LC_ALL=C sort
 }
 npm ci --prefix benchmarks --ignore-scripts --no-audit --no-fund
+BENCHMARK_PRIVATE_NETWORK=agentic-q4-egress python3 -m scripts.benchmark_preflight
 bash scripts/download_matrix.sh --verify
 if [[ ! -e "$freeze" ]]; then
   if compgen -G "$out/*/*/results.json" >/dev/null; then

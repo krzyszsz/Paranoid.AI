@@ -166,8 +166,11 @@ review. See the [scoring protocol](../benchmarks/REVIEW.md) before running.
    `bash scripts/download_matrix.sh` to prepare the pinned revisions under
    `~/models`, separate from the app library. Mismatched existing files are
    not overwritten. Verify with `bash scripts/download_matrix.sh --verify`.
-2. With the GPU free, run `bash scripts/publication.sh`. The launcher checks
-   weight hashes before the first load, checks the code and image freeze
+2. With the GPU free, run `bash scripts/publication.sh`. Before loading a model,
+   the launcher installs the pinned benchmark dependencies, prepares every task
+   in temporary storage, checks the Docker worker's tools and browser, and
+   verifies the weight hashes. A failed preflight is not a submission.
+   The launcher checks the code and image freeze
    between runs, runs text and vision separately,
    and unloads each server before starting the next. Both modes get the
    same inference preset. Each submission gets **90 minutes** in total,
@@ -176,7 +179,9 @@ review. See the [scoring protocol](../benchmarks/REVIEW.md) before running.
    approach, all sharing that clock. A deadline ends the submission with
    zero credit. These limits do not change the WebUI. For an interruption,
    rerun the same command on the same checkout and images. Completed failures
-   are retained. A changed freeze requires a new output directory.
+   are retained. A changed freeze requires a new output directory. For unattended
+   runs, connect the runner service's `OnFailure=` to a local notification unit
+   so crashes are reported without waiting for a scheduled progress check.
 3. Inspect `runs/publication-50/`. Each raw row includes wall time, delivery
    status, validation evidence, processed and cached input, generated tokens,
    generation time, decode and end-to-end tokens/s, and draft counts when
